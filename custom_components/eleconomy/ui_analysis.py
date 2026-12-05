@@ -1,0 +1,310 @@
+"""Read-only, bounded analyses of the same evidence shown in History."""
+
+import calendar
+import csv
+from datetime import date, timedelta
+from decimal import Decimal
+from fractions import Fraction
+from io import StringIO
+
+from .engine.evidence import catalog_from
+from .engine.finance import day_cost, days, rounded
+from .engine.model import HALF, HOUR, bounds, day_at, instant
+from .engine.remote_sync import GATEWAYS
+from .engine.tariffs import ONE_DAY
+from .ui_data import _half_hours, _summary, chart_row, consumption_status
+
+TRUSTED_REMOTE = frozenset(GATEWAYS) | {f"{gateway}_curve" for gateway in GATEWAYS}
+
+
+def _month(day, offset):
+    month_number = day.year * 12 + day.month - 1 + offset
+    year, month = divmod(month_number, 12)
+    if not 1971 <= year <= 9998:
+        raise ValueError("Month outside supported range")
+    return day.replace(year=year, month=month+1,
+                       day=min(day.day, calendar.monthrange(year, month+1)[1]))
+
+
+def _rows(finance, db, catalog, scope, start, end, today, now):
+    rows = finance.rows(db, catalog, scope, start, end)
+    if start <= today < end:
+        rows[(today-start).days] = day_cost(
+            db, catalog, today, scope, equipment=scope.startswith("equipment:"),
+            source_day=finance.store.day(today, scope, db=db), open_at=now,
+        )
+    return rows
+
+
+def _delta(left, right):
+    if left is None or right is None:
+        return {"difference": None, "percent": None, "direction": "unknown"}
+    diff = left - right
+    return {"difference": diff, "percent": Fraction(diff) * 100 / Fraction(right) if right else None,
+            "direction": "higher" if diff > 0 else "lower" if diff < 0 else "equal"}
+
+
+def _same_perimeter(a, b, attested):
+    a_remote, b_remote = a["origin"] in TRUSTED_REMOTE, b["origin"] in TRUSTED_REMOTE
+    if a_remote or b_remote:
+        return (a_remote and b_remote) or (b if a_remote else a)["epoch"] in attested
+    if a["epoch"] is None or b["epoch"] is None:
+        return a["origin"] == b["origin"] == "enedis_simulated"
+    return a["epoch"] == b["epoch"] or (a["epoch"] in attested and b["epoch"] in attested)
+
+
+def _comparison(finance, db, catalog, scope, start, end, today, now, lag):
+    """Match closed days first, or two exact half-hour prefixes on an open day."""
+    zone = finance.store.zone
+    attested = finance.store._remote_epochs(db)
+    target = (_month(start, -1 if lag == "month" else -12) if lag in ("month", "year")
+              else start - timedelta(days=1 if lag == "day" else 7))
+    closed_end = min(end, today)
+    count = min(max(0, (closed_end-start).days), (start-target).days)
+    if lag == "month":
+        count = min(count, (_month(target.replace(day=1), 1)-target).days)
+    if lag == "year":
+        if target.day != start.day:
+            count = 0  # no February 29 equivalent
+        elif start.month == start.day == 1:
+            count = min(count, (target.replace(year=target.year+1)-target).days)
+    left_end, right_end = start + count * ONE_DAY, target + count * ONE_DAY
+    result = {"method": "closed_days", "lag": lag, "start": str(start), "end": str(left_end),
+              "reference_start": str(target), "reference_end": str(right_end),
+              "through": None, "reference_through": None, "estimated": False,
+              "kwh": _delta(None, None), "eur": _delta(None, None)}
+    if start == today and end == today + ONE_DAY and (target.day == start.day or lag in ("day", "week")):
+        store = finance.store
+        current = _rows(finance, db, catalog, scope, today, end, today, now)[0]
+        reference = finance.rows(db, catalog, scope, target, target+ONE_DAY)[0]
+        a, b = bounds(today, zone)
+        c, d = bounds(target, zone)
+        through = current["through"]
+        if (not _same_perimeter(current, reference, attested) or
+                through is None or through == a or (through-a) % HALF or b-a != d-c
+                or consumption_status(current) != "provisional"):
+            return result
+        slots = (through-a)//HALF
+        left = _half_hours(store, db, catalog, scope, today, store.day(today, scope, db=db), now)[:slots]
+        right = _half_hours(store, db, catalog, scope, target, store.day(target, scope, db=db))[:slots]
+        end_ref = c + through-a
+        # A same wall-clock cutoff is also required, not merely equal UTC lengths.
+        if (len(left) != slots or len(right) != slots or
+                instant(through).astimezone(zone).time() != instant(end_ref).astimezone(zone).time() or
+                any(r["kwh_status"] not in ("complete", "estimated") for r in left + right) or
+                sum(r["kwh"] for r in left) != current["kwh"]):
+            return result
+        result.update(
+            method="energy_prefix", end=str(end), reference_end=str(target+ONE_DAY), through=through,
+            reference_through=end_ref, estimated=any(r["kwh_status"] == "estimated" for r in left + right),
+            kwh=_delta(sum(r["kwh"] for r in left), sum(r["kwh"] for r in right)),
+        )
+        if all(r["energy"] is not None for r in left + right):
+            result["eur"] = _delta(sum(r["energy"] for r in left), sum(r["energy"] for r in right))
+        return result
+    if not count:
+        return result
+    if lag == "year":
+        # Keep only the calendar-equivalent prefix before February 29 shifts
+        # the pairing; comparing March 1 to February 29 would be misleading.
+        count = next((i for i, (a, b) in enumerate(zip(days(start, left_end), days(target, right_end)))
+                      if (a.month, a.day) != (b.month, b.day)), count)
+        if not count:
+            return result
+        left_end, right_end = start + count*ONE_DAY, target + count*ONE_DAY
+        result.update(end=str(left_end), reference_end=str(right_end))
+    left = finance.rows(db, catalog, scope, start, left_end)
+    right = finance.rows(db, catalog, scope, target, right_end)
+    if any(a["day_us"] != b["day_us"] or not _same_perimeter(a, b, attested) for a, b in zip(left, right)):
+        return result
+    if all(consumption_status(r) in ("complete", "estimated") for r in left + right):
+        result["kwh"] = _delta(sum(r["kwh"] for r in left), sum(r["kwh"] for r in right))
+        result["estimated"] = any(consumption_status(r) == "estimated" for r in left + right)
+    if all(r["status"] in ("complete", "estimated") for r in left + right):
+        result["eur"] = _delta(sum(r["total"] for r in left), sum(r["total"] for r in right))
+    return result
+
+
+def comparison(finance, scope, start, end, now, lag):
+    with finance.store.transaction(write=False) as db:
+        catalog = catalog_from(db, finance.store.zone)
+        return _comparison(finance, db, catalog, scope, start, end, day_at(now, catalog.zone), now, lag)
+
+
+def background(finance, scope, now):
+    """Lower quartile of positive means from fully covered nights."""
+    from .engine.remote_curves import curve_detail
+
+    store = finance.store
+    today = day_at(now, store.zone)
+    nights, samples, remote_nights = 0, [], 0
+    with store.transaction(write=False) as db:
+        catalog = catalog_from(db, store.zone)
+        for day in days(today-14*ONE_DAY, today):
+            report = store.day(day, scope, db=db)
+            if not report or report["pending"] or not report["total"]:
+                continue
+            curve = report.get("curve")
+            if curve and curve["origin"] != "file" and curve["curve_quality"] in ("measured", "corrected"):
+                points, detailed, _ = curve_detail(db, day, curve)
+                night_start = bounds(day, store.zone)[0]
+                night_end = bounds(day, store.zone, hour=5)[0]
+                night = [p for p in points if night_start <= p.start < p.end <= night_end]
+                if (detailed and night and all(p.kwh > 0 for p in night)
+                        and sum(p.end-p.start for p in night) == night_end-night_start):
+                    remote_nights += 1
+                    nights += 1
+                    samples.extend((Fraction(p.kwh)*HOUR/(p.end-p.start), p.end-p.start) for p in night)
+                    continue
+            if report["total"]["quality"] == "consolidated":
+                # The estimate can use an attested local profile, but that
+                # profile never becomes a tariff allocation of the remote sum.
+                epochs = report["total"].get("reference_epochs") or ()
+                reference = max((r for r in report["local"] if r["epoch"] in epochs and
+                                 r["role"] in ("power","energy")),
+                                default=None, key=lambda r: (r["role"] == "energy", r["epoch"]))
+                if reference is None:
+                    continue
+                report = {**report, "total": reference}
+            nightly = [r for r in _half_hours(store, db, catalog, scope, day, report)
+                       if instant(r["at"]).astimezone(store.zone).hour < 5]
+            if not nightly or any(r["kwh_status"] not in ("complete", "estimated") or r["kwh"] <= 0
+                                  for r in nightly):
+                continue
+            nights += 1
+            samples.extend((Fraction(r["kwh"])*HOUR/r["day_us"], r["day_us"]) for r in nightly)
+        if nights < 7:
+            return {"watts": None, "nights": nights}
+        samples.sort()
+        threshold = sum(duration for _, duration in samples)
+        accumulated = 0
+        for kw, duration in samples:
+            accumulated += duration
+            if accumulated*4 >= threshold:
+                break
+        result = {"watts": round(float(kw*1000), 1), "nights": nights, "sample_count": len(samples),
+                  "remote_nights": remote_nights, "eur_day": None, "eur_month": None, "eur_year": None}
+        if scope == "site_load":
+            return result
+        daily = []
+        for day in days(today-28*ONE_DAY, today):
+            slices = catalog.slices(day)
+            if not slices or any(rate.price is None for _, _, rate in slices):
+                return result
+            daily.append(sum((kw * Fraction(rate.price) * (b-a) / HOUR for a,b,rate in slices), Fraction()))
+        mean = sum(daily) / len(daily)
+        result.update(eur_day=mean, eur_month=mean*calendar.monthrange(today.year, today.month)[1],
+                      eur_year=mean*(366 if calendar.isleap(today.year) else 365))
+        return result
+
+
+def _temperature(store, db, scope, day):
+    report = store.day(day, scope, db=db)
+    if report and not report["pending"]:
+        a, b = bounds(day, store.zone)
+        rows = [r for r in report["local"] if r["role"] == "temperature" and r["coverage"] == b-a]
+        if len(rows) == 1:
+            return rows[0]["value"]
+    return None
+
+
+def calendar_month(finance, scope, start, now, equipment, budget_goal=None):
+    end = _month(start, 1)
+    if start.day != 1:
+        raise ValueError("Expected first day of a month")
+    store = finance.store
+    today = day_at(now, store.zone)
+    with store.transaction(write=False) as db:
+        catalog = catalog_from(db, store.zone)
+        observed_end = max(start, min(end, today + ONE_DAY))
+        observed = _rows(finance, db, catalog, scope, start, observed_end, today, now) if observed_end > start else []
+        bars = [chart_row({**row, "kwh_status": consumption_status(row),
+                           "outdoor_c": _temperature(store, db, scope, day)}, row["day"])
+                for day, row in zip(days(start, observed_end), observed)]
+        bars += [{"label": str(day), "kwh_status": "future", "status": "future"}
+                 for day in days(observed_end, end)]
+        closed_end = max(start, min(end, today))
+        devices = {}
+        if closed_end > start:
+            for asset in equipment:
+                rows = finance.rows(db, catalog, asset, start, closed_end)
+                stat = _summary(rows)
+                if stat["kwh_status"] in ("complete", "estimated"):
+                    devices[asset] = stat
+        ranked = sorted(devices, key=lambda a: (-devices[a]["kwh"], a))[:5]
+        summary = _summary(observed)
+        budget = Fraction(Decimal(budget_goal)) if budget_goal is not None and start <= today < end else None
+        return {"start": str(start), "end": str(end), "month_closed": end <= today, "days": bars, "summary": summary,
+                "devices": {key: devices[key] for key in ranked}, "device_end": str(closed_end),
+                "comparison": _comparison(finance, db, catalog, scope, start, end, today, now, "month"),
+                "budget_goal": budget, "budget_actual": summary["total"] if budget is not None else None}
+
+
+def calendar_detail(finance, scope, day, now, equipment):
+    from .ui_data import curve_view
+
+    store = finance.store
+    today = day_at(now, store.zone)
+    if day > today:
+        raise ValueError("Future day")
+    with store.transaction(write=False) as db:
+        catalog = catalog_from(db, store.zone)
+        row = _rows(finance, db, catalog, scope, day, day+ONE_DAY, today, now)[0]
+        devices = {asset: _rows(finance, db, catalog, asset, day, day+ONE_DAY, today, now)[0]
+                   for asset in equipment}
+        report = store.day(day, scope, db=db)
+        return {"row": row, "devices": devices, "outdoor_c": _temperature(store, db, scope, day),
+                "bars": _half_hours(store, db, catalog, scope, day, report, now),
+                "curve": curve_view(db, catalog, day, report)}
+
+
+def _csv_text(value):
+    # Prefix text recognised as a formula even after ignored whitespace or
+    # control/format characters; the other CSV cells are typed, not free text.
+    safe = "".join(c for c in value if c.isprintable())
+    return "'" + safe if safe.lstrip().startswith(("=", "+", "-", "@")) else safe
+
+
+def export_csv(finance, scope, start, end, now, equipment, french):
+    """One civil day per observation; no raw identifiers, URLs or files."""
+    store = finance.store
+    today = day_at(now, store.zone)
+    output = StringIO(newline="")
+    writer = csv.writer(output, delimiter=";" if french else ",")
+    writer.writerow(("date", "scope", "metric", "unit", "value", "status", "origin", "quality",
+                     "coverage_us", "day_us"))
+
+    def value(number, unit):
+        if number is None:
+            return ""
+        text = str(rounded(number)) if unit == "EUR" else format(Decimal(number), "f")
+        return text.replace(".", ",") if french else text
+
+    with store.transaction(write=False) as db:
+        catalog = catalog_from(db, store.zone)
+        for asset, label in [(scope, "site"), *equipment.items()]:
+            label = _csv_text(label)
+            for r in _rows(finance, db, catalog, asset, start, end, today, now):
+                label_day = r["day"]
+                def write(metric, unit, number, status, quality=r["quality"], origin=r["origin"],
+                          coverage=r["coverage_us"]):
+                    writer.writerow((label_day, label, metric, unit, value(number, unit), status, origin, quality,
+                                     coverage, r["day_us"]))
+
+                write("consumption", "kWh", r["kwh"], consumption_status(r))
+                write("energy_cost", "EUR", r["energy"], r["energy_status"])
+                if asset == scope:
+                    write("subscription", "EUR", r["subscription"],
+                          "complete" if r["subscription_complete"] else "partial",
+                          None, "tariff", None)
+                    write("total_cost", "EUR", r["total"], r["status"])
+                for cat, kwh in sorted(r["categories_kwh"].items()):
+                    write("tariff_energy_" + cat, "kWh", kwh, r["tariff_status"])
+                for cat, cost in sorted(r["category_cost"].items()):
+                    write("tariff_cost_" + cat, "EUR", cost, r["tariff_status"])
+                if asset == scope:
+                    differences = store.differences(scope, date.fromisoformat(label_day), db=db)
+                    for i, diff in enumerate(differences.values(), 1):
+                        write(f"source_difference_{i}", "kWh", Decimal(diff["signed_kwh"]), diff["concordance"],
+                              None, None, diff["coverage"])
+    return {"csv": output.getvalue(), "filename": f"eleconomy-{start}-{end}.csv"}

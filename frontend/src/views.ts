@@ -1,0 +1,310 @@
+import { css, html, nothing } from "lit";
+import { styleMap } from "lit/directives/style-map.js";
+import type { Result } from "./client.ts";
+import { civilDate, civilLabel, clock, fmt, labelDate, labelOf, metricFor, metricStatus, num, powerText, safeIcon, safeColor, tabPath, tone, tr } from "./model.ts";
+import type { Context, Dashboard, Decimal, Equipment, Forecast, Hass, Labels, Live, Orientation, ReliabilityDay, Row, Sample, Source, Tab, Timeline, Unit } from "./model.ts";
+
+export const common = css`
+  :host{--econ-accent:#14b8a6;--econ-blue:#5288db;--econ-yellow:#facc15;--econ-forecast:#a78bfa;
+    color:var(--primary-text-color,#20262c);font-family:var(--ha-font-family-body,system-ui,sans-serif);box-sizing:border-box}
+  *,*:before,*:after{box-sizing:border-box}
+  h1,h2,h3,p{margin:0}h2{font-size:1.26rem;margin-bottom:.6em;line-height:1.25}h3{font-size:1.03rem;line-height:1.3}
+  p{line-height:1.55}.quiet,small{color:var(--secondary-text-color,#535f69)}.quiet{font-size:.87em}
+  a{color:inherit;text-underline-offset:3px}ha-icon{--mdc-icon-size:20px;flex-shrink:0;vertical-align:middle}
+  button,input,select{font:inherit;color:inherit}button,select{cursor:pointer}button:disabled,select:disabled{opacity:.55;cursor:default}
+  button,input,select,.button{border:1px solid var(--divider-color,#9ba4ad);border-radius:8px;
+    background:var(--card-background-color,#fff);padding:7px 10px;min-height:38px;max-width:100%}
+  .button{display:inline-flex;align-items:center;text-decoration:none}.action{font-weight:650;background:color-mix(in srgb,var(--econ-accent) 15%,var(--card-background-color,#fff))}
+  :focus-visible{outline:2px solid var(--primary-text-color,#20262c);outline-offset:2px}
+  .tools,.chips{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .tools{margin-block:8px 12px}.tools label{display:flex;align-items:center;gap:6px;max-width:100%;flex-wrap:wrap}
+  input[type=checkbox]{min-height:initial;accent-color:var(--econ-accent)}
+  input[type=color]{padding:4px 6px;min-width:40px}.nowrap{white-space:nowrap}.wrap{overflow-wrap:anywhere}
+  button[aria-pressed=true]{background:color-mix(in srgb,var(--econ-accent) 22%,var(--card-background-color,#fff));font-weight:650}
+  .tile{display:block;min-width:0;padding:16px;border:1px solid color-mix(in srgb,var(--secondary-text-color,#666) 33%,transparent);
+    border-radius:15px;background:var(--card-background-color,var(--ha-card-background,#fff));box-shadow:0 2px 6px #0000000c}
+  .tile.accent,.tile.blue,.tile.yellow,.tile.forecast{background:linear-gradient(155deg,
+    color-mix(in srgb,var(--mark) 10%,var(--card-background-color,#fff)),var(--card-background-color,#fff) 82%);
+    border-color:color-mix(in srgb,var(--mark) 55%,var(--divider-color,#bbb))}
+  .accent{--mark:var(--econ-accent)}.blue{--mark:var(--econ-blue)}.yellow{--mark:var(--econ-yellow)}.forecast{--mark:var(--econ-forecast)}
+  .tile-heading{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+  .tile-heading h3{display:flex;align-items:center;gap:8px}.tile-heading ha-icon{color:color-mix(in srgb,var(--mark,var(--econ-accent)) 69%,var(--primary-text-color))}
+  .amount{font-size:clamp(1.48em,4vw,2.38em);line-height:1.16;font-weight:730;font-variant-numeric:tabular-nums;letter-spacing:-.03em;overflow-wrap:anywhere}
+  .secondary-value{margin-top:5px;font-weight:600}.lines{display:grid;gap:5px;margin-block:8px 0}
+  .chip{display:inline-flex;gap:5px;align-items:center;max-width:100%;font-size:.76em;line-height:1.3;
+    font-weight:650;background:color-mix(in srgb,var(--econ-accent) 12%,var(--card-background-color,#fff));
+    color:var(--primary-text-color);border:1px solid var(--divider-color,#aaa);border-radius:14px;padding:4px 8px;overflow-wrap:anywhere}
+  .chip i{width:.68em;height:.68em;border-radius:50%;border:1px solid var(--secondary-text-color);display:inline-block;flex-shrink:0}
+  dl{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);margin:8px 0;gap:7px 14px;font-size:.86em}
+  dt{color:var(--secondary-text-color);overflow-wrap:anywhere}dd{margin:0;font-variant-numeric:tabular-nums;text-align:right;overflow-wrap:anywhere}
+  details{margin-block:8px 0;font-size:.92em}summary{cursor:pointer;font-weight:600}
+  .table-wrap{overflow:auto;max-width:100%}table{border-collapse:collapse;width:100%;font-size:.86em}
+  th,td{border-bottom:1px solid var(--divider-color,#bbb);padding:8px 7px;text-align:start;vertical-align:top}
+  th{color:var(--secondary-text-color)}tbody tr:last-child td{border-bottom:none}
+   .device{display:grid;grid-template-columns: minmax(0,1fr) auto;gap:3px 10px;align-items:center;margin-block:7px}
+   .device button{border:0;background:none;text-align:left;padding:3px 4px;display:flex;gap:8px;align-items:center;justify-self:start;min-width:0;overflow-wrap:anywhere}
+   .device ha-icon{color:var(--device-color,var(--econ-accent));flex-shrink:0;--mdc-icon-size:18px}
+  .meter{height:7px;border-radius:8px;background:color-mix(in srgb,var(--secondary-text-color,#666) 22%,transparent);grid-column:1/-1}
+  .meter i{height:100%;display:block;border-radius:inherit}.device-meta{text-align:right;font-size:.82em;line-height:1.5}
+   .device-meta b{display:block;font-size:1.16em;font-variant-numeric:tabular-nums}.donut{margin:12px auto;width:min(56%,150px);aspect-ratio:1;border-radius:50%;
+    mask:radial-gradient(closest-side,transparent 65%,black 66%);border:1px solid var(--divider-color,#888)}
+  .source-line{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-top:8px;flex-wrap:wrap;overflow-wrap:anywhere}
+  .section-stack{display:grid;gap:12px}.callout{border-inline-start:3px solid var(--econ-accent);padding:8px 12px;color:var(--secondary-text-color);font-size:.88em}
+  @media(prefers-reduced-motion:no-preference){button,.button{transition:background .12s ease}button:hover,.button:hover{background:color-mix(in srgb,var(--econ-accent) 10%,var(--card-background-color,#fff))}}
+`;
+
+export const tabsText = (index: number, l: string) => [
+  tr(l,"Résumé","Summary"), tr(l,"Historique","History"), tr(l,"Équipements","Devices"),
+  tr(l,"Contrat et budget","Contract and budget"), tr(l,"Fiabilité","Reliability"),
+][index];
+export const missing = (l: string) => tr(l,"Indisponible","Unavailable");
+
+export function wait<T>(data: Result<T>, l: string, render: (value: T) => unknown) {
+  if (data.state === "ready" && data.data) return render(data.data);
+  return html`<p class="quiet" role="status">${({
+    loading: tr(l,"Chargement…","Loading…"),
+    denied: tr(l,"Accès non autorisé · administrateur Home Assistant requis.","Access denied · Home Assistant administrator required."),
+    offline: tr(l,"Connexion à Home Assistant interrompue.","Disconnected from Home Assistant."),
+    not_found: tr(l,"Intégration Eleconomy non chargée.","Eleconomy integration not loaded."),
+    error: tr(l,"Lecture impossible. Réessayez.","Could not load. Try again."),
+    ready: missing(l),
+  })[data.state]}</p>`;
+}
+export const chip = (label: string, color?: string) =>
+  html`<span class="chip">${color ? html`<i style=${styleMap({background: color})} aria-hidden="true"></i>` : nothing}${label}</span>`;
+export const icon = (value: string) => html`<ha-icon .icon=${value} aria-hidden="true"></ha-icon>`;
+export const link = (tab: Tab, label: string) => html`<a class="button" href=${tabPath(tab)}>${label}</a>`;
+export const manageLink = (l: string, title?: string) =>
+  html`<a class="button action" href="/config/integrations/integration/eleconomy">${title ?? tr(l,"Configurer dans Home Assistant","Configure in Home Assistant")}</a>`;
+export function tile(title: string, ico: string, body: unknown, accent = "", extra = nothing as unknown) {
+  return html`<section class="tile ${accent}"><header class="tile-heading"><h3>${icon(ico)}${title}</h3>${extra}</header>${body}</section>`;
+}
+export const definitions = (items: [string, unknown][]) =>
+  html`<dl>${items.map(([a,b]) => html`<dt>${a}</dt><dd>${b}</dd>`)}</dl>`;
+export const precision = (value: Decimal, unit: string, l: string, decimals?: number) =>
+  fmt(value,unit,l,decimals ?? (unit === "€" || unit === "€/h" ? 2 : 3), unit === "€" ? 2 : 0);
+
+export function financeRow(row: Row, l: string, fixed = true, decimals?: number) {
+  const energyOnly = fixed && row.total == null && row.energy != null;
+  return html`<div class="amount">${precision(fixed && !energyOnly ? row.total : row.energy,"€",l,decimals)}</div>
+    ${energyOnly ? html`<p class="quiet">${tr(l,"Énergie valorisée seule · total TTC indisponible","Priced energy only · total incl. tax unavailable")}</p>` : nothing}
+    <p class="secondary-value">${precision(row.kwh,"kWh",l,decimals)}</p>
+    <div class="chips">${chip(labelOf(row.pending || row.pending_days ? "pending" : fixed ? row.status : row.energy_status ?? row.status,l))}
+      ${row.quality ? chip(labelOf(row.quality,l)) : nothing}</div>
+    <details><summary>${tr(l,"Détail TTC","Tax-inclusive details")}</summary>${splitBill(row,l,decimals,fixed)}</details>`;
+}
+export function observedBill(row: Row, l: string, zone: string, monthly = false, fixed = true, decimals?: number) {
+  const total = fixed && row.total != null;
+  const cost = total ? row.total : row.energy;
+  const provisional = row.status === "provisional";
+  return html`<div class="amount">${precision(cost,"€",l,decimals)}</div>
+    <p class="secondary-value">${fmt(row.kwh,"kWh",l,decimals??2)}</p>
+    <p class="quiet">${total ? tr(l,"Abonnement inclus","Subscription included") :
+      cost != null ? tr(l,"Énergie seule","Energy only") : tr(l,"Total indisponible","Total unavailable")}
+      ${provisional ? html`· ${monthly ? tr(l,"Aujourd’hui inclus · provisoire","Today included · provisional") :
+        tr(l,"En cours","In progress")}` : row.status !== "unavailable" ? html`· ${tr(l,"Données partielles","Incomplete data")}` : nothing}
+      ${row.estimated || row.quality?.startsWith("estimated") ? html`· ${tr(l,"Estimé","Estimated")}` : nothing}</p>
+    ${row.through ? html`<small>${tr(l,"Relevés jusqu’à","Readings through")} ${clock(row.through,l,zone,true,true)}</small>` : nothing}
+    <details><summary>${tr(l,"Détails","Details")}</summary>
+      ${splitBill(row,l,decimals,fixed)}
+      ${definitions([
+        [tr(l,"Provenance","Origin"),row.origins?.length ? row.origins.map(o=>labelOf(o,l)).join(" · ") : labelOf(row.origin,l)],
+        [tr(l,"Qualité","Quality"),row.qualities?.length ? row.qualities.map(q=>labelOf(q,l)).join(" · ") : labelOf(row.quality,l)],
+        ...(row.coverage_us != null && row.day_us ? [[tr(l,"Couverture du jour civil","Civil-day coverage"),fmt(row.coverage_us/row.day_us*100,"%",l)] as [string,string]] : []),
+        ...(monthly && fixed ? [[tr(l,"Total des jours clos","Closed-day total"),precision(row.closed_total,"€",l,decimals)] as [string,string]] : []),
+        ...(row.pending || row.pending_days ? [[tr(l,"État","State"),labelOf("pending",l)] as [string,string]] : []),
+      ])}</details>`;
+}
+export function splitBill(row: Row, l: string, decimals?: number, fixed = true, zone?: string, compactUnit?:Unit) {
+  const cost = (v: Decimal) => precision(v,"€",l,decimals);
+  const provisional = row.status === "provisional";
+  const qualities = row.qualities ?? (row.quality ? [row.quality] : []);
+  const powerEstimate = qualities.includes("estimated_power");
+  const estimated = powerEstimate || row.estimated || row.status === "estimated" ||
+    row.energy_status === "estimated" || qualities.some(q=>q.startsWith("estimated"));
+  const detail = definitions([
+    [tr(l,"Coût de l’énergie","Energy cost"), cost(row.energy)],
+    ...(fixed ? [[labelOf("subscription",l), `${cost(row.subscription)}${
+      row.subscription_complete === false || (row.subscription_complete === undefined && row.expected_days !== undefined && row.expected_days !== row.subscription_complete_days)
+         ? ` · ${labelOf("partial",l)}` : ""}`]] as [string,unknown][] : []),
+    ...(fixed && compactUnit!=="€"?[[provisional ? tr(l,"Total TTC provisoire","Provisional total incl. tax") :
+         estimated && row.total != null ? tr(l,"Total TTC estimé","Estimated total incl. tax") : labelOf("total",l), cost(row.total)]] as [string,unknown][] : []),
+    [tr(l,"Consommation couverte","Covered consumption"), html`${precision(row.kwh,"",l,decimals)}${row.kwh!=null?html` <span class="nowrap">kWh</span>`:nothing}`],
+    ...(row.expected_days != null ? [[row.open ? tr(l,"Jours clos avec total TTC","Closed days with total cost") :
+      tr(l,"Jours avec total TTC exploitable","Days with usable total cost"),`${row.complete_days ?? 0}/${row.expected_days-(row.open?1:0)}`]] as [string,unknown][] : []),
+  ]);
+  const metric = compactUnit ? metricFor(compactUnit,fixed) : undefined;
+  const status = metric && metricStatus(row,metric);
+  return html`${metric?html`<div class="amount">${precision(row[metric],compactUnit!,l,decimals)}</div>
+    <p class="quiet">${metric==="energy"?tr(l,"Coût de l’énergie, hors abonnement","Energy cost excluding subscription"):
+      metric==="total"?(provisional?tr(l,"Total TTC provisoire","Provisional total incl. tax"):
+        estimated&&row.total!=null?tr(l,"Total TTC estimé","Estimated total incl. tax"):labelOf("total",l)):
+        tr(l,"Consommation couverte","Covered consumption")}
+      ${!row.open&&status&&!(metric==="total"&&status==="estimated")?html` · ${labelOf(status,l)}`:nothing}</p>`:nothing}
+    ${row.open && zone ? html`<p class="quiet">${metric==="kwh" ? (status==="provisional"?
+      tr(l,"Consommation provisoire","Provisional consumption"):labelOf(status,l)):
+      provisional ? tr(l,"Cumul provisoire","Provisional total") :
+      tr(l,"Données partielles","Incomplete data")}${row.through != null ? html` · ${tr(l,"Relevés jusqu’à","Readings through")}
+    ${clock(row.through,l,zone,true,true)}` : nothing}</p>` : nothing}
+    ${estimated && zone ? html`<p class="quiet">${powerEstimate ?
+    tr(l,"Inclut des estimations par intégration de puissance","Includes estimates from power integration") :
+    tr(l,"Inclut des valeurs estimées","Includes estimated values")}</p>` : nothing}
+    ${compactUnit?html`<details><summary>${tr(l,"Consommation et coûts","Consumption and costs")}</summary>${detail}</details>`:detail}`;
+}
+export function tariff(live: Live, l: string, zone: string, decimals?: number, mode = "arrows") {
+  const v = live.tariff;
+  const next = v.next_at ? Math.ceil((v.next_at - v.as_of) / 60_000_000) : 0;
+  return html`<div class="chips">${v.regime ? chip(labelOf(v.regime,l)) : nothing}
+      ${v.category && v.category !== v.regime ? chip(labelOf(v.category,l),tone[v.category]) : nothing}</div>
+    <div class=${`amount tariff-amount ${mode==="amounts"?v.price_level==="low"?"good":v.price_level==="high"?"bad":"":""}`}>${fmt(v.price_eur_per_kwh,"",l,decimals ?? 5)}${v.price_eur_per_kwh!=null ? html` <span class="nowrap">€/kWh</span>`:nothing}</div>
+    <p class="quiet">${tr(l,"Prix TTC","Price incl. tax")}
+      ${v.price_level==="low"?html`· <b class=${mode==="arrows"?"good":""}>↓ ${tr(l,"minimum du contrat","contract minimum")}</b>`:
+        v.price_level==="high"?html`· <b class=${mode==="arrows"?"bad":""}>↑ ${tr(l,"maximum du contrat","contract maximum")}</b>`:nothing}</p>
+    ${v.regime === "tempo" ? html`<div class="lines">
+      <span>${tr(l,"Jour tarifaire","Tariff day")} ${civilDate(v.tempo_day,l)} · ${v.tempo_today ? chip(labelOf(v.tempo_today,l),tone[`${v.tempo_today}_hp`]) : missing(l)}</span>
+      ${v.tempo_tomorrow ? html`<span>${tr(l,"Demain","Tomorrow")} · ${chip(labelOf(v.tempo_tomorrow,l),tone[`${v.tempo_tomorrow}_hp`])}</span>` : nothing}
+      ${v.tempo_remaining?html`<span>${tr(l,"Jours restants","Days remaining")} · ${Object.entries(v.tempo_remaining)
+        .map(([col,n])=>`${labelOf(col,l)} ${n}`).join(" · ")}</span>`:nothing}</div>` : nothing}
+    ${v.next_at && next > 0 ? html`<p class="secondary-value">${labelOf(v.next_category,l)} · ${clock(v.next_at,l,v.tariff_zone || zone)}
+      ${v.regime==="tempo"?html`<small>Europe/Paris</small>`:nothing}
+      <span class="quiet">(${Math.floor(next / 60)} h ${next % 60} min)</span></p>` : nothing}`;
+}
+export function power(live: Live, samples: Sample[], l: string, zone: string, minutes: number, graph = true) {
+  return html`<div class="amount">${live.power ? powerText(live.power.value,l) : "—"}</div>
+    ${live.power ? html`<p class="secondary-value">${precision(live.tariff.eur_per_hour,"€/h",l)}
+      <small> · ${clock(live.power.observed_at,l,zone)}</small></p>` :
+      html`<p class="quiet">${tr(l,"Aucune puissance active fraîche.","No fresh active power reading.")}</p>`}
+    ${graph ? html`<eleconomy-curve .samples=${samples} .minutes=${minutes} .lang=${l} .zone=${zone} .end=${live.tariff.as_of}></eleconomy-curve>` : nothing}`;
+}
+export const graph = (result: Timeline, l: string, unit: Unit, fixed: boolean, labels: Labels, orientation: Orientation, decimals?: number, palette?: Record<string,string>) =>
+  html`<eleconomy-bars .rows=${result.bars} .lang=${l} .unit=${unit} .fixed=${fixed && result.resolution !== "half"}
+    .labels=${labels} .orientation=${orientation} .decimals=${decimals} .palette=${palette ?? {}}></eleconomy-bars>`;
+export function forecast(data: Forecast | null, l: string, decimals?: number) {
+  if (!data) return html`<p class="quiet">${missing(l)}</p>`;
+  return html`<div class="amount">${precision(data.total,"€",l,decimals)}</div>
+    <p class="quiet">${labelOf(data.status,l)} · ${civilLabel({start:data.start,end:data.end_exclusive},l)}</p>
+    <details><summary>${tr(l,"Constat, scénario et couverture","Actuals, scenario and coverage")}</summary>
+      ${definitions([
+        [tr(l,"Total des jours clos","Closed-day total"),precision(data.actual.total,"€",l,decimals)],
+        [tr(l,"Énergie modélisée","Modelled energy cost"),precision(data.future_energy,"€",l,decimals)],
+        [tr(l,"Abonnement futur","Future subscription"),precision(data.future_subscription,"€",l,decimals)],
+        [tr(l,"Jours clos incomplets","Incomplete closed days"),data.historical_missing_days],
+        [tr(l,"Jours modélisés","Modelled days"),`${data.modeled_energy_days}/${data.future_days}`],
+        [tr(l,"Méthodes","Methods"),Object.entries(data.methods).map(([m,n]) => `${labelOf(m,l)} (${n})`).join(" · ") || "—"],
+      ])}</details>`;
+}
+export function budget(data: Dashboard, l: string, decimals?: number, mode = "arrows", zone = "UTC") {
+  const b = data.budget;
+  const actual = data.observed.month;
+  const tagged=(value:Row["total"], status:string, exceeded:string)=>{
+    const color=status==="over"?"bad":status==="near"?"near":status==="under"?"good":"";
+    const label=status==="over"?`↑ ${exceeded}`:status==="near"?tr(l,"≈ Proche du seuil","≈ Near limit"):
+      status==="under"?tr(l,"↓ Sous le seuil","↓ Under"):status==="under_provisional"?
+        tr(l,"Sous le prorata à ce relevé","Below budget to date at this reading"):"";
+    return html`<span class=${mode==="amounts"?color:""}>${precision(value,"€",l,decimals)}</span>
+      ${label?html` <b class=${mode==="arrows"?color:""}>${label}</b>`:nothing}`;
+  };
+  return html`<div class="amount">${precision(b.goal,"€",l,decimals)}</div>${definitions([
+    [tr(l,"Dépenses du mois","Month-to-date costs"),tagged(b.actual,b.monthly_exceeded?"over":b.dated_level,
+      b.monthly_exceeded?tr(l,"Budget du mois dépassé","Monthly budget exceeded"):tr(l,"Au-dessus du budget à ce jour","Above budget to date"))],
+    [tr(l,"Budget à ce jour (aujourd’hui inclus)","Budget to date (including today)"),precision(b.dated_goal,"€",l,decimals)],
+    [tr(l,"Prévision de fin de mois","Month-end forecast"),tagged(data.month.total,b.projected_level,
+      tr(l,"Dépassement prévu","Projected overrun"))],
+  ])}
+  <p class="quiet">${actual.status==="provisional"?tr(l,"Aujourd’hui inclus · provisoire","Today included · provisional"):
+    tr(l,"Total indisponible : données incomplètes","Total unavailable: incomplete data")}
+    ${actual.through!=null?html` · ${tr(l,"Relevés jusqu’à","Readings through")} ${clock(actual.through,l,zone,true,true)}`:nothing}
+    ${actual.estimated?html` · ${tr(l,"Inclut des estimations","Includes estimates")}`:nothing}</p>
+  ${decimals!=null&&decimals<2?html`<p class="quiet">${tr(l,"Seuils comparés au centime","Thresholds compared to the cent")}</p>`:nothing}
+  <details><summary>${tr(l,"Détails du budget","Budget details")}</summary>${definitions([
+    [tr(l,"Dépenses des jours clos","Closed-day costs"),precision(actual.closed_total,"€",l,decimals)],
+    ...(actual.total==null&&actual.energy!=null?[[tr(l,"Coût de l’énergie connu (hors abonnement)","Known energy cost (excluding subscription)"),
+      precision(actual.energy,"€",l,decimals)]] as [string,string][]:[]),
+    [tr(l,"Solde provisoire du budget","Provisional budget balance"),precision(b.remaining,"€",l,decimals)],
+    [tr(l,"Dépassement prévu","Projected overrun"),precision(b.projected_overrun,"€",l,decimals)],
+  ])}<p class="quiet">${tr(l,"Le budget à ce jour inclut une part par jour civil, comme l’abonnement. La prévision modélise aujourd’hui en entier, sans ajouter deux fois ses dépenses.",
+    "The budget to date allocates one share per civil day, like the subscription. The forecast models all of today without adding its costs twice.")}</p></details>`;
+}
+
+export type Display = "bars" | "list" | "ring";
+export type Group = "device" | "room" | "category";
+export type Rank = "cost" | "energy" | "name";
+export type Appearance = {name?: string; icon?: string; color?: string; hidden?: boolean};
+export const sourceName = (source: Source | undefined, l: string) => source?.name || tr(l,"Source historique","Historical source");
+const deviceColors = ["#14B8A6","#5288DB","#A78BFA","#3E9F9F","#7B8FDB"];
+export function devices(data: Equipment, context: Context, hass: Hass | undefined, l: string, options: {
+  unit: Unit; view: Display; group?: Group; rank?: Rank; decimals?: number; limit?: number; filter?: string[];
+  appearance?: Record<string, Appearance>; pick?: (id: string) => void; palette?: Record<string,string>; compact?:boolean;
+}) {
+  const {unit, view, decimals, group="device", rank="cost", filter = [], appearance = {}} = options;
+  const assetSources = new Map(context.sources.filter(s => s.role.startsWith("equipment:")).map(s => [s.scope,s]));
+  const value = (row: Row | null, by: Rank) => num(by === "energy" ? row?.kwh : row?.energy);
+  const rows = group === "device" ? Object.entries(data.devices).filter(([id]) => !appearance[id]?.hidden &&
+    (!filter.length || filter.includes(id) || filter.includes(assetSources.get(id)?.entity ?? "")))
+    .map(([id,row]) => {
+      const source = assetSources.get(id);
+      return {id,row,name:appearance[id]?.name || sourceName(source,l),
+        ico:safeIcon(appearance[id]?.icon) ?? safeIcon(hass?.states?.[source?.entity ?? ""]?.attributes.icon) ?? "mdi:power-plug-outline",
+         color:safeColor(appearance[id]?.color) ?? options.palette?.base ?? deviceColors[parseInt(id.slice(-2),16)%deviceColors.length] ?? tone.base,
+        status:row.energy_status ?? row.status, share:data.shares?.[id]};
+    }) : Object.entries(data.groups[group] ?? {}).map(([id, r]) => ({
+      id,row:r.summary,name:id,ico:group==="room" ? "mdi:floor-plan" : "mdi:tag-outline",
+      color:options.palette?.base ?? tone.base,status:r.status,share:undefined,
+    }));
+  rows.sort((a,b) => (rank === "name" ? 0 : (value(b.row,rank) ?? -Infinity) - (value(a.row,rank) ?? -Infinity)) || a.name.localeCompare(b.name,l));
+  const visible = rows.slice(0,options.limit ?? rows.length);
+  const metric = unit === "€" ? "cost" : "energy";
+  const max = Math.max(0, ...visible.map(r => value(r.row,metric) ?? 0));
+  // An annular chart of unrelated values would falsely suggest an additive
+  // whole. Only render proven shares; otherwise keep the individual list.
+  const slices = group === "device" ? visible.filter(r => num(r.share) !== null) : [];
+  const sum = slices.reduce((a,r) => a+(num(r.share) ?? 0),0);
+  let running = 0;
+  const donut = view === "ring" && slices.length > 0 && sum > 0 && sum <= 100.00001
+    ? `conic-gradient(${slices.map(r => {
+      const start = running; running += num(r.share) ?? 0;
+      return `${r.color} ${start}% ${running}%`;
+    }).concat(`var(--divider-color,#888) ${Math.min(100,running)}% 100%`).join(",")})` : undefined;
+  const device = (r:typeof visible[number]) => html`<div class="device" style=${styleMap({"--device-color":r.color})}>
+      ${options.pick && group === "device" ? html`<button @click=${() => options.pick!(r.id)}>${icon(r.ico)}${r.name}</button>` :
+        html`<span class="wrap">${icon(r.ico)} ${r.name}</span>`}
+      <div class="device-meta">
+        <b>${precision(value(r.row,metric),unit,l,decimals)}</b>
+        ${precision(unit === "€" ? r.row?.kwh : r.row?.energy,unit === "€" ? "kWh" : "€",l,decimals)}
+        ${r.status!=="complete" ? html`<small> · ${labelOf(r.status,l)}</small>` : nothing}
+        ${num(r.share) !== null ? html`<br>${fmt(r.share,"%",l,2)} ${tr(l,"du logement","of home use")}` : nothing}</div>
+      ${view === "bars" && max > 0 && value(r.row,metric) !== null ?
+        html`<span class="meter" aria-hidden="true"><i style=${styleMap({width:`${value(r.row,metric)!/max*100}%`,background:r.color})}></i></span>` : nothing}
+    </div>`;
+  const inline=options.compact&&view!=="ring"?4:visible.length;
+  if (!visible.length) return html`<p class="quiet">${tr(l,"Aucun équipement dans cette sélection.","No devices in this selection.")}</p>`;
+  return html`
+    ${view === "ring" ? donut ? html`<div class="donut" style=${styleMap({background:donut})} aria-hidden="true"></div>
+      <p class="quiet">${tr(l,"Anneau des parts de consommation attestées (gris : reste).","Verified consumption shares (grey: remaining share).")}</p>` :
+      html`<p class="quiet">${tr(l,"Anneau indisponible : parts disjointes non démontrées.","Ring unavailable: disjoint shares not established.")}</p>` : nothing}
+    ${visible.slice(0,inline).map(device)}
+    ${visible.length>inline?html`<details><summary>${tr(l,"Autres équipements","More devices")} (${visible.length-inline})</summary>
+      ${visible.slice(inline).map(device)}</details>`:nothing}`;
+}
+
+export function sourceList(context: Context, l: string, limit = 100) {
+  return html`${context.sources.slice(0,limit).map(s => html`<div class="source-line"><b>${sourceName(s,l)}</b>
+    ${chip(labelOf(s.status,l))}
+    ${s.last_report != null ? html`<small>${clock(s.last_report,l,context.zone,true)}</small>` : nothing}</div>`)}
+    ${context.sources.length > limit ? html`<p class="quiet">+${context.sources.length-limit}</p>` : nothing}
+     <p class="quiet">${context.mode==="enedis"?tr(l,"Enedis · collecte locale en pause","Enedis · local collection paused"):
+       context.mode==="hybrid"?tr(l,"Hybride · voir l’état de la passerelle dans Fiabilité","Hybrid · see gateway status in Reliability"):
+       tr(l,"Local · Enedis non connecté","Local · Enedis not connected")}</p>`;
+}
+export function comparisonTable(days: ReliabilityDay[], context: Context, l: string) {
+  const name = (epoch: number) => sourceName(context.sources.find(s => s.epoch === epoch),l);
+  const entries = days.flatMap(d => Object.entries(d.differences).map(([key, r]) => ({day:d.day,key,...r}))).reverse();
+  return entries.length ? html`<div class="table-wrap" tabindex="0"><table>
+    <thead><tr>${[tr(l,"Jour","Day"),tr(l,"Référence / comparaison","Reference / comparison"),tr(l,"Écart absolu","Absolute difference"),tr(l,"Écart relatif signé","Relative signed difference"),tr(l,"État","State")].map(s => html`<th scope="col">${s}</th>`)}</tr></thead>
+    <tbody>${entries.map(r => html`<tr><td class="nowrap">${labelDate(r.day,l)}</td>
+      <td>${name(r.reference_epoch)} · ${fmt(r.reference_kwh,"kWh",l,3)}<br>
+      ${/^\d+$/.test(r.key.split("/")[1]) ? name(Number(r.key.split("/")[1])) : labelOf(r.key.split("/")[1],l)} · ${fmt(r.other_kwh,"kWh",l,3)}</td>
+      <td>${fmt(r.absolute_kwh,"kWh",l,3)}</td><td>${fmt(r.relative_percent,"%",l,2)}</td>
+      <td>${labelOf(r.concordance,l)}${r.persistent ? ` · ${tr(l,"persistante","persistent")}` : ""}</td></tr>`)}</tbody></table></div>` :
+    html`<p class="quiet">${tr(l,"Pas de paire de sources suffisamment couverte sur des jours équivalents.","No equally covered source pairs on comparable days.")}</p>`;
+}

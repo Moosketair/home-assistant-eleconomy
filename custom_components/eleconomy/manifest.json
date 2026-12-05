@@ -1,0 +1,13 @@
+{
+  "domain": "eleconomy",
+  "name": "Eleconomy",
+  "after_dependencies": ["energy", "recorder"],
+  "codeowners": ["@Moosketair"],
+  "config_flow": true,
+  "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
+  "documentation": "https://github.com/Moosketair/home-assistant-eleconomy",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/Moosketair/home-assistant-eleconomy/issues",
+  "version": "0.1.0-beta.1"
+}

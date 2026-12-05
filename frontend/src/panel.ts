@@ -1,0 +1,1079 @@
+import { LitElement, css, html, nothing } from "lit";
+import { repeat } from "lit/directives/repeat.js";
+import { elec, onomy } from "../tools/brand.mjs";
+import { Reads, Polls, ui } from "./client.ts";
+import { addDays, civilDate, civilLabel, clock, closedRange, fmt, labelDate, labelOf, langOf, num, observedRange, periods, powerText, rangeFor, readTab, tone, wallTime,
+  resolutionFor, safeColor, safeIcon, tabIcons, tabPath, tabs, tr, validRange } from "./model.ts";
+import type { Context, Contract, Contracts, Dashboard, Device, Equipment, Hass, Live, Range, ReliabilityDay, Row, Sample, Settlement, Tab, Timeline, Unit } from "./model.ts";
+import { blocks, minuteOptions, readPrefs, sanitizePrefs, writePrefs } from "./preferences.ts";
+import type { Block, Preferences } from "./preferences.ts";
+import { budget, chip, common, comparisonTable, definitions, devices, financeRow, forecast, graph, icon, link,
+  manageLink, missing, observedBill, power, precision, sourceList, sourceName, splitBill, tabsText, tariff, tile, wait } from "./views.ts";
+import type { Appearance } from "./views.ts";
+import { analysisStyles, backgroundView, calendarView, climateView, comparisonView, deviceRows } from "./analysis-view.ts";
+import type { Background, CalendarDetail, CalendarMonth, Comparison } from "./analysis-view.ts";
+import { curveView } from "./remote-view.ts";
+
+const blockTitles: Record<Block,[string,string,string]> = {
+  power:["Puissance actuelle","Current power","mdi:flash-outline"], today:["Aujourd’hui","Today","mdi:calendar-today"],
+  month:["Dépenses du mois","Month-to-date costs","mdi:calendar-month-outline"], tariff:["Tarif actuel","Current tariff","mdi:cash-multiple"],
+  history:["Dépenses et consommation · 7 jours","Costs and consumption · 7 days","mdi:chart-bar"],
+  devices:["Principaux équipements · ce mois-ci","Top devices · this month","mdi:layers-triple-outline"],
+  monthForecast:["Prévision de fin de mois","Month-end forecast","mdi:chart-line"],
+  yearForecast:["Prévision annuelle","Yearly forecast","mdi:chart-timeline-variant"],
+  budget:["Budget mensuel","Monthly budget","mdi:wallet-outline"],
+  settlement:["Régularisation estimée","Estimated balance","mdi:scale-balance"],
+  yesterday:["Hier","Yesterday","mdi:calendar-arrow-left"],
+  year:["Cette année","This year","mdi:calendar-range"],
+  sources:["État des sources","Source status","mdi:shield-check-outline"],
+  background:["Consommation de fond","Background consumption","mdi:power-plug-outline"],
+};
+type Asset = {scope:string; role:string; entity:string; closed:number|null};
+type Remote = {gateway:string; busy:boolean; error:string|null; next:number|null; cursor:string|null; attempted:number|null;
+  success:number|null; latest:string|null; curve_cursor:string|null; curve_latest:string|null;
+  outcomes:Record<string,string>|null; curve_complete:number|null; index_count:number|null; index_at:number|null;
+  operation:string|null; floor:string|null; queued:string|null;
+  contract:{hc:string[];calendar:string;segment:string;observed:number;effective:null;
+    distribution:string|null;contract_started:string|null}|null};
+type ImportResult = {kind:"daily"|"curve";first:string;last:string;days:number;gaps:number;intervals:number;
+  partial_days:number;kwh:string;new_kwh:string;new_intervals:number;encoding:string;identity:string;existing:number;conflict_days:string[];
+  resolution_min:number|null;resolution_max:number|null;local_overlap:number;
+  duplicate_rows:number;new:number;duplicate:number;redundant:number;conflict:number;receipt?:string;imported?:number};
+const categories = {base:["base"],hphc:["hp","hc"],tempo:["blue_hp","blue_hc","white_hp","white_hc","red_hp","red_hc"]};
+type EditAction = "prices"|"contract"|"correct"|"reschedule"|"cancel";
+
+export class Panel extends LitElement {
+  static properties = {hass: {}, narrow: {}, route: {}, active: {state:true}, prefs: {state:true}, offset: {state:true},
+    deviceOffset:{state:true}, reliableOffset:{state:true}, detail:{state:true},
+    sim:{state:true}, trialRequested:{state:true}, selectedReliability:{state:true}, comparisonPair:{state:true}, past:{state:true}, archive:{state:true}, archiveCursor:{state:true},
+    archivedScope:{state:true}, moreContracts:{state:true}, moreColors:{state:true},
+    calendarMode:{state:true}, calendarOffset:{state:true}, calendarDay:{state:true}, historyLag:{state:true},
+    tariffDialog:{state:true}, tariffRegime:{state:true}, tariffDraft:{state:true}, tariffFeedback:{state:true}};
+  hass?: Hass;
+  narrow = false;
+  route?: {path?: string; prefix?: string};
+  private active: Tab = readTab(location.pathname);
+  private prefs = sanitizePrefs(null);
+  private prefUser?: string;
+  private offset = 0;
+  private calendarMode = false;
+  private calendarOffset = 0;
+  private calendarDay = "";
+  private historyLag: "day"|"week"|"month"|"year" = "week";
+  private tariffDialog?: {action:EditAction; current:Contract|null; target:Contract|null};
+  private tariffRegime:keyof typeof categories = "base";
+  private tariffDraft?: object;
+  private tariffFeedback = "";
+  private deviceOffset = 0;
+  private reliableOffset = 0;
+  private detail?: string;
+  private sim = "";
+  private simTimer?: number;
+  private trialRequested=false;
+  private selectedReliability = "";
+  private comparisonPair = "";
+  private past = false;
+  private archive: Asset[] = [];
+  private archiveCursor?: number | null;
+  private archivedScope = "";
+  private moreContracts: Contracts["contracts"] = [];
+  private moreColors: Contracts["colors"] = [];
+  private contractCursor?: Contracts["next_contract"];
+  private colorCursor?: Contracts["next_color"];
+  private reads = new Reads(() => this.requestUpdate());
+  private poll = new Polls();
+  private detailsKey = "";
+  private importOpen = false;
+  private importing = false;
+  private importPreview?: ImportResult;
+  private importName = "";
+  private importMessage = "";
+  private importGeneration = 0;
+
+  connectedCallback() {
+    super.connectedCallback();
+    window.addEventListener("popstate", this.onRoute);
+    window.addEventListener("location-changed", this.onRoute);
+    this.onRoute();
+    this.poll.start(15,120,() => void this.fetchLive(true),() => void this.fetchPage(true));
+    if (this.hass) { this.reads.update(this.hass); void this.fetchPage(); }
+  }
+  disconnectedCallback() {
+    this.poll.stop();
+    window.removeEventListener("popstate", this.onRoute);
+    window.removeEventListener("location-changed", this.onRoute);
+    this.reads.clear();
+    this.resetDetails();
+    super.disconnectedCallback();
+  }
+  protected willUpdate(changed: Map<PropertyKey, unknown>) {
+    if (changed.has("hass")) {
+      const id = this.hass?.user?.id;
+      if (id !== this.prefUser) {
+        this.prefUser = id;
+        this.prefs = id ? readPrefs(id) : sanitizePrefs(null);
+      }
+      if (this.reads.update(this.hass)) { this.resetDetails(); void this.fetchPage(); }
+    }
+    if (changed.has("route")) this.onRoute();
+  }
+  private get l() { return langOf(this.hass); }
+  private t(fr: string, en: string) { return tr(this.l,fr,en); }
+  private get context() { return this.reads.read<Context>("context").data; }
+  private visible() { return this.isConnected && /^\/eleconomy(?:\/|$)/.test(location.pathname); }
+  private resetDetails() {
+    window.clearTimeout(this.simTimer);
+    this.trialRequested=false;
+    this.detail = undefined; this.sim = ""; this.selectedReliability = ""; this.comparisonPair = ""; this.past = false;
+    this.calendarDay = "";
+    this.cancelImport();
+    this.tariffDialog=undefined;this.tariffDraft=undefined;this.tariffFeedback="";
+    this.archive = []; this.archiveCursor = undefined; this.archivedScope = "";
+    this.moreContracts = []; this.moreColors = []; this.contractCursor = this.colorCursor = undefined;
+  }
+  private onRoute = () => {
+    if (!this.visible()) { this.reads.clear(); this.resetDetails(); return; }
+    const active = readTab(location.pathname);
+    if (active !== this.active) {
+      this.active = active;
+      this.reads.clear();
+      this.resetDetails();
+    }
+    void this.fetchPage();
+  };
+  private goto(ev: MouseEvent, tab: Tab) {
+    if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+    ev.preventDefault();
+    const target = tabPath(tab);
+    if (location.pathname === target) return;
+    history.pushState({from:location.pathname + location.search}, "", target);
+    window.dispatchEvent(new CustomEvent("location-changed",{detail:{replace:false}}));
+  }
+  private change(patch: Partial<Preferences>) {
+    this.prefs = sanitizePrefs({...this.prefs,...patch});
+    if (this.prefUser) writePrefs(this.prefUser,this.prefs);
+    void this.fetchPage();
+  }
+  private async fetchLive(refresh = false) {
+    if (!this.visible() || !this.context) return;
+    if (!(this.active === "contrat" || (this.active === "resume" && this.prefs.summary.some(b => b === "power" || b === "tariff")))) return;
+    const {entry_id} = this.context;
+    void this.reads.load("live",ui("live",{entry_id}),refresh);
+    if (this.active === "resume" && this.prefs.summary.includes("power") && this.context.recorder_ok)
+      void this.reads.load("power",ui("power",{entry_id,minutes:this.prefs.power}),refresh);
+  }
+  private range(context: Context) {
+    if (this.prefs.period === "custom") return this.prefs.custom ?? rangeFor(context.today,"week");
+    if (this.prefs.period === "billing") return context.billing as Range;
+    return rangeFor(context.today,this.prefs.period,this.offset);
+  }
+  private reliabilityRange(today: string) {
+    if (this.prefs.reliabilityPeriod === "month") return observedRange(rangeFor(today,"month",this.reliableOffset),today);
+    const end=addDays(today,this.reliableOffset*7+1);
+    return {start:addDays(end,-7),end};
+  }
+  private equipmentRange(today: string) {
+    const p=this.prefs.equipmentPeriod;
+    return this.prefs.devices==="ring" ? closedRange(today,p,this.deviceOffset)
+      : observedRange(rangeFor(today,p,this.deviceOffset),today);
+  }
+  private async fetchPage(refresh = false) {
+    if (!this.visible() || !this.hass?.user?.is_admin || this.hass.connected === false) return;
+    const tab = this.active;
+    if (tab==="contrat" && refresh) {
+      window.clearTimeout(this.simTimer);
+      this.reads.drop("trial");
+      this.trialRequested=false;
+    }
+    const context = (await this.reads.load<Context>("context",ui("context"),refresh)) ?? this.context;
+    if (!context || this.active !== tab || !this.visible()) return;
+    const {today,entry_id} = context;
+    if (this.detailsKey && this.detailsKey !== entry_id) this.resetDetails();
+    this.detailsKey = entry_id;
+    const getTimeline = (key: string, range: Range, resolution: Timeline["resolution"]) =>
+      this.reads.load(key,ui("timeline",{entry_id,...range,resolution}),refresh);
+    if (tab === "resume") {
+      const selection = this.prefs.summary;
+      if (selection.some(b => ["today","month","year","monthForecast","yearForecast","budget","settlement"].includes(b)))
+        void this.reads.load("dashboard",ui("dashboard",{entry_id}),refresh);
+      if (selection.includes("history") || selection.includes("yesterday"))
+        void getTimeline("last7",{start:addDays(today,-6),end:addDays(today,1)},"day");
+      if (selection.includes("devices")) void this.reads.load("equipment",ui("equipment",{entry_id,...observedRange(rangeFor(today,"month"),today)}),refresh);
+      if (selection.includes("background")) void this.reads.load("background",ui("background",{entry_id}),refresh);
+      for (const [key,lag] of [["today","day"],["month","month"],["year","year"]] as const)
+        if (selection.includes(key))
+          void this.reads.load(`compare-${key}`,ui("comparison",{entry_id,...observedRange(rangeFor(today,key==="today"?"day":key),today),lag}),refresh);
+      void this.fetchLive(refresh);
+    } else if (tab === "historique") {
+      if (this.calendarMode) {
+        const month=rangeFor(today,"month",this.calendarOffset);
+        void this.reads.load("calendar",ui("calendar",{entry_id,day:month.start}),refresh);
+        if (this.calendarOffset===0) void this.reads.load("background",ui("background",{entry_id}),refresh);
+        if (this.calendarDay && month.start<=this.calendarDay && this.calendarDay<month.end)
+          void this.reads.load("calendar_detail",ui("calendar_detail",{entry_id,day:this.calendarDay}),refresh);
+        return;
+      }
+      const span = this.range(context);
+      if (validRange(span)) {
+        const range = observedRange(span,today);
+        if (validRange(range)) {
+          void getTimeline("history",range,resolutionFor(this.prefs.period,span));
+          void this.reads.load("history-comparison",ui("comparison",{entry_id,...range,lag:this.historyLag}),refresh);
+        }
+      }
+    } else if (tab === "equipements") {
+      const span = this.equipmentRange(today);
+      if (validRange(span,31)) void this.reads.load("equipment",ui("equipment",{entry_id,...span}),refresh);
+      if (this.detail) void this.reads.load("device",ui("device",{entry_id,asset:this.detail}),refresh);
+      if (this.archivedScope && validRange(span,31)) void this.reads.load("archived",{
+        type:"eleconomy/finance",view:"history",entry_id,scope:this.archivedScope,...span,
+      },refresh);
+    } else if (tab === "contrat") {
+      void this.reads.load("dashboard",ui("dashboard",{entry_id}),refresh);
+      void this.reads.load("contracts",{type:"eleconomy/finance",view:"contracts",entry_id},refresh);
+      if (context.mode!=="local") void this.reads.load("remote",ui("remote_status",{entry_id}),refresh);
+      void this.fetchLive(refresh);
+    } else {
+      const span = this.reliabilityRange(today);
+      if (validRange(span,31)) void this.reads.load("reliable",ui("reliability",{entry_id,...span}),refresh);
+      if (context.mode && context.mode!=="local")
+        void this.reads.load("remote",ui("remote_status",{entry_id}),refresh);
+    }
+  }
+
+  private select<T extends string | number>(label: string, value: T, options: [T,string][], change: (value: T) => void, disabled = false) {
+    return html`<label>${label}<select .disabled=${disabled} @change=${(e: Event) => {
+      const picked = options.find(([key]) => String(key) === (e.target as HTMLSelectElement).value);
+      if (picked) change(picked[0]);
+    }}>${options.map(([id,text]) => html`<option value=${id} .selected=${value === id}>${text}</option>`)}</select></label>`;
+  }
+  private toggle(label: string, value: boolean, change: (value:boolean) => void) {
+    return html`<label><input type="checkbox" .checked=${value} @change=${(e: Event) => change((e.target as HTMLInputElement).checked)}>${label}</label>`;
+  }
+  private graphTools() {
+    return html`<div class="tools">${this.units()}
+      ${this.toggle(this.t("Inclure l’abonnement","Include subscription"),this.prefs.fixed,fixed => this.change({fixed}))}
+      ${this.select(this.t("Valeurs","Values"),this.prefs.labels,[["auto",this.t("Automatique","Automatic")],["always",this.t("Toujours","Always")],["never",this.t("Jamais","Never")]],labels => this.change({labels}))}
+      ${this.select(this.t("Orientation","Orientation"),this.prefs.orientation,[["auto",this.t("Adaptative","Adaptive")],["horizontal",this.t("Horizontale","Horizontal")],["tilted",this.t("Inclinée","Tilted")]],orientation => this.change({orientation}))}</div>`;
+  }
+  private units() {
+    return (["€","kWh"] as Unit[]).map(unit => html`<button aria-pressed=${this.prefs.unit === unit} @click=${() => this.change({unit})}>${unit}</button>`);
+  }
+  private timeline(result: Timeline) {
+    return graph(result,this.l,this.prefs.unit,this.prefs.fixed,this.prefs.labels,this.prefs.orientation);
+  }
+  private showBlock(b: Block, c: Context) {
+    const l = this.l;
+    const [fr,en,ico] = blockTitles[b];
+    const title = this.t(fr,en);
+    const d = this.reads.read<Dashboard>("dashboard");
+    const live = this.reads.read<Live>("live");
+    const accent = ({power:"accent",today:"accent",month:"blue",tariff:"yellow",
+      monthForecast:"forecast",yearForecast:"forecast"} as Partial<Record<Block,string>>)[b] ?? "";
+    let body;
+    if (b === "power") {
+      const samples = this.reads.read<{samples:Sample[]}>("power");
+      body = html`<div class="power-window">${this.select(this.t("Fenêtre","Window"),this.prefs.power,minuteOptions.map(v => [v,v<60?`${v} min`:`${v/60} h`]),v => {
+        this.reads.drop("power"); this.change({power:v}); void this.fetchLive();
+      })}</div>
+      ${wait(live,l,x => power(x,samples.data?.samples ?? [],l,c.zone,this.prefs.power))}
+      ${c.recorder_ok && ["loading","error"].includes(samples.state) ? wait(samples,l,() => nothing) : nothing}`;
+    } else if (b === "tariff") body = wait(live,l,v => tariff(v,l,c.zone,undefined,this.prefs.indicators));
+    else if (b === "today" || b === "month" || b === "year") body = wait(d,l,v => html`
+      ${observedBill(v.observed[b],l,c.zone,b!=="today")}
+      ${wait(this.reads.read<Comparison>(`compare-${b}`),l,cmp=>comparisonView(cmp,l,c.zone,this.prefs.indicators))}`);
+    else if (b === "yesterday") body = wait(this.reads.read<Timeline>("last7"),l,v => financeRow(v.bars.at(-2) ?? {},l));
+    else if (b === "history") body = html`${this.graphTools()}${wait(this.reads.read<Timeline>("last7"),l,v => this.timeline(v))}`;
+    else if (b === "devices") body = html`${wait(this.reads.read<Equipment>("equipment"),l,v => devices(v,c,this.hass,l,
+      {unit:this.prefs.unit,view:"bars",limit:4,appearance:this.prefs.appearance}))}
+      ${link("equipements",this.t("Voir les équipements","See devices"))}`;
+    else if (b === "sources") body = html`${sourceList(c,l,4)}${link("fiabilite",this.t("Voir la fiabilité","See reliability"))}`;
+    else if (b === "budget") body = wait(d,l,v => budget(v,l,undefined,this.prefs.indicators,c.zone));
+    else if (b === "background") body = wait(this.reads.read<Background>("background"),l,v=>backgroundView(v,l));
+    else if (b === "settlement") body = wait(d,l,v => html`<div class="amount">${precision(v.settlement.settlement,"€",l)}</div>
+      <p class="quiet">${labelOf(v.settlement.status,l)} · ${this.t("À mensualité inchangée","With unchanged payments")}</p>`);
+    else body = wait(d,l,v => forecast(b === "monthForecast" ? v.month : v.year,l));
+    return tile(title,ico,body,accent);
+  }
+  private order(b: Block, delta: number) {
+    const list = [...this.prefs.summary];
+    const from = list.indexOf(b);
+    if (from < 0 || !list[from+delta]) return;
+    [list[from],list[from+delta]] = [list[from+delta],list[from]];
+    this.change({summary:list});
+  }
+  private summary(c: Context) {
+    const title = (b: Block) => this.t(blockTitles[b][0],blockTitles[b][1]);
+    const selected = this.prefs.summary;
+    return html`<details class="personalize"><summary>${this.t("Personnaliser le Résumé","Customize summary")}</summary>
+      <div class="custom-list">${repeat([...selected,...blocks.filter(b => !selected.includes(b))], b => b, (b,i) => html`
+        <div class="tools">${this.toggle(title(b),selected.includes(b),v => this.change({summary:v?[...selected,b]:selected.filter(k => k!==b)}))}
+          ${selected.includes(b)?html`<button aria-label="${this.t("Monter","Move up")} ${title(b)}" ?disabled=${i===0} @click=${() => this.order(b,-1)}>↑</button>
+            <button aria-label="${this.t("Descendre","Move down")} ${title(b)}" ?disabled=${i===selected.length-1} @click=${() => this.order(b,1)}>↓</button>`:nothing}</div>`)}
+      </div>${this.select(this.t("Couleurs des comparaisons","Comparison colors"),this.prefs.indicators,[
+        ["arrows",this.t("Flèches et pourcentages","Arrows and percentages")],
+        ["amounts",this.t("Montants","Amounts")],["neutral",this.t("Neutre","Neutral")],
+      ],indicators=>this.change({indicators}))}
+      <button @click=${() => this.change({summary:[...blocks]})}>${this.t("Restaurer la disposition","Restore layout")}</button></details>
+      <div class="tiles">${repeat(selected,b=>b,b=>html`<div class="slot ${b}">${this.showBlock(b,c)}</div>`)}</div>`;
+  }
+  private dateControls(offset: number, set: (v:number)=>void, text: string, disabled = false) {
+    return html`<button aria-label=${this.t("Période précédente","Previous period")} ?disabled=${disabled} @click=${() => set(offset-1)}>‹</button>
+      <b class="quiet">${text}</b><button aria-label=${this.t("Période suivante","Next period")} ?disabled=${disabled||offset>=0} @click=${() => set(offset+1)}>›</button>
+      <button ?disabled=${offset===0||disabled} @click=${() => set(0)}>${this.t("Période actuelle","Current period")}</button>`;
+  }
+  private history(c: Context) {
+    const l = this.l;
+    if (this.calendarMode) return this.calendar(c);
+    const span = this.range(c);
+    const range = validRange(span) && observedRange(span,c.today);
+    const good = range && validRange(range);
+    const fixedDay = this.prefs.period === "day";
+    return html`<div class="section-stack"><section class="tile">
+      <h2>${tabsText(1,l)}</h2>
+      <div class="tools">
+        <button @click=${()=>{this.calendarMode=true;void this.fetchPage();}}>${this.t("Calendrier","Calendar")}</button>
+        ${this.select(this.t("Période","Period"),this.prefs.period,periods.map(k=>[k,labelOf(k,l)]),period => {
+          this.offset=0; this.reads.drop("history"); this.change({period});
+        })}
+        ${this.dateControls(this.offset,offset => {this.offset=offset;void this.fetchPage();},
+          civilLabel(span,l,this.prefs.period),["billing","custom"].includes(this.prefs.period))}
+        ${this.prefs.period === "custom" ? html`<form class="tools" @submit=${(e:SubmitEvent) => {
+          e.preventDefault();
+          const form = new FormData(e.target as HTMLFormElement);
+          const next = {start:String(form.get("start")),end:String(form.get("end"))};
+          if (!validRange(next) || next.start > c.today) {
+            const end = (e.target as HTMLFormElement).elements.namedItem("end") as HTMLInputElement;
+            end.setCustomValidity(this.t("Plage valide de 1 à 366 jours requise.","A valid 1–366 day range is required."));
+            end.reportValidity();
+          } else this.change({custom:next});
+        }} @input=${(e:Event) => {
+          ((e.currentTarget as HTMLFormElement).elements.namedItem("end") as HTMLInputElement).setCustomValidity("");
+        }}>
+          <label>${this.t("Début","Start")}<input name="start" type="date" required .value=${span.start}></label>
+          <label>${this.t("Fin exclue","End excluded")}<input name="end" type="date" required .value=${span.end}></label>
+          <button type="submit">${this.t("Appliquer","Apply")}</button>
+        </form>` : nothing}
+      </div>
+      ${this.graphTools()}
+      ${good?wait(this.reads.read<Timeline>("history"),l,v => html`${this.timeline(v)}
+        <p class="quiet">${civilLabel(range,l)} · ${this.t("Constat, pas de prévision","Actuals, not forecast")}</p>
+        ${fixedDay ? html`<p class="callout">${this.t("Demi-heures de la source retenue, si disponibles. Abonnement séparé au jour ; aucun détail recréé après purge.",
+          "Half-hours of the selected source, if available. Subscription kept separate by day; purged detail is not recreated.")}</p>` : nothing}
+        ${splitBill(v.summary,l,undefined,this.prefs.fixed,c.zone)}
+         ${this.breakdown(v.summary)}
+         ${curveView(v.curve,l,c.zone,fixedDay&&c.mode!=="local"&&span.start<c.today)}
+      `):html`<p class="quiet">${this.t("Aucune période constatée disponible pour ce choix.","No observed period available for this choice.")}</p>`}
+       ${good?html`<div class="tools">${this.select(this.t("Référence","Reference"),this.historyLag,[
+         ["day",this.t("Jour précédent","Previous day")],["week",this.t("Semaine précédente","Previous week")],
+         ["month",this.t("Mois précédent","Previous month")],["year",this.t("Même période N−1","Same period last year")],
+       ],lag=>{this.historyLag=lag;void this.fetchPage();})}${this.exportButton(c,range)}</div>
+       ${wait(this.reads.read<Comparison>("history-comparison"),l,v=>comparisonView(v,l,c.zone,this.prefs.indicators))}`:nothing}
+       </section></div>`;
+  }
+  private exportButton(c:Context,span:Range) {
+    const download=async()=>{
+      const request=ui("csv",{entry_id:c.entry_id,...span,language:this.l.startsWith("fr")?"fr":"en"});
+      this.reads.drop("csv");
+      const result=await this.reads.load<{csv:string;filename:string}>("csv",request);
+      if (!result || this.active!=="historique" || this.context?.entry_id!==c.entry_id) return;
+      const url=URL.createObjectURL(new Blob(["\ufeff",result.csv],{type:"text/csv;charset=utf-8"}));
+      const anchor=document.createElement("a");
+      anchor.href=url;anchor.download=result.filename;anchor.click();
+      window.setTimeout(()=>URL.revokeObjectURL(url),2000);
+      this.reads.drop("csv");
+    };
+    const state=this.reads.read("csv").state;
+    return html`<button @click=${()=>void download()}>${this.t("Exporter en CSV","Export CSV")}</button>
+      ${state==="error"?html`<span role="alert">${this.t("Export indisponible","Export unavailable")}</span>`:nothing}`;
+  }
+  private calendar(c:Context) {
+    const l=this.l, span=rangeFor(c.today,"month",this.calendarOffset);
+    return html`<div class="section-stack"><section class="tile">
+      <h2>${this.t("Calendrier énergétique","Energy calendar")}</h2><div class="tools">
+      <button @click=${()=>{this.calendarMode=false;void this.fetchPage();}}>${this.t("Graphiques","Charts")}</button>
+      ${this.dateControls(this.calendarOffset,v=>{this.calendarOffset=v;this.calendarDay="";void this.fetchPage();},
+        civilLabel(span,l,"month"))}${this.units()}
+      ${this.exportButton(c,observedRange(span,c.today))}</div>
+      ${wait(this.reads.read<CalendarMonth>("calendar"),l,v=>html`
+        ${calendarView(v,this.prefs.unit,l,this.calendarDay,d=>{this.calendarDay=d;void this.fetchPage();})}
+        ${this.calendarDay?wait(this.reads.read<CalendarDetail>("calendar_detail"),l,d=>html`
+          <h3>${labelDate(this.calendarDay,l)}</h3>${splitBill(d.row,l,undefined,true,c.zone)}
+          ${this.breakdown(d.row)}
+          <p class="quiet">${labelOf(d.row.status??"unavailable",l)} · ${labelOf(d.row.origin??"unavailable",l)}
+            ${d.row.quality?` · ${labelOf(d.row.quality,l)}`:""}</p>
+          ${deviceRows(d.devices,c,l)}
+           ${d.bars.length?this.timeline({summary:d.row,bars:d.bars,resolution:"half"}):nothing}
+            ${curveView(d.curve,l,c.zone,c.mode!=="local"&&this.calendarDay<c.today)}
+        `):nothing}
+        <details><summary>${this.t("Bilan mensuel","Monthly report")}</summary>
+          <p class="quiet">${v.month_closed?this.t("Mois clos · vérifier la couverture","Closed month · check coverage"):
+            this.t("Mois en cours · bilan provisoire","Current month · provisional report")}</p>
+          ${splitBill(v.summary,l,undefined,true,c.zone)}${this.breakdown(v.summary)}
+          ${comparisonView(v.comparison,l,c.zone,this.prefs.indicators)}
+          ${v.budget_goal!=null?definitions([[this.t("Budget mensuel","Monthly budget"),precision(v.budget_goal,"€",l)],
+             [this.t("Dépenses du mois (provisoires)","Month-to-date costs (provisional)"),precision(v.budget_actual,"€",l)]]):nothing}
+           <p class="quiet">${this.t("Principaux équipements, jours clos","Top devices, closed days")} · ${civilLabel({start:v.start,end:v.device_end},l)}</p>
+          ${deviceRows(v.devices,c,l)}
+          ${!v.month_closed && this.reads.read<Background>("background").data?.watts!=null?
+            html`<h4>${this.t("Consommation de fond récente","Recent background consumption")}</h4>
+            ${backgroundView(this.reads.read<Background>("background").data!,l)}`:nothing}
+        </details>
+        ${c.sources.some(s=>s.role==="temperature")?html`<details><summary>${this.t("Température extérieure","Outdoor temperature")}</summary>
+          ${climateView(v.days,l)}</details>`:nothing}
+      `)}</section></div>`;
+  }
+  private breakdown(row: Row) {
+    const cats = new Set([...Object.keys(row.categories_kwh ?? {}),...Object.keys(row.category_cost ?? {})]);
+    return cats.size ? html`<details><summary>${this.t("Ventilation tarifaire connue","Known tariff breakdown")}</summary>${definitions([...cats].map(c => [
+      labelOf(c,this.l),`${precision(row.categories_kwh?.[c],"kWh",this.l)} · ${precision(row.category_cost?.[c],"€",this.l)}`,
+    ]))}</details>` : nothing;
+  }
+  private cancelImport() {
+    this.importGeneration++;
+    this.importOpen=false;
+    this.importing=false;
+    this.importPreview=undefined;
+    this.importName="";
+    this.importMessage="";
+    this.requestUpdate();
+  }
+  private async importFile(event:SubmitEvent,c:Context) {
+    event.preventDefault();
+    const form=event.currentTarget as HTMLFormElement, api=this.hass;
+    if (this.importing || !api?.callApi || !api.user?.is_admin) return;
+    const input=new FormData(form), file=input.get("file"), meter=String(input.get("meter")??"");
+    const confirm=(event.submitter as HTMLButtonElement|null)?.value==="commit";
+    const receipt=confirm?this.importPreview?.receipt:undefined;
+    if (!(file instanceof File) || !file.size || file.size>6*1024*1024
+        || !/^[0-9]{14}$/.test(meter) || !input.has("attested") || (confirm&&!receipt)) {
+      this.importMessage=this.t("Vérifiez le fichier (6 Mio maximum), le PRM et l’attestation.",
+        "Check the file (6 MiB maximum), meter ID and attestation.");
+      this.requestUpdate();
+      return;
+    }
+    this.importing=true;
+    this.importMessage="";
+    const generation=this.importGeneration;
+    this.requestUpdate();
+    try {
+      const encoded=await new Promise<string>((resolve,reject)=>{
+        const reader=new FileReader();
+        reader.onload=()=>resolve(String(reader.result).split(",",2)[1]??"");
+        reader.onerror=reject;
+        reader.readAsDataURL(file);
+      });
+      if (generation!==this.importGeneration || !this.visible()) return;
+      const result=await api.callApi<ImportResult>("POST","eleconomy/history_import",{
+        entry:c.entry_id,csv:encoded,meter,attested:true,...(receipt?{receipt}:{}),
+      });
+      if (generation!==this.importGeneration) return;
+      this.importPreview=result;
+      this.importName=file.name;
+      if (confirm) {
+        form.reset();
+        void this.fetchPage(true);
+      }
+    } catch (error) {
+      if (generation!==this.importGeneration) return;
+      this.importPreview=undefined;
+      const status=(error as {status?:number}|null)?.status;
+      this.importMessage=status===409?this.t("L’état a changé ou un import est en cours. Refaites l’aperçu.",
+        "The history changed or an import is in progress. Preview the file again."):
+        this.t("Import non confirmé. Vérifiez le format et le compteur, puis refaites l’aperçu.",
+          "Import not confirmed. Check the format and meter, then preview again.");
+    } finally {
+      if (generation===this.importGeneration) {this.importing=false;this.requestUpdate();}
+    }
+  }
+  private fileImport(c:Context) {
+    if (c.scope!=="grid_import" || c.zone!=="Europe/Paris") return nothing;
+    const p=this.importPreview, l=this.l;
+    const days=(n:number)=>`${n} ${n===1?this.t("jour","day"):this.t("jours","days")}`;
+    return html`<section class="tile import-tile">
+      ${!this.importOpen?html`<button @click=${()=>{this.importOpen=true;this.requestUpdate();}}>
+        ${this.t("Importer un historique Enedis","Import Enedis history")}</button>`:html`
+      <h2>${this.t("Importer un historique Enedis","Import Enedis history")}</h2>
+      <p class="quiet">${this.t("CSV de soutirage, journalier ou courbe avec début et fin. Le fichier reste traité dans Home Assistant.",
+        "Grid import CSV: daily totals or a curve with explicit start and end. The file is processed within Home Assistant.")}</p>
+       <form id="file-import" @submit=${(e:SubmitEvent)=>void this.importFile(e,c)}
+        @change=${()=>{this.importPreview=undefined;this.importMessage="";this.requestUpdate();}}>
+        <fieldset ?disabled=${this.importing}><div class="tools">
+          <label>${this.t("Fichier CSV","CSV file")} <input name="file" type="file" accept=".csv,text/csv" required></label>
+          <label>${this.t("PRM du compteur","Meter ID (PRM)")} <input name="meter" type="password" inputmode="numeric"
+            autocomplete="off" maxlength="14" pattern="[0-9]{14}" required></label></div>
+          <label><input name="attested" type="checkbox" required>
+            ${this.t("J’atteste que ce fichier décrit le soutirage de ce compteur.","I confirm this file describes grid import for this meter.")}</label>
+          <div class="tools"><button type="submit" value="preview">${this.t("Analyser sans écrire","Preview without writing")}</button>
+            <button type="button" @click=${()=>this.cancelImport()}>${this.t("Fermer","Close")}</button></div>
+        </fieldset>
+      </form>
+      ${this.importing?html`<p aria-live="polite">${this.t("Traitement…","Processing…")}</p>`:nothing}
+      ${this.importMessage?html`<p role="alert">${this.importMessage}</p>`:nothing}
+      ${p?html`<div aria-live="polite" class="import-result">
+        <h3>${p.imported==null?this.t("Aperçu de l’import","Import preview"):this.t("Résultat de l’import","Import result")}</h3>
+         <p class="wrap"><b>${this.importName}</b> · ${civilDate(p.first,l)}${p.first!==p.last?` – ${civilDate(p.last,l)}`:""}</p>
+         ${definitions([
+           [this.t("Consommation du fichier","Consumption in file"),precision(p.kwh,"kWh",l,5)],
+           [p.imported==null?this.t("Données à importer","Data to import"):this.t("Données importées","Imported data"),
+             `${days(p.imported??p.new)} · ${precision(p.new_kwh,"kWh",l,5)}`],
+           ...(p.kind==="curve"?[[this.t("Intervalles dans le fichier pour ces jours","Intervals in the file for these days"),
+             p.new_intervals]] as [string,number][]:[]),
+           [this.t("Jours manquants / incomplets","Missing / incomplete days"),`${p.gaps} / ${p.partial_days}`],
+           [this.t("Jours déjà présents à l’identique","Days already present with matching values"),p.duplicate+p.redundant],
+           [this.t("Jours en conflit (ignorés)","Conflicting days (skipped)"),p.conflict],
+           [this.t("Identité du compteur","Meter identity"),p.identity==="user_attestation"?this.t("Attestée, non vérifiée dans le fichier","Attested, not verified in the file"):
+             this.t("Identifiant du fichier concordant ; authenticité non vérifiée","File meter ID matches; authenticity unverified")],
+         ])}
+         ${p.conflict_days.length?html`<p class="callout">${this.t("Premiers conflits","First conflicts")} :
+           ${p.conflict_days.map(d=>civilDate(d,l)).join(" · ")}</p>`:nothing}
+         <p class="quiet">${this.t("Les données existantes ne sont pas écrasées. Le coût TTC dépend des tarifs et horaires connus pour ces dates.",
+           "Existing data is not overwritten. Tax-inclusive costs depend on known rates and schedules for those dates.")}</p>
+         ${p.kind==="curve"?html`<p class="quiet">${this.t("Selon leur âge, les intervalles sont regroupés ou seul le total de la journée est conservé.",
+           "Depending on their age, intervals are grouped or only the daily total is kept.")}</p>`:nothing}
+         <details><summary>${this.t("Détails du fichier et des recoupements","File and overlap details")}</summary>${definitions([
+           [this.t("Format CSV","CSV format"),`${p.kind==="daily"?this.t("Journalier","Daily totals"):this.t("Courbe","Load curve")} · ${p.encoding}`],
+           [this.t("Jours / intervalles du fichier","Days / intervals in file"),`${p.days} / ${p.intervals}`],
+          [this.t("Résolution native","Native resolution"),p.resolution_min==null?labelOf("day",l):
+            p.resolution_min===p.resolution_max?`${p.resolution_min/60e6} min`:
+            `${p.resolution_min/60e6}–${(p.resolution_max??p.resolution_min)/60e6} min`],
+          [this.t("Jours déjà enregistrés","Days already recorded"),p.existing],
+          [this.t("Jours aussi présents en local, non fusionnés","Days also present locally, not merged"),p.local_overlap],
+           [this.t("Doublons du fichier / concordances avec la passerelle","Repeated imports / matches with gateway data"),`${p.duplicate} / ${p.redundant}`],
+          [this.t("Lignes identiques ignorées","Identical lines ignored"),p.duplicate_rows],
+         ])}</details>
+         ${p.receipt&&p.new?html`<button class="action" type="submit" form="file-import" value="commit" data-import-confirm ?disabled=${this.importing}>
+           ${this.t("Importer uniquement les nouvelles données","Import new data only")}</button>`:nothing}
+      </div>`:nothing}`}
+    </section>`;
+  }
+  private async archivePage(c: Context) {
+    const page = await this.reads.load<{assets:Record<string,Asset>;next_before:number|null}>("assets",
+      {type:"eleconomy/history",entry_id:c.entry_id,assets:true,...(this.archiveCursor ? {assets_before:this.archiveCursor} : {})},true);
+    if (!page || this.active !== "equipements" || this.context?.entry_id !== c.entry_id) return;
+    this.archive = [...this.archive,...Object.values(page.assets).filter(a => a.closed !== null &&
+      a.role.startsWith("equipment:") && !c.sources.some(s=>s.scope===a.scope))];
+    this.archiveCursor=page.next_before;
+  }
+  private equipment(c: Context) {
+    const l = this.l;
+    const span = this.equipmentRange(c.today);
+    const body = this.reads.read<Equipment>("equipment");
+    const appearance = this.prefs.appearance;
+    const visibleId = this.detail;
+    const display = (id: string, patch: Appearance) => this.change({appearance:{...appearance,[id]:{...appearance[id],...patch}}});
+    const pastScope = this.archivedScope;
+    return html`<div class="section-stack">
+      <section class="tile"><header class="tile-heading"><h2>${tabsText(2,l)}</h2>${manageLink(l,this.t("Gérer les sources","Manage sources"))}</header>
+        <div class="tools">${this.select(this.t("Période","Period"),this.prefs.equipmentPeriod,[
+          ["day",labelOf("day",l)],["week",labelOf("week",l)],["month",labelOf("month",l)],
+        ],v=>{this.deviceOffset=0;this.change({equipmentPeriod:v});})}
+        ${this.dateControls(this.deviceOffset,v=>{this.deviceOffset=v;this.reads.drop("archived");void this.fetchPage();},civilLabel(span,l))}</div>
+        <div class="tools">${this.units()}
+          ${this.select(this.t("Présentation","Presentation"),this.prefs.devices,[["bars",this.t("Barres horizontales","Horizontal bars")],["ring",this.t("Anneau","Ring")],["list",this.t("Liste compacte","Compact list")]],v=>this.change({devices:v}))}
+          ${this.select(this.t("Regrouper par","Group by"),this.prefs.group,[["device",this.t("Appareils","Devices")],["room",this.t("Pièces","Rooms")],["category",this.t("Catégories","Categories")]],v=>this.change({group:v}))}
+          ${this.select(this.t("Classer par","Sort by"),this.prefs.rank,[["cost",this.t("Coût","Cost")],["energy",this.t("Consommation","Consumption")],["name",this.t("Nom","Name")]],v=>this.change({rank:v}))}</div>
+        ${wait(body,l,v => html`${devices(v,c,this.hass,l,{unit:this.prefs.unit,view:this.prefs.devices,group:this.prefs.group,rank:this.prefs.rank,
+          appearance,pick:id=>{this.detail=id;void this.fetchPage();}})}
+          <p class="quiet">${this.t("Coûts aux tarifs du contrat, hors abonnement. Les groupes ne s’additionnent pas au général.",
+            "Cost at contract rates, excluding subscription. Groups are not added to the site total.")}</p>
+          ${v.unidentified ? this.unidentified(v.unidentified) : nothing}`
+        )}
+      </section>
+      ${visibleId ? tile(appearance[visibleId]?.name || sourceName(c.sources.find(s=>s.scope===visibleId),l),"mdi:power-plug-outline",
+        wait(this.reads.read<Device>("device"),l,v=>html`
+          ${definitions([
+            [this.t("Puissance actuelle","Current power"), powerText(v.power?.value,l)],
+            [this.t("Débit de coût estimé","Estimated cost rate"), precision(v.eur_per_hour,"€/h",l)],
+            [this.t("Part du site, jours clos du mois","Site share, closed days of the month"),fmt(v.share_percent,"%",l,2)],
+          ])}
+          <h3>${this.t("Aujourd’hui","Today")}</h3>${financeRow(v.today,l,false)}
+          <h3>${this.t("Ce mois-ci","This month")}</h3>${financeRow(v.month,l,false)}${this.breakdown(v.month)}
+          ${graph({...v,summary:v.month,resolution:"day"},l,this.prefs.unit,false,this.prefs.labels,this.prefs.orientation)}
+          <details><summary>${this.t("Apparence sur ce navigateur","Appearance in this browser")}</summary>
+            <div class="tools">
+              <label>${this.t("Nom affiché","Display name")}<input maxlength="80" .value=${appearance[visibleId]?.name??""} @change=${(e: Event)=>display(visibleId,{name:(e.target as HTMLInputElement).value.trim()})}></label>
+              <label>${this.t("Icône MDI","MDI icon")}<input maxlength="60" .value=${appearance[visibleId]?.icon??""} @change=${(e: Event)=>display(visibleId,{icon:safeIcon((e.target as HTMLInputElement).value)})}></label>
+              <label>${this.t("Couleur","Color")}<input type="color" .value=${appearance[visibleId]?.color??"#14b8a6"} @input=${(e: Event)=>display(visibleId,{color:safeColor((e.target as HTMLInputElement).value)})}></label>
+              ${this.toggle(this.t("Masquer de mes vues","Hide from my views"),appearance[visibleId]?.hidden===true,hidden=>display(visibleId,{hidden}))}
+            </div></details>`),"",html`<button @click=${()=>{this.detail=undefined;this.reads.drop("device");}}>${this.t("Fermer","Close")}</button>`) : nothing}
+      <section class="tile"><h3>${this.t("Configuration et archives","Configuration and archives")}</h3>
+        <p class="quiet">${this.t("Ajoutez ou retirez les sources dans les options HA. Pour pièces, catégories et parents, utilisez le graphe du formulaire financier. Un retrait conserve l’historique ; masquer ne change aucun calcul.",
+          "Add or remove sources in HA options. Set rooms, categories and parents in the financial form's equipment graph. Removal retains history; hiding never changes calculations.")}</p>
+        ${Object.entries(appearance).filter(([,v])=>v.hidden).map(([id])=>html`<button @click=${()=>display(id,{hidden:false})}>${this.t("Réafficher","Show")} ${appearance[id]?.name||sourceName(c.sources.find(s=>s.scope===id),l)}</button>`)}
+        <div class="tools">${manageLink(l)}
+          <button @click=${()=>{this.past=!this.past;if(this.past&&this.archiveCursor===undefined)void this.archivePage(c);}}>${this.past?this.t("Fermer les archives","Close archive"):this.t("Voir les archives","Browse archive")}</button></div>
+        ${this.past ? html`${this.archive.length ? this.select(this.t("Périmètre archivé","Archived scope"),pastScope,
+          [["","—"],...[...new Map(this.archive.map(a=>[a.scope,a])).values()].map((a):[string,string]=>[a.scope,a.entity])],
+          id=>{this.archivedScope=id;if(id)void this.reads.load("archived",{type:"eleconomy/finance",view:"history",entry_id:c.entry_id,scope:id,...span});}) :
+          html`<p class="quiet">${this.archiveCursor===undefined?this.t("Lecture des archives…","Loading archive…"):this.t("Aucun équipement archivé sur cette page.","No archived device on this page.")}</p>`}
+          ${this.archiveCursor?html`<button @click=${()=>void this.archivePage(c)}>${this.t("Plus ancien","Older")}</button>` : nothing}
+          ${pastScope?wait(this.reads.read<{summary:Row;days:Row[]}>("archived"),l,v=>html`${financeRow(v.summary,l,false)}
+            ${graph({bars:v.days,summary:v.summary,resolution:"day"},l,this.prefs.unit,false,this.prefs.labels,this.prefs.orientation)}`):nothing}
+        `:nothing}
+      </section>
+    </div>`;
+  }
+  private unidentified(data: NonNullable<Equipment["unidentified"]>) {
+    const l=this.l, rows=Object.entries(data);
+    const conflicts=rows.filter(([,r])=>r.status==="inconsistent" && r.overlap_kwh!=null);
+    const known=rows.filter(([,r])=>r.kwh!=null);
+    return html`
+      ${conflicts.length ? html`<div class="callout" role="status">
+        <b>${this.t("Les équipements dépassent le compteur général","Device use exceeds the main meter")}</b>
+        <p>${this.t("Consommation non identifiée indisponible sur les jours concernés.","Unidentified consumption is unavailable for those days.")}</p>
+         ${definitions(conflicts.map(([day,r])=>[civilDate(day,l),precision(r.overlap_kwh,"kWh",l)]))}
+      </div>`:nothing}
+      ${known.length?html`<details><summary>${this.t("Consommation non identifiée · par jour","Unidentified consumption · by day")}</summary>
+         ${definitions(known.map(([day,r])=>[civilDate(day,l),`${precision(r.kwh,"kWh",l)} · ${precision(r.energy,"€",l)} · ${labelOf(r.status,l)}`]))}
+      </details>`:nothing}`;
+  }
+  private balanceText(s:Settlement) {
+    const n=num(s.settlement);
+    if(n===null)return this.t("Estimation indisponible","Estimate unavailable");
+    if(n===0)return this.t("Situation équilibrée","Balanced");
+    return `${precision(Math.abs(n),"€",this.l)} ${n>0?this.t("à payer","to pay"):this.t("à récupérer","to receive")}`;
+  }
+  private balance(s:Settlement) {
+    const l = this.l;
+    return definitions([
+      [this.t("Déjà versé","Already paid"),precision(s.paid,"€",l)],
+      [this.t("Échéances futures","Future payments"),precision(s.planned,"€",l)],
+      [this.t("Échéances remplacées","Replaced payments"),s.remaining_installments??"—"],
+      [this.t("Reliquat d’arrondi","Rounding balance"),precision(s.rounding_balance,"€",l)],
+    ]);
+  }
+  private simulate(c:Context, monthly:string, delay=0) {
+    window.clearTimeout(this.simTimer);
+    this.reads.drop("trial");
+    this.sim=monthly;
+    const value=monthly.replace(",",".");
+    this.trialRequested=/^\d{1,7}(?:\.\d{1,2})?$/.test(value) && Number(value)<=1_000_000;
+    if(!this.trialRequested) return;
+    this.simTimer=window.setTimeout(()=>void this.reads.load("trial",ui("simulate",{entry_id:c.entry_id,monthly:value}),true),delay);
+  }
+  private terms(c: Context, v: Live) {
+    const contract = v.tariff.contract;
+    const l = this.l;
+    if (!contract) return html`<p class="quiet">${this.t("Aucun barème TTC actif.","No active tax-inclusive tariff.")}</p>`;
+    const hc = (ranges:number[][]) => ranges.map(([a,b])=>`${wallTime(a,l)} – ${wallTime(b,l)}`).join(" · ");
+    const seasons=Array.isArray(contract.seasons)?contract.seasons:[];
+    const day=c.today.slice(5);
+    const activeSeason=[...seasons].reverse().find(([[m,d]])=>`${String(m).padStart(2,"0")}-${String(d).padStart(2,"0")}`<=day)??seasons.at(-1);
+    const windows=contract.regime==="tempo"?[[0,360],[1320,1440]]:
+      activeSeason?.[1]??(Array.isArray(contract.hc)?contract.hc:[]);
+    const hours=windows.length?hc(windows):undefined;
+    return html`<div class="amount">${contract.supplier}</div><p>${contract.offer} · ${labelOf(contract.regime,l)}</p>
+      <h4>${this.t("Prix TTC en vigueur","Current tax-inclusive prices")}</h4>
+      <div class="price-grid">${Object.entries(contract.prices).map(([key,price])=>html`<div class="price-tile" style="--rate:${tone[key]??tone.base}">
+        <small>${labelOf(key,l)}</small><b>${precision(price,"€/kWh",l,5)}</b>
+        <small>${labelOf(typeof contract.price_origins?.[key]==="string" ? String(contract.price_origins[key]) : "manual",l)}</small></div>`)}</div>
+      ${hours?html`<div class="tariff-track" aria-hidden="true">${windows.map(([a,b])=>html`<i style="left:${a/14.4}%;width:${(b-a)/14.4}%"></i>`)}</div>
+        <p class="quiet">${this.t("Heures creuses appliquées","Applied off-peak hours")} : ${hours} · ${v.tariff.tariff_zone}</p>`:nothing}
+      ${definitions([
+        [this.t("En vigueur depuis","Effective since"),clock(contract.effective,l,c.zone,true,true)],
+        [this.t("Abonnement mensuel TTC","Monthly subscription incl. tax"),precision(contract.monthly,"€",l)],
+        [this.t("Part du jour civil","Civil-day subscription"),`${precision(v.tariff.subscription_day,"€",l)}${!v.tariff.subscription_day_complete?` · ${labelOf("partial",l)}`:""}`],
+      ])}
+      ${hours?html`<details><summary>${this.t("Provenance des horaires","Schedule source")}</summary><p class="quiet">
+        ${contract.regime==="tempo"?html`${this.t("Plages du régime Tempo (heure de Paris). Couleur : saisie ou calendrier configuré ; RTE via",
+          "Tempo time bands (Paris time). Colour: entered or configured calendar; RTE via")}
+          <a href="https://jourtempo.fr/api/" target="_blank" rel="noopener noreferrer">Jour Tempo</a>.`:
+          this.t("Horaires du contrat configuré dans Eleconomy, pas ceux détectés par la passerelle.",
+            "Hours from the contract configured in Eleconomy, not hours detected by the gateway.")}</p></details>`:nothing}`;
+  }
+  private async paginate(c: Context, contracts: Contracts, type: "contract" | "color") {
+    const cursor = type === "contract"
+      ? this.contractCursor===undefined?contracts.next_contract:this.contractCursor
+      : this.colorCursor===undefined?contracts.next_color:this.colorCursor;
+    if (!cursor) return;
+    const result = await this.reads.load<Contracts>(`more-${type}`,{
+      type:"eleconomy/finance",view:"contracts",entry_id:c.entry_id,[`${type}_cursor`]:cursor,
+    });
+    if (!result || this.active!=="contrat" || this.context?.entry_id!==c.entry_id) return;
+    if (type==="contract") {this.moreContracts=[...new Map([...this.moreContracts,...result.contracts].map(x=>[`${x.effective}/${x.revision}`,x])).values()];this.contractCursor=result.next_contract;}
+    else {this.moreColors=[...new Map([...this.moreColors,...result.colors].map(x=>[`${x.day}/${x.revision}`,x])).values()];this.colorCursor=result.next_color;}
+  }
+  private editTitle(action:EditAction) {
+    return ({
+      prices:this.t("Modifier mes tarifs","Change my rates"),contract:this.t("Changer de contrat","Change contract"),
+      correct:this.t("Corriger un ancien tarif","Correct an old rate"),reschedule:this.t("Modifier le tarif programmé","Edit scheduled rate"),
+      cancel:this.t("Annuler la programmation","Cancel scheduled rate"),
+    })[action];
+  }
+  private editTariff(action:EditAction,current:Contract|null,target:Contract|null=null) {
+    this.tariffDraft=undefined;this.tariffFeedback="";
+    this.tariffDialog={action,current,target};
+    this.tariffRegime=action==="contract"?"base":(target?.regime??current?.regime??"base") as keyof typeof categories;
+  }
+  private tariffForm(c:Context) {
+    const form=this.tariffDialog;
+    if (!form) return this.tariffFeedback?html`<p role="status">${this.tariffFeedback}</p>`:nothing;
+    const {action,current,target}=form, selected=target??current;
+    const regime=this.tariffRegime,l=this.l;
+    const required=action==="contract";
+    const submit=async(e:SubmitEvent)=>{
+      e.preventDefault();
+      const data=new FormData(e.target as HTMLFormElement);
+      const str=(name:string)=>String(data.get(name)??"").trim();
+      const norm=(name:string)=>str(name).replace(",",".");
+      const prices:Record<string,string>={},fields:Record<string,unknown>={};
+      const changes:string[]=[];
+      for (const cat of categories[regime]) {
+        const price=norm(cat);
+        if (price && (required||price!==String(selected?.prices[cat]??""))) {
+          prices[cat]=price;
+          changes.push(`${labelOf(cat,l)} : ${selected?.prices[cat]??"—"} → ${price} €/kWh`);
+        }
+      }
+      if (Object.keys(prices).length) fields.prices=prices;
+      if (norm("monthly") && (required||norm("monthly")!==String(selected?.monthly??""))) {
+        fields.monthly=norm("monthly");
+        changes.push(`${this.t("Abonnement","Subscription")} : ${selected?.monthly??"—"} → ${fields.monthly} €`);
+      }
+      if (required) {
+        Object.assign(fields,{regime,supplier:str("supplier"),offer:str("offer")});
+        if (regime==="hphc"&&str("hc")) fields.hc=str("hc");
+        changes.push(`${fields.supplier} ${fields.offer} · ${labelOf(regime,l)}`);
+      }
+      const expected=selected?[selected.effective,selected.revision]:[];
+      const at=target?.effective??str("at");
+      const message={action,at,expected,fields,confirmed:true};
+      // Re-render as a separate review before any mutation.
+      this.tariffDraft={message,changes};
+    };
+    const save=async(message:object)=>{
+      if (this.tariffDraft===undefined) return;
+      this.tariffDraft=undefined;
+      this.tariffFeedback=this.t("Enregistrement…","Saving…");
+      const saved=await this.reads.load("rate-edit",ui("rate_edit",{entry_id:c.entry_id,rate_edit:message}),true);
+      if (this.active!=="contrat" || this.tariffDialog!==form || this.context?.entry_id!==c.entry_id) return;
+      if (saved) {
+        this.tariffDialog=undefined;
+        this.moreContracts=[];this.contractCursor=undefined;
+        this.tariffFeedback=this.t("Enregistré. Les périodes concernées sont recalculées.","Saved. Affected periods are recalculated.");
+        await this.fetchPage(true);
+      } else {
+        this.tariffFeedback=this.t("Refusé : vérifiez les champs ou actualisez l’historique.","Not saved: check the fields or refresh the history.");
+      }
+    };
+    const draft=this.tariffDraft as {message:object;changes:string[]}|undefined;
+    return html`<section class="tile"><h3>${this.editTitle(action)}</h3>
+      <form class="tools" @submit=${submit} @input=${()=>{ this.tariffDraft=undefined; }}>
+        ${target?html`<p>${clock(target.effective,l,c.zone,true,true)} · ${target.supplier}</p>`:
+          html`<label>${this.t("Date d’effet","Effective date")}<input name="at" type="date" required .value=${c.today}></label>`}
+        ${required?html`${this.select(this.t("Régime","Plan"),regime,[["base",labelOf("base",l)],["hphc",labelOf("hphc",l)],["tempo",labelOf("tempo",l)]],
+          tariffRegime=>{this.tariffDraft=undefined;this.tariffRegime=tariffRegime;})}
+          <label>${this.t("Fournisseur","Supplier")}<input name="supplier" required maxlength="120"></label>
+          <label>${this.t("Offre","Offer")}<input name="offer" maxlength="120"></label>
+          ${regime==="hphc"?html`<label>${this.t("Plages HC","Off-peak hours")}<input name="hc" placeholder="22:00-06:00"></label>`:nothing}`:nothing}
+        ${action==="cancel"?nothing:html`${categories[regime].map(cat=>html`<label>${labelOf(cat,l)} · €/kWh
+          <input name=${cat} inputmode="decimal" maxlength="18" .value=${required?"":String(selected?.prices[cat]??"")} ?required=${required}></label>`)}
+          <label>${this.t("Abonnement mensuel TTC (€)","Monthly subscription incl. tax (€)")}
+            <input name="monthly" inputmode="decimal" maxlength="18" .value=${required?"":String(selected?.monthly??"")} ?required=${required}></label>`}
+        <button type="submit">${this.t("Vérifier le changement","Review change")}</button>
+        <button type="button" @click=${()=>{this.tariffDialog=undefined;this.tariffDraft=undefined;}}>${this.t("Fermer","Close")}</button>
+      </form>
+      ${draft?html`<div class="callout" role="status"><p>${draft.changes.join(" · ") || this.editTitle(action)}</p>
+        <p>${this.t("Je confirme la date et les montants TTC. Les périodes à partir de la date d’effet sont recalculées. Après purge, le détail nécessaire peut manquer.",
+          "I confirm the date and tax-inclusive amounts. Periods from the effective date are recalculated. Required detail may be missing after retention.")}</p>
+        <button @click=${()=>void save(draft.message)}>${this.t("Confirmer","Confirm")}</button></div>`:nothing}
+      ${this.tariffFeedback?html`<p role="status">${this.tariffFeedback}</p>`:nothing}
+    </section>`;
+  }
+  private contract(c: Context) {
+    const l=this.l;
+    const asOf=this.reads.read<Live>("live").data?.tariff.as_of;
+    return html`<div class="section-stack">
+      ${wait(this.reads.read<Dashboard>("dashboard"),l,d=>html`
+        ${tile(this.t("Mon cycle de facturation","My billing cycle"),"mdi:scale-balance",html`
+          <p class="quiet">${civilLabel(d.plan as Range,l)}</p>
+          <div class="price-grid">${[
+            [this.t("Total estimé du cycle","Estimated billing cycle total"),precision(d.billing?.total,"€",l)],
+            [this.t("Mensualité actuelle","Current instalment"),precision(d.plan.monthly,"€",l)],
+            [this.t("Régularisation estimée (mensualité inchangée)","Estimated settlement (unchanged payments)"),this.balanceText(d.settlement)],
+            [this.t("Mensualité conseillée","Suggested instalment"),precision(d.settlement.replacement,"€",l)],
+          ].map(([label,value])=>html`<div class="price-tile"><small>${label}</small><b>${value}</b></div>`)}</div>
+          <p class="quiet">${this.t("Estimation Eleconomy, pas une facture officielle.",
+            "Eleconomy estimate, not an official bill.")}</p>
+          <details><summary>${this.t("Versements, hypothèses et couverture","Payments, assumptions and coverage")}</summary>
+          <p class="quiet">${this.t("La mensualité conseillée remplace les échéances restantes, sauf celles à conserver.",
+            "The suggested instalment replaces the remaining payments except those marked to keep.")}</p>
+          ${this.balance(d.settlement)}${forecast(d.billing,l)}
+          ${d.plan.payments?.length?html`<details><summary>${this.t("Échéancier","Payment schedule")}</summary>
+             ${definitions(d.plan.payments.map(p=>[civilDate(p.date,l),`${p.status==="paid"?this.t("Versé","Paid"):this.t("Prévu","Planned")} · ${precision(p.amount??d.plan.monthly,"€",l)}${p.keep?` · ${this.t("Maintenu","Kept")}`:""}`]))}</details>`:nothing}
+          </details>
+          <details class="simulator"><summary class="button action">${this.t("Simuler une autre mensualité","Try another instalment")}</summary>
+          <form class="tools" @submit=${(e:SubmitEvent)=>{
+             e.preventDefault();
+             const monthly=String(new FormData(e.target as HTMLFormElement).get("trial")).replace(",",".");
+            this.simulate(c,monthly);
+          }}>
+            <label>${this.t("Ajuster (€)","Adjust (€)")}<input type="range" min="0" max=${Math.min(1_000_000,Math.max(300,(num(d.plan.monthly)??0)*2,(num(d.settlement.replacement)??0)*2))} step="1"
+              .value=${String(num(this.sim||d.plan.monthly)??0)} @input=${(e:Event)=>this.simulate(c,(e.target as HTMLInputElement).value,220)}></label>
+            <label>${this.t("Mensualité à simuler (€)","Trial monthly payment (€)")}
+              <input name="trial" type="number" min="0" max="1000000" step=".01" required .value=${this.sim} placeholder=${d.plan.monthly??""} @input=${(e:Event)=>{
+                window.clearTimeout(this.simTimer);this.sim=(e.target as HTMLInputElement).value;this.trialRequested=false;this.reads.drop("trial");
+              }}></label>
+            <button type="submit" class="action">${this.t("Simuler sans enregistrer","Simulate without saving")}</button>
+          </form>
+          <p class="quiet">${this.t("Le scénario remplace seulement les montants futurs non maintenus. Aucun versement ni réglage enregistré.",
+            "The trial replaces only future amounts not marked as kept. No payments or settings are written.")}</p>
+          ${this.trialRequested?wait(this.reads.read<{trial:Settlement;simulation_basis:string}>("trial"),l,v=>v.simulation_basis!==d.simulation_basis
+            ? html`<p role="status">${this.t("Le cycle a changé. Actualisez puis relancez la simulation.","The cycle changed. Refresh and run the simulation again.")}</p>` : html`
+            <h3>${this.t("Régularisation avec montant saisi","Balance with trial amount")}</h3>
+            <p class="secondary-value">${this.balanceText(v.trial)}</p>${this.balance(v.trial)}`):nothing}
+          </details>
+        `)}
+        ${tile(this.t("Budget mensuel","Monthly budget"),"mdi:wallet-outline",budget(d,l,undefined,this.prefs.indicators,c.zone),"forecast")}
+      `)}
+      ${tile(this.t("Contrat commercial","Commercial contract"),"mdi:file-document-outline",wait(this.reads.read<Live>("live"),l,v=>html`
+        ${this.terms(c,v)}
+        ${c.rate_status && c.rate_status!=="manual"?html`<p class="callout">${c.rate_status==="unavailable"?
+          this.t("Aucune publication tarifaire fraîche et complète. Le dernier barème reste applicable jusqu’à sa fin connue.",
+            "No fresh, complete tariff publication. The last tariff applies until its known expiry."):
+          c.rate_status==="refused"?this.t("Publication HA refusée : vérifier le fournisseur, le régime et les dates du contrat.",
+            "HA publication rejected: check the supplier, plan and contract dates."):
+            this.t("Suivi d’un barème daté publié par Home Assistant.","Tracking a dated rate publication from Home Assistant.")}
+          ${this.t(" Pour reprendre la main, retirez cette source dans les options.",
+            " To take manual control, remove this source in options.")}</p>`:html`<div class="tools">
+          ${v.tariff.contract?html`<button @click=${()=>this.editTariff("prices",v.tariff.contract)}>${this.editTitle("prices")}</button>`:nothing}
+          <button @click=${()=>this.editTariff("contract",v.tariff.contract)}>${this.editTitle("contract")}</button>
+        </div>`}`),"accent",manageLink(l))}
+      ${this.tariffForm(c)}
+      ${c.mode!=="local"?this.remoteContract(c):nothing}
+      ${tile(this.t("Historique des barèmes et signaux","History of rates and signals"),"mdi:history",wait(this.reads.read<Contracts>("contracts"),l,v=>html`
+        ${[...v.contracts,...this.moreContracts].map((a,i,all)=>{
+           const first=i===all.findIndex(b=>b.effective===a.effective), future=asOf!=null&&a.effective>asOf;
+           return html`<details><summary>${clock(a.effective,l,c.zone,true,true)} · ${a.supplier} ${a.offer}
+          · ${labelOf(a.regime,l)} · r${a.revision} ${a.automatic_status==="excluded"?this.t("· Hors contrat","· Outside contract"):
+            a.automatic_status==="bounded"?this.t("· Borné par le contrat","· Limited by contract"):
+            a.action==="cancel"?this.t("· Annulé","· Cancelled"):
+            future?this.t("· Programmé","· Scheduled"):a.action==="correct"?this.t("· Corrigé","· Corrected"):""}</summary>
+           ${a.effective_end!=null?html`<p class="quiet">${this.t("Fin d’application","Effective end")} :
+              ${clock(a.effective_end,l,c.zone,true,true)}</p>`:nothing}
+           ${definitions([[labelOf("subscription",l),precision(a.monthly,"€",l)],...Object.entries(a.prices).map(([cat,price]):[string,string]=>
+             [labelOf(cat,l),`${precision(price,"€/kWh",l,5)} · ${labelOf((a.price_origins?.[cat] as {kind?:string})?.kind??"manual",l)}`])])}
+            ${asOf!=null&&(a.editable??first)&&a.action!=="cancel"&&(!c.rate_status||c.rate_status==="manual")?html`<div class="tools">
+             <button @click=${()=>this.editTariff(future?"reschedule":"correct",null,a)}>${this.editTitle(future?"reschedule":"correct")}</button>
+             ${future?html`<button @click=${()=>this.editTariff("cancel",null,a)}>${this.editTitle("cancel")}</button>`:nothing}
+           </div>`:nothing}</details>`;})}
+        ${(this.contractCursor===undefined?v.next_contract:this.contractCursor)?html`<button @click=${()=>void this.paginate(c,v,"contract")}>${this.t("Barèmes plus anciens","Older rates")}</button>`:nothing}
+        ${v.colors.length?html`<details><summary>${this.t("Signaux Tempo datés","Dated Tempo signals")}</summary>
+           ${definitions([...v.colors,...this.moreColors].map(r=>[`${civilDate(r.day,l)} · r${r.revision}`,`${labelOf(r.color,l)} · ${labelOf(r.origin,l)}`]))}
+          ${(this.colorCursor===undefined?v.next_color:this.colorCursor)?html`<button @click=${()=>void this.paginate(c,v,"color")}>${this.t("Signaux plus anciens","Older signals")}</button>`:nothing}</details>`:nothing}
+        <p class="quiet">${this.t("Saisies, instantanés et publications HA datées. Aucune passerelle de prix commerciale.",
+          "Manual entries, snapshots and dated HA publications. No commercial price gateway.")}</p>`))}
+    </div>`;
+  }
+  private reliability(c: Context) {
+    const l=this.l;
+    const {start,end}=this.reliabilityRange(c.today);
+    const sources=tile(this.t("Sources et disponibilité","Sources and availability"),"mdi:shield-check-outline",html`
+        <p>${labelOf(c.scope,l)}</p>${sourceList(c,l)}
+         ${c.sources.some(s=>s.status==="reconfirm")?html`<p class="callout" role="status">${this.t("Une source doit être reconfirmée dans les options.",
+           "A source needs to be reconfirmed in options.")}</p>`:nothing}
+         <details><summary>${this.t("Réglages de comparaison","Comparison settings")}</summary>
+         <p class="quiet">${this.t("Aucun coefficient de correction appliqué.","No correction factor is applied.")}</p>
+        ${definitions([
+          [this.t("Seuil absolu","Absolute threshold"),fmt(c.thresholds.absolute,"kWh",l,3)],
+          [this.t("Seuil relatif","Relative threshold"),fmt(c.thresholds.relative,"%",l,2)],
+          [this.t("Référence minimale pour le pourcentage","Minimum reference for percent"),fmt(c.thresholds.minimum,"kWh",l,3)],
+          [this.t("Persistance (jours)","Persistence (days)"),c.thresholds.consecutive],
+          ])}</details>`,"accent",manageLink(l));
+     return html`<div class="section-stack">
+       ${sources}${c.mode && c.mode!=="local"?this.remote(c):nothing}
+      ${tile(this.t("Comparaison de jours équivalents","Compare equivalent days"),"mdi:scale-balance",html`
+        <div class="tools">${this.select(this.t("Période","Period"),this.prefs.reliabilityPeriod,[
+          ["week",labelOf("week",l)],["month",labelOf("month",l)],
+        ],v=>{this.reliableOffset=0;this.selectedReliability="";this.change({reliabilityPeriod:v});})}
+         ${this.dateControls(this.reliableOffset,v=>{this.reliableOffset=v;this.selectedReliability="";void this.fetchPage();},civilLabel({start,end},l))}</div>
+        ${wait(this.reads.read<{days:ReliabilityDay[]}>("reliable"),l,v=>{
+          const d=v.days.find(r=>r.day===this.selectedReliability)??[...v.days].reverse().find(r=>r.reference)??v.days.at(-1);
+          const lookup=(epoch:number)=>sourceName(c.sources.find(s=>s.epoch===epoch),l);
+          const knownPairs=[...new Set(v.days.flatMap(r=>Object.keys(r.differences)))].sort();
+          const pair=knownPairs.includes(this.comparisonPair)?this.comparisonPair:knownPairs[0];
+          const pairName=(key:string)=>{
+            const [a,b]=key.split("/");
+             return `${lookup(Number(a))} / ${/^\d+$/.test(b)?lookup(Number(b)):labelOf(b,l)}`;
+          };
+           const comparisons=v.days.flatMap(r=>Object.values(r.differences));
+           return html`<div class="chips">${chip(comparisons.length
+             ? comparisons.some(x=>x.concordance==="divergent")?this.t("Divergence observée","Difference observed"):this.t("Concordance des comparaisons","Comparisons agree")
+             :this.t("Aucune comparaison possible","No comparison available"))}</div>
+             ${comparisonTable(v.days,c,l)}
+             ${d?html`<details><summary>${this.t("Couverture et provenance","Coverage and provenance")}</summary>${this.select(this.t("Détail du jour","Daily details"),d.day,v.days.map(r=>[r.day,labelDate(r.day,l)]),
+             day=>this.selectedReliability=day)}
+             ${d?.reference?html`<p><b>${this.t("Source de référence","Reference source")} :</b>
+               ${d.reference.epoch==null?labelOf(d.reference.origin,l):lookup(d.reference.epoch)}</p>
+              ${definitions(d.sources.map(r=>[lookup(r.epoch),`${precision(r.value,"kWh",l)} · ${labelOf(r.origin,l)} · ${labelOf(r.quality,l)} · ${
+                d.duration?fmt(r.coverage/d.duration*100,"%",l):"—"} ${this.t("couvert","covered")}`]))}`:
+                html`<p class="quiet">${d?.pending?labelOf("pending",l):missing(l)}</p>`}
+               ${d.curve?html`<p>${labelOf(d.curve.origin,l)} · ${precision(d.curve.value,"kWh",l)}
+                 · ${labelOf(d.curve.complete?"complete":"partial",l)}
+                 ${d.curve_difference_kwh!=null?html` · ${this.t("Écart journalier − courbe","Daily total minus curve")} :
+                   ${precision(d.curve_difference_kwh,"kWh",l)}`:nothing}</p>`:nothing}</details>`:nothing}
+            ${pair ? html`<h3>${this.t("Historique des écarts absolus","Absolute difference history")}</h3>
+              <div class="tools">${this.select(this.t("Paire","Pair"),pair,knownPairs.map(k=>[k,pairName(k)]),key=>this.comparisonPair=key)}</div>
+              <eleconomy-bars .rows=${v.days.map(r=>({label:r.day,kwh:r.differences[pair]?.absolute_kwh,
+                kwh_status:r.differences[pair]?.concordance}))} .unit=${"kWh"} .lang=${l}
+                .labels=${this.prefs.labels} .orientation=${this.prefs.orientation}></eleconomy-bars>`:nothing}
+             `;})}
+       `)}
+     </div>`;
+  }
+  private remote(c:Context) {
+    const l=this.l, status=this.reads.read<{remote:Remote|null}>("remote");
+    const run=(kind:"remote_sync"|"remote_index")=>this.readRemote(c,kind);
+    const dateTime=(at:number|null)=>clock(at,l,c.zone,true,true);
+    return tile(this.t("Passerelle Enedis","Enedis gateway"),"mdi:cloud-sync-outline",
+      wait(status,l,v=>{
+        const r=v.remote;
+        if (!r) return missing(l);
+        const result=(key:string)=>r.outcomes?.[key]?labelOf(r.outcomes[key],l):this.t("Pas encore vérifié","Not checked yet");
+        const problems:Record<string,string> = {
+          reauth:this.t("Réautorisation requise","Reauthorization required"),
+          forbidden:this.t("Accès refusé : vérifier le consentement ou le blocage de la passerelle",
+            "Access refused: check consent or gateway blocking"),
+          unavailable:this.t("Pas de mesure disponible pour cette demande","No measurement available for this request"),
+          limited:this.t("Limite de la passerelle atteinte","Gateway limit reached"),
+          temporary:this.t("Panne temporaire ou réseau indisponible","Temporary gateway or network failure"),
+          invalid_payload:this.t("Réponse incompatible ou incomplète","Incompatible or incomplete response"),
+        };
+        const state=r.busy?this.t("En cours","In progress"):
+          r.error?problems[r.error]??this.t("Synchronisation indisponible","Synchronization unavailable"):
+           r.success?this.t("Connectée","Connected"):
+          this.t("Connexion à valider","Connection not yet validated");
+        const disabled=this.syncingRemote||r.busy||r.error==="reauth"||r.error==="forbidden";
+        return html`<p><b>${labelOf(r.gateway,l)}</b> · ${this.t("Expérimental","Experimental")}</p>${definitions([
+           [this.t("État","Status"),state],[this.t("Dernière lecture réussie","Last successful read"),dateTime(r.success)],
+           [this.t("Dernière journée reçue","Latest day received"),civilDate(r.latest,l)],
+           [this.t("Prochaine synchronisation possible","Next possible synchronization"),disabled?"—":dateTime(r.next)],
+           ...(r.cursor&&r.floor?[[this.t("Historique journalier : recherche remontée jusqu’au","Daily history: searched back to"),
+             `${civilDate(r.cursor,l)} · ${this.t("objectif","target")} ${civilDate(r.floor,l)}`]] as [string,string][]:[]),
+         ])}
+         <p class="quiet">${this.t("Une lecture réussie ne garantit pas que toutes les journées sont disponibles.",
+           "A successful read does not mean all days are available.")}</p>
+         <div class="tools"><button ?disabled=${disabled}
+           @click=${()=>void run("remote_sync")}>${this.t("Synchroniser","Synchronize")}</button></div>
+         <details><summary>${this.t("Détails de la passerelle","Gateway details")}</summary>${definitions([
+           [this.t("Dernière tentative","Last attempt"),dateTime(r.attempted)],
+           [this.t("Première demande autorisée au plus tôt","Earliest allowed request"),dateTime(r.next)],
+           [this.t("Journalier","Daily totals"),result("daily")],
+           [this.t("Courbes","Load curves"),`${result("curve")} · ${civilDate(r.curve_latest,l)} · ${r.curve_complete??"—"} ${this.t("jours complets à la dernière réception","complete days at last receipt")}`],
+          [this.t("Index","Meter registers"),r.gateway==="conso_api"?`${result("index")} · ${r.index_count??"—"} · ${dateTime(r.index_at)}`:labelOf("unavailable",l)],
+          [this.t("Demande au prochain créneau","Queued for next slot"),r.queued==="index"?this.t("Index","Meter registers"):r.queued==="contract"?this.t("Contrat technique","Technical contract"):"—"],
+           [this.t("Borne d’import historique","Historical import boundary"),civilDate(r.cursor,l)],
+           [this.t("Objectif journalier / borne des courbes","Daily target / curve boundary"),`${civilDate(r.floor,l)} / ${civilDate(r.curve_cursor,l)}`],
+         ])}<div class="tools">
+          ${r.gateway==="conso_api"?html`<button ?disabled=${disabled} @click=${()=>void run("remote_index")}>
+            ${this.t("Demander les index","Request meter registers")}</button>`:nothing}</div>
+          <p class="quiet">${this.t("La synchronisation manuelle respecte la même temporisation que l’automatique.",
+             "Manual synchronization follows the same schedule limits as automatic synchronization.")}</p></details>`;
+      }),"accent",manageLink(l));
+  }
+  private async readRemote(c:Context,kind:"remote_sync"|"remote_index"|"remote_contract"){
+    if (this.syncingRemote) return;
+    this.syncingRemote=true; this.requestUpdate();
+    try {
+      await this.reads.load("remote-manual",ui(kind,{entry_id:c.entry_id}),true);
+      if (this.active==="fiabilite" || this.active==="contrat")
+        await this.reads.load("remote",ui("remote_status",{entry_id:c.entry_id}),true);
+    } finally { this.syncingRemote=false; this.requestUpdate(); }
+  }
+  private remoteContract(c:Context){
+    const l=this.l;
+    return tile(this.t("Informations techniques Enedis","Technical information from Enedis"),"mdi:clock-outline",
+      wait(this.reads.read<{remote:Remote|null}>("remote"),this.l,({remote:r})=>{
+        const info=r?.contract;
+        return html`${r?.gateway==="myelectricaldata"?html`
+           ${info?.hc.length?html`<h4>${this.t("Heures creuses détectées — à confirmer","Detected off-peak hours — to be confirmed")}</h4>
+             <p>${info.hc.map(range=>range.replace(/(\d\d):(\d\d)-(\d\d):(\d\d)/,
+               (_,a,b,c,d)=>`${wallTime(+a*60 + +b,l)} – ${wallTime(+c*60 + +d,l)}`)).join(" · ")}</p>
+             <p class="quiet">${this.t("Source : MyElectricalData V2. Ces horaires ne sont pas appliqués automatiquement.",
+               "Source: MyElectricalData V2. These hours are not applied automatically.")}</p>`:nothing}
+           ${info?html`<details><summary>${this.t("Détails techniques","Technical details")}</summary>${definitions([
+            [this.t("Source et segment","Source and segment"),`MyElectricalData V2 · ${info.segment}`],
+            [this.t("Structure d’acheminement","Distribution structure"),info.distribution==="two_season_hphc"?
+              this.t("HP/HC à deux saisons","Two-season peak/off-peak"):info.distribution==="hphc_distribution"?
+              this.t("HP/HC","Peak/off-peak"):missing(this.l)],
+             [this.t("Début du contrat technique (distinct des heures creuses)","Technical contract start (not off-peak start)"),civilDate(info.contract_started,l)],
+             [this.t("Dernière lecture technique","Last technical read"),clock(info.observed,l,c.zone,true,true)],
+            [this.t("Date d’effet démontrée","Proven effective date"),missing(this.l)],
+           ])}</details>`:nothing}
+          <button ?disabled=${this.syncingRemote||r.busy||r.error==="reauth"||r.error==="forbidden"}
+            @click=${()=>void this.readRemote(c,"remote_contract")}>${this.t("Lire les informations techniques","Read technical data")}</button>`:nothing}
+          ${r?.queued==="contract"?html`<p role="status">${this.t("Lecture prévue au prochain créneau autorisé.",
+            "Read queued for the next eligible request slot.")}</p>`:nothing}
+          <p class="quiet">${info?.calendar==="confirm"?
+            this.t("À confirmer : vérifiez les saisons et la date d’effet, puis utilisez la configuration manuelle.",
+              "Confirmation required: verify seasons and the effective date, then use manual configuration."):
+            this.t("Calendrier distant indisponible ou non qualifié ; configuration manuelle.",
+              "Remote schedule unavailable or unqualified; use manual configuration.")}</p>
+          <p class="quiet">${this.t("Aucune modification automatique des prix ou horaires manuels.",
+            "No automatic changes to prices or manually configured hours.")}</p>`;
+      }));
+  }
+  private syncingRemote=false;
+  protected render() {
+    const l=this.l;
+    const context=this.reads.read<Context>("context");
+    const tab=this.active;
+    const live=this.reads.read<Live>("live").data;
+    return html`<main>
+      <header class="hero">
+        ${this.narrow?html`<button class="menu" aria-label="Home Assistant" @click=${()=>this.dispatchEvent(new CustomEvent("hass-toggle-menu",{bubbles:true,composed:true}))}>${icon("mdi:menu")}</button>`:nothing}
+        <h1 class="brand" aria-label="Eleconomy"><img src="/eleconomy-assets/icon-transparent.svg" alt="" width="58" height="58">
+          <span><svg viewBox="0 0 211 40" aria-hidden="true"><g transform="translate(7 1) skewX(-11)" fill-rule="evenodd">
+            <path fill="currentColor" d=${elec}></path><path class="word-accent" d=${onomy}></path></g></svg>
+          <small>${this.t("Suivi · Analyse · Coût · Économies","Track · Analyse · Cost · Save")}</small></span></h1>
+        <div class="refresh">${live?html`<small>${this.t("Dernière lecture","Last checked")} · ${clock(live.tariff.as_of,l,context.data?.zone??"UTC")}</small>`:nothing}
+          <button aria-label=${this.t("Actualiser","Refresh")} title=${this.t("Actualiser","Refresh")} @click=${()=>void this.fetchPage(true)}>${icon("mdi:refresh")}</button></div>
+      </header>
+      <nav aria-label="Eleconomy">${tabs.map((key,i)=>html`<a href=${tabPath(key)} aria-current=${key===tab?"page":"false"} @click=${(e:MouseEvent)=>this.goto(e,key)}>
+        ${icon(tabIcons[i])}<span>${tabsText(i,l)}</span></a>`)}</nav>
+       ${wait(context,l,c=>tab==="resume"?this.summary(c):tab==="historique"?html`${this.history(c)}${this.fileImport(c)}`:
+         tab==="equipements"?this.equipment(c):tab==="contrat"?this.contract(c):this.reliability(c))}
+    </main>`;
+  }
+  static styles = [common,analysisStyles,css`
+    :host{display:block;min-width:0;background:var(--primary-background-color,#f3f6f7);height:100%;overflow:auto}
+    main{max-width:1550px;padding:12px clamp(10px,2vw,24px) 25px;margin:auto}
+    .hero{position:relative;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 14px;
+      border-radius:14px;background:radial-gradient(ellipse at 68% 115%,color-mix(in srgb,var(--econ-accent) 28%,transparent),transparent 63%);
+      border-bottom:1px solid color-mix(in srgb,var(--econ-accent) 35%,transparent)}
+    .brand{display:flex;align-items:center;gap:13px;font-size:clamp(1.7rem,4.2vw,2.7rem);line-height:1.04;margin-right:auto}
+    .brand img{width:clamp(36px,6vw,58px);height:auto}.brand svg{display:block;width:clamp(125px,25vw,270px);height:auto}
+    .brand svg .word-accent{fill:color-mix(in srgb,var(--econ-accent) 66%,var(--primary-text-color))}
+    .brand small{display:block;font-size:.31em;font-weight:500;line-height:1.4;margin-top:2px;letter-spacing:.035em}
+    .refresh{display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:flex-end}.menu{padding-inline:6px}
+    nav{display:grid;grid-template-columns:repeat(5,minmax(max-content,1fr));gap:5px;margin:6px 0 12px;border-bottom:1px solid var(--econ-accent);padding:4px 0 6px;overflow:auto}
+    nav a{display:flex;min-height:44px;align-items:center;justify-content:center;gap:6px;padding:7px 10px;text-decoration:none;
+      border-radius:9px;color:var(--primary-text-color);white-space:nowrap;font-weight:550}
+    nav a[aria-current=page]{background:color-mix(in srgb,var(--econ-accent) 24%,var(--card-background-color,#fff));font-weight:730}
+    .personalize{margin:0 0 12px;text-align:right}.personalize summary{min-height:29px;text-align:right}
+    .personalize .custom-list{text-align:left;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,250px),1fr));gap:4px 15px}
+    .tiles{display:grid;grid-template-columns:repeat(12,minmax(0,1fr));gap:12px}.slot{min-width:0;grid-column:span 3}
+    .slot .tile{padding:12px}.slot.history,.slot.devices{grid-column:span 6}.slot.sources{grid-column:span 6}
+    .slot.power{position:relative}.power-window{text-align:right;font-size:.78rem;margin-block:-5px 2px}
+    .power-window select{padding:2px 6px;min-height:28px;margin-left:5px}
+     .split{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:12px}
+     .import-tile{margin-top:12px}.import-tile fieldset{border:0;padding:0;min-width:0}
+     .import-tile input{max-width:100%}.import-result .action{margin-top:8px}
+    .price-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px;margin-block:10px}
+    .price-tile{padding:10px 12px;border-radius:8px;border-inline-start:3px solid var(--rate,var(--econ-accent));
+      background:color-mix(in srgb,var(--rate,var(--econ-accent)) 9%,transparent)}
+    .price-tile>*{display:block}.price-tile b{font-size:clamp(1rem,3vw,1.42rem);margin-block:4px}
+    .tariff-track{height:9px;position:relative;background:var(--econ-blue);border-radius:8px;overflow:hidden}
+    .tariff-track i{position:absolute;height:100%;background:var(--econ-accent)}
+    .simulator{margin-top:12px}.simulator input[type=range]{accent-color:var(--econ-accent)}
+    @media(max-width:1150px){.slot{grid-column:span 6}.slot.sources{grid-column:span 6}}
+    @media(max-width:740px){nav{grid-template-columns:repeat(5,minmax(max-content,1fr))}}
+    @media(max-width:650px){.hero{gap:7px;padding:9px 5px}.brand{gap:7px}.refresh small{display:none}
+      .tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.slot,.slot.history,.slot.devices,.slot.sources{grid-column:span 1}
+      .slot.power,.slot.history,.slot.devices,.slot.sources{grid-column:span 2}.tile{padding:12px}
+      nav a{font-size:.77rem;min-height:44px;padding-inline:5px;flex-direction:column;gap:2px}
+    }
+    @media(max-width:355px){.slot{grid-column:span 2}}
+  `];
+}

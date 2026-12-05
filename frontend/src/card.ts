@@ -1,0 +1,279 @@
+import { LitElement, css, html, nothing } from "lit";
+import { repeat } from "lit/directives/repeat.js";
+import { styleMap } from "lit/directives/style-map.js";
+import { Reads, Polls, ui } from "./client.ts";
+import { addDays, civilLabel, closedRange, labelOf, langOf, observedRange, rangeFor, resolutionFor, tabPath, tabs, tr } from "./model.ts";
+import type { Context, Dashboard, Equipment, Hass, Live, Range, ReliabilityDay, Sample, Timeline } from "./model.ts";
+import { minuteOptions } from "./preferences.ts";
+import { cardBlocks, configOf, models, paletteKeys, presets } from "./card-config.ts";
+import type { CardBlock, CardConfig, Model } from "./card-config.ts";
+import { analysisStyles, backgroundView, comparisonView } from "./analysis-view.ts";
+import type { Background, Comparison } from "./analysis-view.ts";
+import { budget, common, comparisonTable, devices, financeRow, forecast, graph, icon, link,
+  observedBill, power, precision, sourceList, splitBill, tabsText, tariff, tile, wait } from "./views.ts";
+
+const modelNames: Record<Model,[string,string]> = {
+  consumption:["Consommation","Consumption"],budget:["Dépenses et budget","Costs and budget"],tariff:["Tarif actuel","Current tariff"],
+  devices:["Équipements","Devices"],history:["Historique","History"],reliability:["Fiabilité","Reliability"],
+};
+const blockNames:Record<CardBlock,[string,string,string]> = {
+  power:["Puissance","Power","mdi:flash-outline"],today:["Aujourd’hui","Today","mdi:calendar-today"],month:["Dépenses du mois","Month-to-date costs","mdi:calendar-month"],
+  budget:["Budget","Budget","mdi:wallet-outline"],forecast:["Prévision de fin de mois","Month-end forecast","mdi:chart-line"],
+  settlement:["Régularisation estimée","Estimated balance","mdi:scale-balance"],tariff:["Tarif actuel","Current tariff","mdi:cash-multiple"],
+  devices:["Équipements","Devices","mdi:layers-triple-outline"],history:["Historique","History","mdi:chart-bar"],
+  sources:["Sources","Sources","mdi:database-outline"],comparison:["Comparaison","Comparison","mdi:shield-check-outline"],
+  historical_delta:["Évolution historique","Historical change","mdi:compare-horizontal"],
+  background:["Consommation de fond","Background consumption","mdi:power-plug-outline"],
+};
+function deviceRange(today: string, cfg: CardConfig): Range {
+  const period=cfg.period==="year"?"month":cfg.period;
+  return cfg.graph && cfg.device_view==="ring" ? closedRange(today,period,-cfg.period_offset)
+    : observedRange(rangeFor(today,period,-cfg.period_offset),today);
+}
+
+export class Card extends LitElement {
+  static properties = {hass:{},preview:{type:Boolean}, config:{state:true}};
+  hass?: Hass;
+  preview = false;
+  private config?: CardConfig;
+  private reads = new Reads(() => this.requestUpdate());
+  private poll = new Polls();
+  private viewport = true;
+  private observer?: IntersectionObserver;
+  private hadPanel = false;
+  private get l(){return langOf(this.hass);}
+  static getStubConfig() { return {preset:"consumption"}; }
+  static getConfigElement() { return document.createElement("eleconomy-card-editor"); }
+  setConfig(config:Record<string,unknown>) {
+    if (!config || typeof config !== "object") throw new Error("Invalid Eleconomy card configuration");
+    const next = configOf(config);
+    if (JSON.stringify(this.config) === JSON.stringify(next)) return;
+    this.config = next;
+    if (this.isConnected) { this.start(); void this.fetchAll(); }
+  }
+  getGridOptions() { return {columns:6,min_columns:3,rows:"auto"}; }
+  getCardSize() {
+    const cfg = this.config;
+    return Math.max(2, (cfg?.blocks.length ?? 2) * 2 + (cfg?.graph && cfg.blocks.includes("history") ? 3 : 0));
+  }
+  connectedCallback() {
+    super.connectedCallback();
+    this.observer = new IntersectionObserver(([entry]) => {
+      this.viewport = entry.isIntersecting;
+      if (this.viewport) void this.fetchAll(true);
+    });
+    this.observer.observe(this);
+    this.reads.update(this.hass);
+    this.start();
+    void this.fetchAll();
+  }
+  disconnectedCallback() {
+    this.poll.stop();
+    this.observer?.disconnect();
+    this.reads.clear();
+    super.disconnectedCallback();
+  }
+  protected willUpdate(changed: Map<PropertyKey,unknown>) {
+    if (!changed.has("hass")) return;
+    const panel = Boolean(this.hass?.panels?.eleconomy);
+    if (this.hadPanel && !panel) this.reads.clear();
+    const panelChanged = panel !== this.hadPanel;
+    this.hadPanel = panel;
+    if (this.reads.update(this.hass) || panelChanged) void this.fetchAll();
+  }
+  private start() {
+    const n=this.config?.refresh??30;
+    this.poll.start(n,n?Math.max(n*4,120):0,() => void this.fetchLive(true),() => void this.fetchAll(true));
+  }
+  private usable() {
+    return this.isConnected && this.viewport && this.hass?.user?.is_admin && this.hass.connected !== false &&
+      (!this.hass.panels || Boolean(this.hass.panels.eleconomy));
+  }
+  private async fetchLive(refresh = false) {
+    const cfg=this.config;
+    if (!this.usable() || !cfg || !cfg.blocks.some(b=>b==="power"||b==="tariff")) return;
+    const ctx=this.reads.read<Context>("context").data;
+    if (!ctx) return;
+    const props={entry_id:ctx.entry_id};
+    void this.reads.load("live",ui("live",props),refresh);
+    if (cfg.blocks.includes("power")&&cfg.graph&&ctx.recorder_ok)
+      void this.reads.load("power",ui("power",{...props,minutes:cfg.summary_period}),refresh);
+  }
+  private async fetchAll(refresh = false) {
+    const cfg=this.config;
+    if (!this.usable() || !cfg) return;
+    const ctx=(await this.reads.load<Context>("context",ui("context"),refresh))??this.reads.read<Context>("context").data;
+    if (!ctx || !this.usable() || cfg !== this.config) return;
+    const entry_id=ctx.entry_id,today=ctx.today;
+    if (cfg.blocks.some(b=>["today","month","budget","forecast","settlement"].includes(b)))
+      void this.reads.load("dashboard",ui("dashboard",{entry_id}),refresh);
+    if (cfg.blocks.includes("history")) {
+      const span=observedRange(rangeFor(today,cfg.period,-cfg.period_offset),today);
+      void this.reads.load("history",ui("timeline",{entry_id,...span,resolution:resolutionFor(cfg.period,span)}),refresh);
+    }
+    if (cfg.blocks.includes("historical_delta")) {
+      const span=observedRange(rangeFor(today,cfg.period,-cfg.period_offset),today);
+      void this.reads.load("historical_delta",ui("comparison",{entry_id,...span,lag:cfg.period}),refresh);
+    }
+    if (cfg.blocks.includes("background"))
+      void this.reads.load("background",ui("background",{entry_id}),refresh);
+    if (cfg.blocks.includes("devices")) {
+      void this.reads.load("equipment",ui("equipment",{entry_id,...deviceRange(today,cfg)}),refresh);
+    }
+    if (cfg.blocks.includes("comparison"))
+      void this.reads.load("reliable",ui("reliability",{entry_id,start:addDays(today,-6),end:addDays(today,1)}),refresh);
+    void this.fetchLive(refresh);
+  }
+  private show(key:CardBlock,ctx:Context,c:CardConfig) {
+    const l=this.l;
+    const [fr,en,ico]=blockNames[key];
+    const money=(data:Dashboard)=>{
+      if(key==="today"||key==="month")return observedBill(data.observed[key],l,ctx.zone,key==="month",c.subscription,c.decimals);
+      if(key==="budget")return budget(data,l,c.decimals,c.indicators,ctx.zone);
+      if(key==="forecast")return forecast(data.month,l,c.decimals);
+      return html`<div class="amount">${precision(data.settlement.settlement,"€",l,c.decimals)}</div>
+        <p class="quiet">${labelOf(data.settlement.status,l)} · ${tr(l,"À mensualité inchangée","With unchanged payments")}</p>`;
+    };
+    const body=key==="power"?wait(this.reads.read<Live>("live"),l,x=>power(x,this.reads.read<{samples:Sample[]}>("power").data?.samples??[],l,ctx.zone,c.summary_period,c.graph)):
+      key==="tariff"?wait(this.reads.read<Live>("live"),l,x=>tariff(x,l,ctx.zone,c.decimals,c.indicators)):
+      key==="devices"?wait(this.reads.read<Equipment>("equipment"),l,x=>{
+        const span=deviceRange(ctx.today,c);
+        return html`<p class="quiet">${civilLabel(span,l)}</p>
+        ${devices(x,ctx,this.hass,l,{unit:c.unit,
+          view:c.graph?c.device_view:"list",decimals:c.decimals,filter:c.devices,palette:c.palette,compact:true})}`;}):
+      key==="history"?wait(this.reads.read<Timeline>("history"),l,x=>html`
+        ${c.graph?graph(x,l,c.unit,c.subscription,c.labels,c.orientation,c.decimals,c.palette):nothing}
+         ${splitBill(x.summary,l,c.decimals,c.subscription,ctx.zone,c.unit)}`):
+      key==="sources"?sourceList(ctx,l,6):
+      key==="comparison"?wait(this.reads.read<{days:ReliabilityDay[]}>("reliable"),l,x=>comparisonTable(x.days,ctx,l)):
+      key==="historical_delta"?wait(this.reads.read<Comparison>("historical_delta"),l,x=>comparisonView(x,l,ctx.zone,c.indicators)):
+      key==="background"?wait(this.reads.read<Background>("background"),l,x=>backgroundView(x,l)):
+      wait(this.reads.read<Dashboard>("dashboard"),l,money);
+    return tile(tr(l,fr,en),ico,body,key==="forecast"?"forecast":"");
+  }
+  protected render() {
+    const c=this.config,l=this.l;
+    if (!c) return nothing;
+    const result = this.hass?.user?.is_admin && this.hass.panels && !this.hass.panels.eleconomy
+      ? {state:"not_found" as const} : this.reads.read<Context>("context");
+    const clickable=c.action==="navigate"&&!this.preview&&result.state==="ready";
+    return html`<ha-card class=${c.transparent?"transparent":""} style=${styleMap({
+      "--card-padding":`${c.padding}px`,"--card-gap":`${c.gap}px`,"--card-font":`${c.text_size}%`,
+    })} @click=${(e:MouseEvent)=>{
+      if(!clickable||e.button!==0||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey||e.defaultPrevented)return;
+      if(e.composedPath().some(x=>x instanceof Element&&x.matches("a,button,input,select,details,svg")))return;
+      location.assign(tabPath(c.tab));
+    }}>
+      <header class="card-title">${icon(c.icon)}<h2>${c.title || tr(l,...modelNames[c.preset])}</h2></header>
+      ${wait(result,l,ctx=>html`<div class=${`card-body ${c.columns}`}>${repeat(c.blocks,b=>b,b=>this.show(b,ctx,c))}</div>
+        ${clickable?link(c.tab,`${tr(l,"Ouvrir Eleconomy","Open Eleconomy")} · ${tabsText(tabs.indexOf(c.tab),l)}`):nothing}`)}
+    </ha-card>`;
+  }
+  static styles=[common,analysisStyles,css`
+    :host{display:block;min-width:0;max-width:100%;--econ-chart-max:98px;--econ-power-height:66px}
+    ha-card{box-sizing:border-box;min-width:0;max-width:100%;
+      padding:var(--card-padding);font-size:var(--card-font);container-type:inline-size}
+    ha-card.transparent{--ha-card-background:transparent;--ha-card-box-shadow:none;background:transparent}
+    .card-title{display:flex;gap:7px;align-items:center;margin-bottom:5px;overflow-wrap:anywhere}
+    .card-title h2{margin:0;font-size:1.15em}.card-body{display:grid;min-width:0;gap:var(--card-gap)}
+    .card-body.grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
+    .tile{padding:4px 0;min-width:0;box-shadow:none;background:transparent;border:0;border-radius:0}
+    .tile+.tile{border-top:1px solid var(--divider-color)}.tile-heading{margin-bottom:4px}.tile-heading h3{font-size:.95em}
+    .amount{font-size:1.52em}.button{margin-top:4px}.secondary-value{margin-top:2px}
+    .quiet{line-height:1.35}.source-line,.device{margin-block:4px}.tile dl{margin-block:5px;gap:3px 8px}
+    details{margin-top:4px}summary{min-height:24px;padding-block:3px}
+    @container(max-width:205px){.tile-heading h3{gap:4px}.amount{font-size:1.30em}}
+    @container(max-width:180px){dl{grid-template-columns:1fr;gap:2px}dd{text-align:start;margin-bottom:4px}
+      .tile{padding-inline:0}.tariff-amount .nowrap{display:block;font-size:.8em}}
+    @container(max-width:110px){.card-title,.tile-heading h3{align-items:flex-start;flex-wrap:wrap}.card-title h2{font-size:1em}}
+  `];
+}
+
+type Field = {name:string;selector:object};
+export class CardEditor extends LitElement {
+  static properties = {hass:{},raw:{state:true}};
+  hass?:Hass;
+  private raw:Record<string,unknown> = {};
+  setConfig(config:Record<string,unknown>) {this.raw=config??{};}
+  private get l(){return langOf(this.hass);}
+  private emit(values:Record<string,unknown>) {
+    this.raw={...this.raw,...values};
+    this.dispatchEvent(new CustomEvent("config-changed",{detail:{config:this.raw},bubbles:true,composed:true}));
+  }
+  private options(key:string,choices:[string,string][]):Field {
+    return {name:key,selector:{select:{mode:"dropdown",options:choices.map(([value,label])=>({value,label}))}}};
+  }
+  private form(fields: Field[],cfg:CardConfig,labels:Record<string,string>,data:Record<string,unknown>) {
+    return html`<ha-form .hass=${this.hass} .schema=${fields} .data=${data}
+      .computeLabel=${(field:Field)=>labels[field.name]??field.name} @value-changed=${(e:CustomEvent)=>{
+        e.stopPropagation();
+        const values={...e.detail.value};
+        if (values.preset && values.preset!==cfg.preset) {
+          const next=configOf({preset:values.preset});
+          Object.assign(values,{blocks:next.blocks,tab:next.tab,icon:next.icon});
+        }
+        for(const key of ["summary_period","refresh"]) if(typeof values[key]==="string")values[key]=Number(values[key]);
+        this.emit(values);
+      }}></ha-form>`;
+  }
+  protected render() {
+    const cfg=configOf(this.raw),l=this.l,t=(fr:string,en:string)=>tr(l,fr,en);
+    const picker=(name:string,keys:string[],names:string[])=>this.options(name,keys.map((k,i)=>[k,names[i]]));
+    const basic:Field[]=[
+      picker("preset",[...models],models.map(m=>tr(l,...modelNames[m]))),
+      {name:"title",selector:{text:{}}},{name:"icon",selector:{icon:{}}},
+      picker("period",["day","week","month","year"],["day","week","month","year"].map(k=>labelOf(k,l))),
+      {name:"period_offset",selector:{number:{min:0,max:24,step:1,mode:"box"}}},
+      picker("unit",["€","kWh"],["€","kWh"]),picker("columns",["list","grid"],[t("Liste","List"),t("Grille","Grid")]),
+      picker("device_view",["bars","ring","list"],[t("Barres horizontales","Horizontal bars"),t("Anneau","Ring"),t("Liste","List")]),
+      {name:"devices",selector:{entity:{multiple:true,filter:[{domain:"sensor",device_class:["energy","power"]}]}}},
+      {name:"graph",selector:{boolean:{}}},{name:"subscription",selector:{boolean:{}}},
+    ];
+    const advanced:Field[]=[
+      picker("summary_period",minuteOptions.map(String),minuteOptions.map(n=>n<60?`${n} min`:`${n/60} h`)),
+      picker("labels",["auto","always","never"],[t("Automatique","Automatic"),t("Toujours","Always"),t("Jamais","Never")]),
+      picker("indicators",["arrows","amounts","neutral"],[t("Flèches et pourcentages","Arrows and percentages"),t("Montants","Amounts"),t("Neutre","Neutral")]),
+      picker("orientation",["auto","horizontal","tilted"],[t("Adaptative","Adaptive"),t("Horizontale","Horizontal"),t("Inclinée","Tilted")]),
+      {name:"decimals",selector:{number:{min:0,max:6,step:1,mode:"box"}}},
+      ...[["text_size",75,150],["padding",0,32],["gap",0,24]].map(([name,min,max])=>({name:String(name),selector:{number:{min,max,step:1,mode:"box"}}})),
+      {name:"transparent",selector:{boolean:{}}},
+      picker("action",["none","navigate"],[t("Aucune","None"),t("Ouvrir un onglet","Open a tab")]),
+      picker("tab",[...tabs],tabs.map((_,i)=>tabsText(i,l))),
+      picker("refresh",["0","15","30","60","120","300"],[t("Pas d’actualisation périodique","No periodic refresh"),"15 s","30 s","60 s","2 min","5 min"]),
+    ];
+    const labels={preset:t("Modèle de départ","Starting model"), title:t("Titre","Title"),icon:t("Icône","Icon"),period:t("Période","Period"),
+      period_offset:t("Recul historique/équipements (0 = période par défaut)","History/device offset (0 = default period)"),
+      unit:t("Unité","Unit"),columns:t("Organisation interne","Internal layout"),device_view:t("Présentation des équipements","Device presentation"),
+      devices:t("Filtrer les équipements configurés","Filter configured devices"),graph:t("Afficher les graphiques","Show charts"),
+      subscription:t("Inclure l’abonnement","Include subscription"),summary_period:t("Fenêtre de puissance","Power window"),
+      labels:t("Valeurs au-dessus des barres","Values above bars"),orientation:t("Orientation des valeurs","Label orientation"),
+      indicators:t("Couleurs des comparaisons","Comparison colors"),
+      decimals:t("Décimales (affichage seul)","Decimals (display only)"),text_size:t("Texte (%)","Text (%)"),padding:t("Marge interne (px)","Padding (px)"),
+      gap:t("Espacement des blocs (px)","Block gap (px)"),transparent:t("Fond transparent","Transparent background"),
+      action:t("Action au clic","Tap action"),tab:t("Onglet ouvert","Target tab"),refresh:t("Actualisation rapide","Live refresh")};
+    const data={...cfg,summary_period:String(cfg.summary_period),refresh:String(cfg.refresh)};
+    return html`${this.form(basic,cfg,labels,data)}
+      <details><summary>${t("Contenu et ordre","Content and order")}</summary>
+      ${repeat([...cfg.blocks,...cardBlocks.filter(b=>!cfg.blocks.includes(b))],b=>b,(b,i)=>{
+        const block=tr(l,blockNames[b][0],blockNames[b][1]);
+        const contains=cfg.blocks.includes(b);
+        const move=(d:number)=>{const a=[...cfg.blocks];[a[i],a[i+d]]=[a[i+d],a[i]];this.emit({blocks:a});};
+        return html`<div class="editor-row"><label><input type="checkbox" .checked=${contains} @change=${()=>this.emit({blocks:contains?
+          cfg.blocks.filter(x=>x!==b):[...cfg.blocks,b]})}>${block}</label>
+          ${contains?html`<button aria-label="${t("Monter","Move up")} ${block}" ?disabled=${i===0} @click=${()=>move(-1)}>↑</button>
+            <button aria-label="${t("Descendre","Move down")} ${block}" ?disabled=${i===cfg.blocks.length-1} @click=${()=>move(1)}>↓</button>`:nothing}
+        </div>`;
+      })}</details>
+      <details><summary>${t("Réglages avancés","Advanced settings")}</summary>${this.form(advanced,cfg,labels,data)}</details>
+      <details><summary>${t("Couleurs du graphique","Chart colors")}</summary>
+        ${paletteKeys.map(key=>html`<div class="editor-row"><label>${labelOf(key,l)} <input type="color" .value=${cfg.palette[key]??"#14b8a6"}
+          @change=${(e:Event)=>this.emit({palette:{...cfg.palette,[key]:(e.target as HTMLInputElement).value}})}></label>
+          ${cfg.palette[key]?html`<button @click=${()=>{const p={...cfg.palette};delete p[key];this.emit({palette:p});}}>${t("Réinitialiser","Reset")}</button>`:nothing}</div>`)}
+      </details>`;
+  }
+  static styles=[common,css`
+    :host{display:block;min-width:0}ha-form{display:block;margin-block:8px}
+    details{border:1px solid var(--divider-color,#aaa);border-radius:8px;padding:8px}
+    .editor-row{display:flex;gap:5px;align-items:center;margin-block:4px}.editor-row label{flex:1}
+  `];
+}

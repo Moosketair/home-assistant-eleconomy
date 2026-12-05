@@ -1,0 +1,125 @@
+"""Semantic adapter for HA state and registry objects."""
+
+from hashlib import sha256
+import json
+
+from homeassistant.helpers import entity_registry as er
+
+from .engine.model import REGIMES, Reading, Source, kind, measure, stamp
+
+DOMAIN = "eleconomy"
+
+
+def registry_identity(hass, entity: str) -> str:
+    record = er.async_get(hass).async_get(entity)
+    if record is None:
+        return f"unregistered:{entity}"
+    if record.platform == DOMAIN or record.disabled:
+        raise ValueError("recursive" if record.platform == DOMAIN else "incompatible")
+    return record.id
+
+
+def recorder_identity_since(hass, source: Source) -> int | None:
+    record = er.async_get(hass).async_get(source.entity)
+    if record is None or record.platform == DOMAIN or record.disabled or record.id != source.identity:
+        return None
+    # Recorder keys history by entity name, not the current HA registry UUID.
+    # Use the latest durable association/update as a conservative lower bound.
+    # Legacy unknown timestamps must never authorize an unrestricted bootstrap.
+    since = stamp(max(record.created_at, record.modified_at))
+    return since if since > 0 else None
+
+def state_kind(state):
+    if state is None:
+        return None
+    attrs = state.attributes
+    return kind(attrs.get("unit_of_measurement"), attrs.get("device_class"), attrs.get("state_class"))
+
+
+def reading(state, source: Source, at: int) -> Reading:
+    if state is None or state.state in ("unavailable", "unknown"):
+        return Reading(at, None)
+    if source.kind == "period":
+        return Reading(at, json.loads(source.semantics).get(state.state))
+    if state_kind(state) != source.kind:
+        return Reading(at, None)
+    if source.kind == "energy" and state.attributes.get("state_class") != source.semantics:
+        return Reading(at, None)
+    try:
+        value = measure(state.state, state.attributes["unit_of_measurement"], source.kind)
+    except ValueError:
+        return Reading(at, None)
+    marker = state.attributes.get("last_reset") if source.kind == "energy" else None
+    return Reading(at, value, None if marker is None else str(marker))
+
+
+def source_config(hass, data: dict) -> list[dict]:
+    sources = []
+    seen = set()
+    scope = data["scope"]
+    regime = data["regime"]
+
+    def add(entity, role, allowed, *, source_scope=scope, semantics="", source_regime=regime):
+        if entity in seen:
+            raise ValueError("duplicate")
+        identity = registry_identity(hass, entity)
+        state = hass.states.get(entity)
+        of_kind = "period" if allowed == ("period",) else state_kind(state)
+        if state is None or of_kind not in allowed:
+            raise ValueError("incompatible")
+        if of_kind == "energy":
+            semantics = state.attributes["state_class"]
+        source = Source(role, entity, identity, of_kind, source_scope, source_regime, semantics)
+        if of_kind != "period" and reading(state, source, 0).value is None and state.state not in (
+            "unknown", "unavailable",
+        ):
+            raise ValueError("incompatible")
+        seen.add(entity)
+        sources.append(vars(source))
+
+    if not (data.get("energy") or data.get("power")) and data.get("mode") != "enedis":
+        raise ValueError("required")
+    if data.get("energy"):
+        add(data["energy"], "energy", ("energy",), source_regime="base")
+    if data.get("power"):
+        add(data["power"], "power", ("power",), source_regime="base")
+    for role, name in (("comparison", "comparisons"), ("equipment", "equipment")):
+        entities = data.get(name, [])
+        if len(entities) > (12 if role == "comparison" else 64):
+            raise ValueError("too_many")
+        for entity in entities:
+            # Archive distinct physical equipment channels instead of summing aliases/parents.
+            identity = registry_identity(hass, entity)
+            alias = sha256(identity.encode()).hexdigest()[:24]
+            add(entity, f"{role}:{alias}", ("energy", "power"),
+                source_scope=f"equipment:{alias}" if role == "equipment" else scope, source_regime="base")
+    for category in REGIMES[regime].categories:
+        if entity := data.get(category):
+            add(entity, f"tariff:{category}", ("energy",))
+    if data.get("period"):
+        try:
+            mapping = json.loads(data.get("period_map", ""))
+            if (not isinstance(mapping, dict) or not 1 <= len(mapping) <= 64
+                    or not all(isinstance(v, str) and v in REGIMES[regime].categories for v in mapping.values())
+                    or any(key in ("unknown", "unavailable", "") or len(key) > 255 for key in mapping)):
+                raise ValueError
+        except ValueError as err:
+            raise ValueError("period_map") from err
+        add(data["period"], "period", ("period",), semantics=json.dumps(mapping, sort_keys=True))
+    if data.get("temperature"):
+        add(data["temperature"], "temperature", ("temperature",), source_regime="base")
+    return sources
+
+
+def suggestions(hass) -> str:
+    matches = []
+    for entry in er.async_get(hass).entities.values():
+        if entry.platform == DOMAIN or entry.disabled:
+            continue
+        # A hint only: no brand/MQTT dependency and no automatic source binding.
+        markers = (entry.entity_id, entry.original_name or "", entry.unique_id)
+        if any("zlinky" in marker.lower() for marker in markers) and state_kind(
+            hass.states.get(entry.entity_id)
+        ) in ("energy", "power"):
+            matches.append(entry.entity_id)
+    return ", ".join(sorted(matches)[:8]) or "—"

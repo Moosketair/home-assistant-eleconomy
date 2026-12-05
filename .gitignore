@@ -1,0 +1,14 @@
+__pycache__/
+.pytest_cache/
+.venv/
+*.sqlite*
+*.db
+*.db-*
+.storage/
+.env
+.env.*
+secrets.yaml
+venv/
+.coverage
+coverage.xml
+frontend/node_modules/

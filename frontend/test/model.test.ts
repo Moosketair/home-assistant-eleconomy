@@ -1,0 +1,151 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Reads, ui } from "../src/client.ts";
+import { configOf, models, presets } from "../src/card-config.ts";
+import { labelPlan, monotoneSegments, niceMax, powerPick, powerRuns } from "../src/charts.ts";
+import { chartStamp, civilDate, clock, closedRange, fmt, labelOf, metricFor, metricStatus, observedRange, powerText, rangeFor, readTab, resolutionFor, validRange } from "../src/model.ts";
+import type { Hass } from "../src/model.ts";
+import { blocks, sanitizePrefs } from "../src/preferences.ts";
+
+test("calendar civil ranges, limits, and tabs",()=>{
+  assert.deepEqual(rangeFor("2024-02-29","month"),{start:"2024-02-01",end:"2024-03-01"});
+  assert.deepEqual(rangeFor("2026-03-29","week"),{start:"2026-03-23",end:"2026-03-30"});
+  assert.deepEqual(rangeFor("2026-01-01","month",-1),{start:"2025-12-01",end:"2026-01-01"});
+  const y=rangeFor("2024-07-01","year");
+  assert.ok(validRange(y));
+  assert.equal(observedRange(y,"2024-07-01").end,"2024-07-02");
+  assert.equal(resolutionFor("custom",y),"month");
+  assert.equal(resolutionFor("day",rangeFor("2026-11-03","day")),"half");
+  assert.equal(validRange({start:"2026-02-29",end:"2026-03-06"}),false);
+  assert.equal(readTab("/eleconomy/contrat"),"contrat");
+  assert.equal(readTab("/eleconomy/foo"),"resume");
+});
+test("precision is presentation only, unknown differs from zero",()=>{
+  assert.equal(fmt(null,"€"),"—");
+  assert.equal(fmt("0","kWh"),"0\u00a0kWh");
+  assert.equal(fmt("2.12","€","fr",1),"2,1\u00a0€");
+  assert.equal(powerText("1200","fr"),"1,2\u00a0kW");
+  assert.equal(metricFor("€",false),"energy");
+  assert.equal(metricFor("€",true),"total");
+  assert.equal(metricFor("kWh",true),"kwh");
+  assert.equal(labelOf("white_hc","fr"),"Blanc · Heures creuses");
+  assert.equal(labelOf("red_hp","en"),"Red · Peak");
+});
+test("localized civil dates and both occurrences of a Paris fall-back hour",()=>{
+  assert.equal(civilDate("2026-12-05","fr"),"5 déc. 2026");
+  assert.equal(civilDate("2026-12-05","en-US"),"Dec 5, 2026");
+  const first=Date.parse("2026-10-25T00:30:00Z")*1000;
+  assert.match(clock(first,"fr","Europe/Paris",false,true),/02\s+h\s+30.*UTC\+2/);
+  assert.match(clock(first+3_600_000_000,"fr","Europe/Paris",false,true),/02\s+h\s+30.*UTC\+1/);
+  assert.match(clock(first,"en-US","Europe/Paris",false,true),/02:30.*AM.*GMT\+2/);
+  assert.match(chartStamp("2026-10-25T02:30:00+02:00","fr"),/02\s+h\s+30.*UTC\+02:00/);
+  assert.match(chartStamp("2026-10-25T02:30:00+01:00","en-GB"),/02:30.*UTC\+01:00/);
+});
+test("chart quality follows its metric, and annular windows use closed days",()=>{
+  const row={kwh:"10",kwh_status:"complete",status:"unavailable",energy_status:"unavailable"};
+  assert.equal(metricStatus(row,"kwh"),"complete");
+  assert.equal(metricStatus(row,"total"),"unavailable");
+  assert.equal(metricStatus({kwh:"0",coverage_us:24,day_us:24,status:"unavailable"},"kwh"),"complete");
+  assert.equal(metricStatus({kwh:"0",coverage_us:1,day_us:24,status:"unavailable"},"kwh"),"partial");
+  assert.deepEqual(closedRange("2026-12-01","month"),{start:"2026-11-01",end:"2026-12-01"});
+  assert.deepEqual(closedRange("2026-12-02","day",-1),{start:"2026-11-30",end:"2026-12-01"});
+});
+test("density adapts labels without silently hiding Always",()=>{
+  const wide=labelPlan(7,750,"auto","auto",8);
+  const slim=labelPlan(48,220,"auto","auto",7);
+  const fixed=labelPlan(48,220,"always","auto",7);
+  assert.equal(wide.step,1);
+  assert.equal(wide.tilted,false);
+  assert.ok(slim.step>1&&slim.tilted);
+  assert.equal(fixed.step,1);
+  assert.ok(fixed.scroll>220&&fixed.tilted);
+  assert.equal(niceMax(584),1000);
+});
+test("Recorder gaps form independent power paths",()=>{
+  const rows=[
+    {at:1,watts:"20",break:true},{at:2,watts:"40",break:false},{at:6,watts:"33",break:true},
+    {at:8,watts:"21",break:true},{at:9,watts:"35",break:false},
+  ];
+  assert.deepEqual(powerRuns(rows).map(r=>r.map(p=>p.at)),[[1,2],[6],[8,9]]);
+});
+test("smooth path preserves raw endpoints and has monotone control points",()=>{
+  const raw:[[number,number],[number,number],[number,number],[number,number],[number,number]]=[[0,8],[1,1],[9,9],[10,9],[11,0]];
+  const result=monotoneSegments(raw);
+  for(const [i,[x1,y1,x2,y2,x,y]] of result.entries()) {
+    assert.deepEqual([x,y],raw[i+1]);
+    const [xa,ya]=raw[i];
+    assert.ok(xa<=x1&&x1<=x2&&x2<=x);
+    assert.ok(ya<=y ? ya<=y1&&y1<=y2&&y2<=y : ya>=y1&&y1>=y2&&y2>=y);
+  }
+  assert.deepEqual(monotoneSegments([[0,0],[4,0],[12,0]]).map(p=>[p[1],p[3],p[5]]),[[0,0,0],[0,0,0]]);
+  assert.deepEqual(monotoneSegments([[4,0]]),[]);
+});
+test("power inspection skips the gap between multi-point runs even inside pixel tolerance",()=>{
+  const rows=[700,720,750,770,900].map((at,i)=>({at,watts:String(i),break:[0,2,4].includes(i)}));
+  assert.equal(powerPick(rows,735,19.2),undefined);
+  assert.equal(powerPick(rows,719,19.2)?.at,720);
+  assert.equal(powerPick(rows,909,19.2)?.at,900);
+});
+test("one card has six presets and bounded, sanitized appearance",()=>{
+  assert.equal(new Set(models.map(m=>JSON.stringify(presets[m].blocks))).size,6);
+  for(const name of models) assert.deepEqual(configOf({preset:name}).blocks,presets[name].blocks);
+  const v=configOf({preset:"tariff",blocks:["today","power","today","unrecognized"],refresh:-1,
+    palette:{base:"red; background: url(x)",hp:"#5288DB"},icon:"https://bad",decimals:11});
+  assert.deepEqual(v.blocks,["today","power"]);
+  assert.deepEqual(v.palette,{hp:"#5288DB"});
+  assert.equal(v.icon,presets.tariff.icon);
+  assert.equal(v.decimals,6);
+  assert.equal(v.refresh,30);
+});
+test("preference sanitization retains order and acts only on display options",()=>{
+  const rec=sanitizePrefs({summary:["year","power","year"],unit:"kWh",goal:"10000",power:60,appearance:{
+    bad:{name:"ignore"},"equipment:0123456789abcdef01234567":{color:"#123456",hidden:true},
+  }});
+  assert.deepEqual(rec.summary,["year","power"]);
+  assert.equal(rec.unit,"kWh");
+  assert.equal("goal" in rec,false);
+  assert.equal(Object.keys(rec.appearance).length,1);
+  assert.deepEqual(sanitizePrefs({}).summary,blocks);
+});
+test("drop superseded queries and invalidate results on role/connection changes",async()=>{
+  const pending:((obj:unknown)=>void)[]=[];
+  const hass={connection:{},user:{id:"a",is_admin:true},
+    callWS:()=>new Promise(resolve=>pending.push(resolve))} as Hass;
+  const client=new Reads(()=>{});
+  client.update(hass);
+  const a=client.load("data",ui("timeline",{period:1}));
+  const b=client.load("data",ui("timeline",{period:2}));
+  pending[1]({value:2}); await b;
+  pending[0]({value:1}); await a;
+  assert.deepEqual(client.read("data").data,{value:2});
+  client.update({...hass,user:{id:"b",is_admin:false}});
+  assert.deepEqual(client.read("data"),{state:"denied"});
+  await client.load("data",ui("live"));
+  assert.equal(pending.length,2);
+});
+test("simultaneous work coalesces, but settled results are not shared across instances",async()=>{
+  let count=0;
+  const hass={connection:{},user:{id:"admin",is_admin:true},
+    callWS:async()=>({count:++count})} as Hass;
+  const a=new Reads(()=>{}),b=new Reads(()=>{});
+  a.update(hass);b.update(hass);
+  await Promise.all([a.load("x",ui("live")),b.load("y",ui("live"))]);
+  assert.equal(count,1);
+  await a.load("x",ui("live"),true);
+  assert.equal(count,2);
+});
+test("editing a trial clears the in-flight answer before the debounced request",async()=>{
+  const pending:((obj:unknown)=>void)[]=[];
+  const client=new Reads(()=>{});
+  client.update({connection:{},user:{id:"a",is_admin:true},
+    callWS:()=>new Promise(resolve=>pending.push(resolve))} as Hass);
+  const old=client.load("trial",ui("simulate",{monthly:"62.50"}),true);
+  client.drop("trial");
+  pending[0]({trial:"old"});
+  await old;
+  assert.equal(client.read("trial").data,undefined);
+  const latest=client.load("trial",ui("simulate",{monthly:"75"}),true);
+  pending[1]({trial:"latest"});
+  await latest;
+  assert.deepEqual(client.read("trial").data,{trial:"latest"});
+});

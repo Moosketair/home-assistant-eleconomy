@@ -1,0 +1,104 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Mode de collecte et sources",
+        "description": "Choisissez un compteur d’énergie, un capteur de puissance active ou les deux. Confirmez le même périmètre pour les sources générales et comparatives, et des index tarifaires disjoints. N’utilisez pas de source dépendant d’Eleconomy. Suggestions ZLinky facultatives : {suggestions}. Aperçu des équipements Énergie (copie manuelle) : {equipment_preview}.",
+        "data": {"mode":"Mode de collecte","scope":"Périmètre électrique","energy":"Compteur général (Wh / kWh)","power":"Puissance active (W / kW)","comparisons":"Sources de comparaison","equipment":"Équipements individuels","preview_energy":"Voir les équipements Énergie déjà chargés","temperature":"Température extérieure","regime":"Régime tarifaire","confirm":"Je confirme le sens consommation, les périmètres et les dépendances des sources"}
+      },
+      "reconfigure": {
+        "title": "Reconfigurer les sources locales",
+        "description": "Vérifiez les sources, les périmètres électriques et les dépendances. Suggestions ZLinky facultatives : {suggestions}. Aperçu des équipements Énergie (copie manuelle) : {equipment_preview}.",
+        "data": {"mode":"Mode de collecte","scope":"Périmètre électrique","energy":"Compteur général (Wh / kWh)","power":"Puissance active (W / kW)","comparisons":"Sources de comparaison","equipment":"Équipements individuels","preview_energy":"Voir les équipements Énergie déjà chargés","temperature":"Température extérieure","regime":"Régime tarifaire","confirm":"Je confirme le sens consommation, les périmètres et les dépendances des sources"}
+      },
+      "tariffs": {
+        "title": "Sources tarifaires facultatives",
+        "description": "Laissez les index vides si nécessaire. Pour une entité de période active, associez ses états exacts aux clés du régime dans un objet JSON, par exemple HC à hc pour HP/HC.",
+        "data": {"period":"Entité de période active","period_map":"Association état → catégorie","base":"Base","hp":"Heures pleines","hc":"Heures creuses","blue_hp":"Bleu HP","blue_hc":"Bleu HC","white_hp":"Blanc HP","white_hc":"Blanc HC","red_hp":"Rouge HP","red_hc":"Rouge HC"}
+      },
+      "remote": {
+        "title":"Passerelle Enedis (expérimentale)",
+        "description":"Obtenez les identifiants avec consentement sur MyElectricalData V2 ({med}) ou Conso API ({conso}). La connexion est vérifiée à la première synchronisation contrôlée. Conso API lit jusqu’à sept jours récents, pas tout l’historique.",
+        "data":{"gateway":"Passerelle","meter":"Compteur (PRM de 14 chiffres)","bearer":"Secret client MED ou jeton personnel Conso API","remote_history":"Historique maximal en jours (0 = maximum de la passerelle)","consent":"J’autorise cette passerelle et confirme que la source réseau locale, si configurée, mesure le même compteur"}
+      },
+      "advanced": {
+        "title": "Collecte : paramètres avancés",
+        "data_description":{"configure_remote":"Changer de passerelle, de profondeur ou d’identifiants.","tempo_auto":"Activer le calendrier RTE via Jour Tempo (facultatif, utilise Internet).","rate_publication":"Entité HA publiant un barème TTC daté complet."},
+        "description": "Les agrégats journaliers et les écarts sont conservés sans limite. Réduire la rétention peut supprimer définitivement du détail ; l’augmenter ne restaure pas le détail purgé.",
+        "data": {"raw_hours":"Plafond des bruts (heures)","half_days":"Rétention demi-horaire (jours)","energy_gap_minutes":"Intervalle maximal du compteur (minutes)","power_gap_minutes":"Intervalle maximal de puissance (minutes)","max_kw":"Plafond plausible (kW)","history_days":"Historique Recorder initial (jours ; 0 pour désactiver)","absolute":"Seuil absolu de divergence (kWh)","relative":"Seuil relatif de divergence (%)","minimum":"Référence minimale pour le pourcentage (kWh)","consecutive":"Jours divergents consécutifs","configure_finance":"Configurer le contrat, le budget ou les regroupements","finance_regime":"Régime du barème (si différent de la collecte)","configure_remote":"Modifier les réglages de la passerelle","tempo_auto":"Calendrier Tempo automatique","rate_publication":"Entité de barème daté"}
+      },
+      "finance_base": {
+        "title":"Contrat Base et finances",
+        "data_description":{"equipment_graph":"Confirmez que les équipements racines sont physiquement disjoints et que les sources sont les bonnes."},
+        "description":"Saisissez des dates ISO (AAAA-MM-JJ) ou des dates/heures avec décalage. Utilisez un point décimal. Pour le plan de paiement, le budget ou les regroupements seuls, laissez la date d’effet et les prix vides.",
+        "data":{"confirm_graph":"Confirmer le regroupement","supplier":"Fournisseur","offer":"Offre","effective":"Date d’effet","contract_end":"Fin de contrat (exclue)","monthly_subscription":"Abonnement mensuel TTC (€)","confirm_ttc":"Je confirme que les montants sont TTC et applicables à cette date","correct_contract":"Corriger la version à cette date d’effet exacte","allow_unknown":"Accepter des prix ou un abonnement inconnus","eur_base":"Base TTC (€/kWh)","price_base":"Prix Base HA (instantané du jour)","payment_plan":"Cycle de facturation et paiements (JSON)","budget":"Budget mensuel (€)","equipment_graph":"Pièces, catégories et sous-compteurs (JSON)"}
+      },
+      "finance_hphc": {
+        "title":"Contrat HP/HC et finances",
+        "data_description":{"equipment_graph":"Confirmez que les équipements racines sont physiquement disjoints et que les sources sont les bonnes."},
+        "description":"Saisissez une date d’effet ISO. Séparez les plages HC par des virgules (22:00-06:00,13:00-15:00) ou renseignez les bascules saisonnières au format JSON avec des clés MM-JJ. Pour le budget, le plan ou les regroupements seuls, laissez vide la date d’effet.",
+        "data":{"confirm_graph":"Confirmer le regroupement","supplier":"Fournisseur","offer":"Offre","effective":"Date d’effet","contract_end":"Fin de contrat (exclue)","monthly_subscription":"Abonnement mensuel TTC (€)","confirm_ttc":"Je confirme les montants TTC et la date d’effet","correct_contract":"Corriger la version à cette date d’effet exacte","allow_unknown":"Accepter des prix, plages ou un abonnement inconnus","hc":"Plages HC","seasons":"Bascules saisonnières (JSON)","eur_hp":"HP TTC (€/kWh)","eur_hc":"HC TTC (€/kWh)","price_hp":"Prix HP HA (instantané du jour)","price_hc":"Prix HC HA (instantané du jour)","payment_plan":"Cycle de facturation et paiements (JSON)","budget":"Budget mensuel (€)","equipment_graph":"Pièces, catégories et sous-compteurs (JSON)"}
+      },
+      "finance_tempo": {
+        "title":"Contrat Tempo et finances",
+        "data_description":{"equipment_graph":"Confirmez que les équipements racines sont physiquement disjoints et que les sources sont les bonnes."},
+        "description":"Saisissez une date d’effet ISO. Les couleurs s’appliquent à partir de 06 h à Paris (JSON : date → blue, white, red, ou null pour retirer). Laissez la date d’effet vide pour modifier uniquement couleurs, plan, budget ou regroupements.",
+        "data":{"confirm_graph":"Confirmer le regroupement","supplier":"Fournisseur","offer":"Offre","effective":"Date d’effet","contract_end":"Fin de contrat (exclue)","monthly_subscription":"Abonnement mensuel TTC (€)","confirm_ttc":"Je confirme les montants TTC et la date d’effet","correct_contract":"Corriger la version à cette date d’effet exacte","allow_unknown":"Accepter des prix ou un abonnement inconnus","colors":"Couleurs Tempo vérifiées par date (JSON)","correct_colors":"Autoriser les corrections de couleurs déjà connues","eur_blue_hp":"Bleu HP TTC (€/kWh)","eur_blue_hc":"Bleu HC TTC (€/kWh)","eur_white_hp":"Blanc HP TTC (€/kWh)","eur_white_hc":"Blanc HC TTC (€/kWh)","eur_red_hp":"Rouge HP TTC (€/kWh)","eur_red_hc":"Rouge HC TTC (€/kWh)","price_blue_hp":"Prix Bleu HP HA (instantané du jour)","price_blue_hc":"Prix Bleu HC HA (instantané du jour)","price_white_hp":"Prix Blanc HP HA (instantané du jour)","price_white_hc":"Prix Blanc HC HA (instantané du jour)","price_red_hp":"Prix Rouge HP HA (instantané du jour)","price_red_hc":"Prix Rouge HC HA (instantané du jour)","payment_plan":"Cycle de facturation et paiements (JSON)","budget":"Budget mensuel (€)","equipment_graph":"Pièces, catégories et sous-compteurs (JSON)"}
+      }
+    },
+    "error": {"separate_tariff_edit":"Enregistrez d’abord la passerelle sans modifier le barème, puis modifiez le barème séparément.","remote_meter":"Le compteur ne correspond pas à l’historique, ou une première lecture est encore en cours.","remote_zone":"Le mode Enedis ou Hybride exige le soutirage réseau et le fuseau Europe/Paris.","invalid_remote":"Vérifiez le consentement, le PRM et l’identifiant requis. Aucun secret saisi n’est réaffiché.","invalid_finance":"Vérifiez les dates, les montants TTC, les unités et le JSON. Pour remplacer une valeur existante, confirmez explicitement la correction.","source_changed":"Une source a changé après confirmation. Vérifiez et confirmez les sources actuelles.","required":"Sélectionnez un compteur général ou un capteur de puissance active.","incompatible":"Une source a des mesures ou métadonnées manquantes ou incompatibles. La puissance apparente n’est pas admise.","recursive":"Une sortie Eleconomy ne peut pas servir de source.","duplicate":"Une entité a été sélectionnée plusieurs fois.","confirm":"Confirmez d’abord la nature et le périmètre des mesures.","too_many":"Trop de sources (12 comparaisons, 64 équipements).","period_map":"Saisissez une association JSON avec les catégories du régime choisi.","integer":"Les durées de rétention, d’historique et de divergence doivent être entières.","numeric":"Les nombres doivent être finis.","retention_gap":"La rétention brute doit couvrir le retard maximal d’une mesure.","choose_equipment":"Sélectionnez manuellement les équipements à partir de l’aperçu. Énergie n’a pas été modifié.","no_energy_preview":"Pas d’équipement compatible dans un tableau Énergie déjà chargé. Poursuivez manuellement."},
+    "abort": {"already_configured":"Eleconomy est déjà configuré.","not_admin":"Un accès administrateur est nécessaire.","reconfigure_successful":"Eleconomy a été reconfiguré."}
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Mode de collecte et sources",
+        "description": "Les changements ouvrent une nouvelle époque de source si nécessaire. Confirmez les périmètres et n’utilisez pas de source dépendant d’Eleconomy. Suggestions ZLinky : {suggestions}. Aperçu des équipements Énergie (copie manuelle) : {equipment_preview}.",
+        "data": {"mode":"Mode de collecte","scope":"Périmètre électrique","energy":"Compteur général (Wh / kWh)","power":"Puissance active (W / kW)","comparisons":"Sources de comparaison","equipment":"Équipements individuels","preview_energy":"Voir les équipements Énergie déjà chargés","temperature":"Température extérieure","regime":"Régime tarifaire","confirm":"Je confirme le sens consommation, les périmètres et les dépendances des sources"}
+      },
+      "tariffs": {
+        "title": "Sources tarifaires facultatives",
+        "description": "Si une entité de période active est utilisée, associez ses états exacts aux clés du régime choisi en JSON.",
+        "data": {"period":"Entité de période active","period_map":"Association état → catégorie","base":"Base","hp":"Heures pleines","hc":"Heures creuses","blue_hp":"Bleu HP","blue_hc":"Bleu HC","white_hp":"Blanc HP","white_hc":"Blanc HC","red_hp":"Rouge HP","red_hc":"Rouge HC"}
+      },
+      "remote": {
+        "title":"Passerelle Enedis (expérimentale)",
+        "description":"Renouvelez les identifiants auprès de MyElectricalData V2 ({med}) ou Conso API ({conso}). Le changement exige le même compteur. Choisissez Local pour déconnecter sans supprimer l’historique.",
+        "data":{"gateway":"Passerelle","meter":"Compteur (PRM de 14 chiffres)","bearer":"Secret client MED ou jeton personnel Conso API","remote_history":"Historique maximal en jours (0 = maximum de la passerelle)","consent":"J’autorise cette passerelle et confirme que la source réseau locale, si configurée, mesure le même compteur"}
+      },
+      "advanced": {
+        "title": "Collecte : paramètres avancés",
+        "data_description":{"configure_remote":"Changer de passerelle, de profondeur ou d’identifiants.","tempo_auto":"Activer le calendrier RTE via Jour Tempo (facultatif, utilise Internet).","rate_publication":"Entité HA publiant un barème TTC daté complet."},
+        "description": "Réduire la rétention peut supprimer définitivement du détail. L’augmenter ne restaure pas le détail purgé.",
+        "data": {"raw_hours":"Plafond des bruts (heures)","half_days":"Rétention demi-horaire (jours)","energy_gap_minutes":"Intervalle maximal du compteur (minutes)","power_gap_minutes":"Intervalle maximal de puissance (minutes)","max_kw":"Plafond plausible (kW)","history_days":"Historique Recorder initial (jours ; 0 pour désactiver)","absolute":"Seuil absolu de divergence (kWh)","relative":"Seuil relatif de divergence (%)","minimum":"Référence minimale pour le pourcentage (kWh)","consecutive":"Jours divergents consécutifs","configure_finance":"Configurer le contrat, le budget ou les regroupements","finance_regime":"Régime du barème (si différent de la collecte)","configure_remote":"Modifier les réglages de la passerelle","tempo_auto":"Calendrier Tempo automatique","rate_publication":"Entité de barème daté"}
+      },
+      "finance_base": {
+        "title":"Contrat Base et finances",
+        "data_description":{"equipment_graph":"Confirmez que les équipements racines sont physiquement disjoints et que les sources sont les bonnes."},
+        "description":"Saisissez des dates ISO (AAAA-MM-JJ) et des montants avec un point décimal. Laissez vide la date d’effet pour modifier uniquement le plan, le budget ou les regroupements.",
+        "data":{"confirm_graph":"Confirmer le regroupement","supplier":"Fournisseur","offer":"Offre","effective":"Date d’effet","contract_end":"Fin de contrat (exclue)","monthly_subscription":"Abonnement mensuel TTC (€)","confirm_ttc":"Je confirme les montants TTC et la date d’effet","correct_contract":"Corriger la version à cette date d’effet exacte","allow_unknown":"Accepter des prix ou un abonnement inconnus","eur_base":"Base TTC (€/kWh)","price_base":"Prix Base HA (instantané du jour)","payment_plan":"Cycle de facturation et paiements (JSON)","budget":"Budget mensuel (€)","equipment_graph":"Pièces, catégories et sous-compteurs (JSON)"}
+      },
+      "finance_hphc": {
+        "title":"Contrat HP/HC et finances",
+        "data_description":{"equipment_graph":"Confirmez que les équipements racines sont physiquement disjoints et que les sources sont les bonnes."},
+        "description":"Saisissez des plages séparées par des virgules, ou des bascules saisonnières JSON avec des clés MM-JJ. Laissez vide la date d’effet pour modifier uniquement le plan, le budget ou les regroupements.",
+        "data":{"confirm_graph":"Confirmer le regroupement","supplier":"Fournisseur","offer":"Offre","effective":"Date d’effet","contract_end":"Fin de contrat (exclue)","monthly_subscription":"Abonnement mensuel TTC (€)","confirm_ttc":"Je confirme les montants TTC et la date d’effet","correct_contract":"Corriger la version à cette date d’effet exacte","allow_unknown":"Accepter des prix, plages ou un abonnement inconnus","hc":"Plages HC","seasons":"Bascules saisonnières (JSON)","eur_hp":"HP TTC (€/kWh)","eur_hc":"HC TTC (€/kWh)","price_hp":"Prix HP HA (instantané du jour)","price_hc":"Prix HC HA (instantané du jour)","payment_plan":"Cycle de facturation et paiements (JSON)","budget":"Budget mensuel (€)","equipment_graph":"Pièces, catégories et sous-compteurs (JSON)"}
+      },
+      "finance_tempo": {
+        "title":"Contrat Tempo et finances",
+        "data_description":{"equipment_graph":"Confirmez que les équipements racines sont physiquement disjoints et que les sources sont les bonnes."},
+        "description":"Les couleurs s’appliquent à partir de 06 h à Paris (JSON : date → blue, white, red, ou null pour retirer). Laissez vide la date d’effet pour modifier uniquement couleurs, plan, budget ou regroupements.",
+        "data":{"confirm_graph":"Confirmer le regroupement","supplier":"Fournisseur","offer":"Offre","effective":"Date d’effet","contract_end":"Fin de contrat (exclue)","monthly_subscription":"Abonnement mensuel TTC (€)","confirm_ttc":"Je confirme les montants TTC et la date d’effet","correct_contract":"Corriger la version à cette date d’effet exacte","allow_unknown":"Accepter des prix ou un abonnement inconnus","colors":"Couleurs Tempo vérifiées par date (JSON)","correct_colors":"Autoriser les corrections de couleurs déjà connues","eur_blue_hp":"Bleu HP TTC (€/kWh)","eur_blue_hc":"Bleu HC TTC (€/kWh)","eur_white_hp":"Blanc HP TTC (€/kWh)","eur_white_hc":"Blanc HC TTC (€/kWh)","eur_red_hp":"Rouge HP TTC (€/kWh)","eur_red_hc":"Rouge HC TTC (€/kWh)","price_blue_hp":"Prix Bleu HP HA (instantané du jour)","price_blue_hc":"Prix Bleu HC HA (instantané du jour)","price_white_hp":"Prix Blanc HP HA (instantané du jour)","price_white_hc":"Prix Blanc HC HA (instantané du jour)","price_red_hp":"Prix Rouge HP HA (instantané du jour)","price_red_hc":"Prix Rouge HC HA (instantané du jour)","payment_plan":"Cycle de facturation et paiements (JSON)","budget":"Budget mensuel (€)","equipment_graph":"Pièces, catégories et sous-compteurs (JSON)"}
+      }
+    },
+    "error": {"separate_tariff_edit":"Enregistrez d’abord la passerelle sans modifier le barème, puis modifiez le barème séparément.","remote_meter":"Le compteur ne correspond pas à l’historique, ou une première lecture est encore en cours.","remote_zone":"Le mode Enedis ou Hybride exige le soutirage réseau et le fuseau Europe/Paris.","invalid_remote":"Vérifiez le consentement, le PRM et l’identifiant requis. Aucun secret saisi n’est réaffiché.","invalid_finance":"Vérifiez les dates, les montants TTC, les unités et le JSON. Pour remplacer une valeur existante, confirmez explicitement la correction.","source_changed":"Une source a changé après confirmation. Vérifiez et confirmez les sources actuelles.","required":"Sélectionnez un compteur général ou un capteur de puissance active.","incompatible":"Une source a des mesures ou métadonnées manquantes ou incompatibles. La puissance apparente n’est pas admise.","recursive":"Une sortie Eleconomy ne peut pas servir de source.","duplicate":"Une entité a été sélectionnée plusieurs fois.","confirm":"Confirmez d’abord la nature et le périmètre des mesures.","too_many":"Trop de sources (12 comparaisons, 64 équipements).","period_map":"Saisissez une association JSON avec les catégories du régime choisi.","integer":"Les durées de rétention, d’historique et de divergence doivent être entières.","numeric":"Les nombres doivent être finis.","retention_gap":"La rétention brute doit couvrir le retard maximal d’une mesure.","choose_equipment":"Sélectionnez manuellement les équipements à partir de l’aperçu. Énergie n’a pas été modifié.","no_energy_preview":"Pas d’équipement compatible dans un tableau Énergie déjà chargé. Poursuivez manuellement."},
+    "abort": {"not_admin":"Un accès administrateur est nécessaire."}
+  },
+  "selector": {
+    "mode":{"options":{"local":"Local uniquement","enedis":"Enedis uniquement (expérimental)","hybrid":"Hybride (expérimental)"}},
+    "gateway":{"options":{"myelectricaldata":"MyElectricalData V2","conso_api":"Conso API"}},
+    "scope": {"options":{"grid_import":"Soutirage réseau","site_load":"Consommation totale du site"}},
+    "regime": {"options":{"base":"Base","hphc":"Heures pleines / creuses","tempo":"Tempo"}}
+  },
+  "entity": {"sensor":{"collection_status":{"name":"État de la collecte","state":{"running":"En cours","degraded":"Dégradée"}}}}
+}

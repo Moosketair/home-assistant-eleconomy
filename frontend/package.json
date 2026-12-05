@@ -1,0 +1,19 @@
+{
+  "name": "eleconomy-frontend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node tools/build.mjs",
+    "brand:png": "node tools/render-brand.mjs",
+    "typecheck": "node node_modules/typescript/bin/tsc --noEmit",
+    "test": "node --experimental-strip-types --disable-warning=ExperimentalWarning --test test/*.test.ts"
+  },
+  "dependencies": {
+    "lit": "3.3.3"
+  },
+  "devDependencies": {
+    "esbuild": "0.27.4",
+    "playwright-core": "1.58.2",
+    "typescript": "5.9.3"
+  }
+}

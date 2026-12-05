@@ -1,0 +1,147 @@
+"""Regression witnesses for provisional UI totals and tariff time zones."""
+
+from datetime import date, timedelta
+from decimal import Decimal
+from fractions import Fraction
+from zoneinfo import ZoneInfo
+
+import pytest
+
+from custom_components.eleconomy.engine.finance import Finance
+from custom_components.eleconomy.engine.forecast import plan_settings
+from custom_components.eleconomy.engine.model import HOUR, Source, Span, bounds
+from custom_components.eleconomy.engine.store import Store
+from custom_components.eleconomy.engine.tariffs import Catalog, Contract, effective_at
+from custom_components.eleconomy.ui_data import current_terms, dashboard, simulation, timeline
+
+
+@pytest.mark.parametrize("price,monthly,gap", [
+    (".25","29",False), (".25","29",True), (None,"29",False), (".25",None,False),
+])
+def test_observed_today_and_midnight(tmp_path, price, monthly, gap):
+    zone=ZoneInfo("UTC")
+    today=date(2024,2,29)
+    yesterday=today-timedelta(days=1)
+    a,b=bounds(yesterday,zone)
+    store=Store(tmp_path/"r1.sqlite","UTC")
+    store.initialize()
+    scope="grid_import"
+    epoch=store.configure([Source("energy","synthetic","synthetic","energy",scope)],a,a)["energy"]
+    finance=Finance(store)
+    finance.apply({"id":"fixture","contract":{"effective":a,"regime":"base","payload":{
+        "supplier":"Synthetic","monthly":monthly,"prices":{"base":price},
+    }}})
+    store.import_day(epoch,yesterday,"recorder",[Span(a,b,Decimal("8"))])
+    store.recalculate(str(yesterday))
+    store.import_day(epoch,today,"recorder",[Span(b+HOUR if gap else b,b+5*HOUR,Decimal("8"))])
+    store.recalculate(str(today))
+    now=b+6*HOUR
+    result=dashboard(finance,scope,today,{},now)["observed"]
+    assert result["today"]["kwh"]==8
+    assert result["today"]["subscription"]==(None if monthly is None else 1)
+    assert result["today"]["energy"]==(None if price is None else 2)
+    result=timeline(finance,scope,yesterday,today+timedelta(days=1),"day",now)
+    if price and monthly and not gap:
+        assert result["summary"]["total"]==6 and result["summary"]["status"]=="provisional"
+        assert result["bars"][-1]["total"]==3
+        end=bounds(today,zone)[1]
+        store.import_day(epoch,today,"recorder",[Span(b,end,Decimal("12"))])
+        store.recalculate(str(today))
+        closed=timeline(finance,scope,yesterday,today+timedelta(days=1),"day",end)
+        assert closed["summary"]["total"]==7 and closed["summary"]["subscription"]==2
+        new=dashboard(finance,scope,today+timedelta(days=1),{},end)["observed"]["today"]
+        assert new["total"] is None and new["kwh"] is None
+    else:
+        assert result["summary"]["total"] is None
+        assert result["bars"][-1]["total"] is None
+
+
+@pytest.mark.parametrize("date_label,utc_hour", [("2026-07-10",20),("2026-12-02",21)])
+def test_tempo_next_transition_has_explicit_paris_zone(date_label,utc_hour):
+    zone=ZoneInfo("UTC")
+    now=effective_at(date_label+"T17:00",zone)
+    tariff=Contract.parse(now-HOUR,1,"tempo",{"supplier":"Fixture","monthly":"18",
+        "prices":{"white_hp":".24","white_hc":".13"}})
+    dto=current_terms(Catalog(zone,[tariff],{date.fromisoformat(date_label):"white"}),now,"1000",None)
+    assert dto["next_at"]==effective_at(f"{date_label}T{utc_hour}:00",zone)
+    assert dto["tariff_zone"]=="Europe/Paris"
+    assert dto["next_category"]=="white_hc"
+
+
+def test_observed_reads_one_snapshot_with_historical_correction(tmp_path, monkeypatch):
+    store = Store(tmp_path/"r1-snapshot.sqlite", "UTC")
+    store.initialize()
+    today = date(2026, 9, 2)
+    closed = today-timedelta(days=1)
+    a,b = bounds(closed,store.zone)
+    scope = "grid_import"
+    epoch = store.configure([Source("energy","synthetic","synthetic","energy",scope)],a,a)["energy"]
+    finance = Finance(store)
+    for label,at,price in (("old",a,".20"),("new",b,".35")):
+        finance.apply({"id":label,"contract":{"effective":at,"regime":"base","payload":{
+            "supplier":"Synthetic","monthly":"30","prices":{"base":price},
+        }}})
+
+    def publish(day,start,end,kwh):
+        store.import_day(epoch,day,"recorder",[Span(start,end,Decimal(kwh))])
+        store.recalculate(str(day))
+
+    publish(closed,a,b,"10")
+    publish(today,b,b+HOUR,"2")
+    original = finance.rows
+    corrected = False
+
+    def correct_after_read(*args):
+        nonlocal corrected
+        out = original(*args)
+        if not corrected:
+            corrected = True
+            publish(closed,a,b,"20")
+            publish(today,b,b+HOUR,"4")
+        return out
+
+    monkeypatch.setattr(finance,"rows",correct_after_read)
+    first = dashboard(finance,scope,today,{},b+2*HOUR)["observed"]
+    next_ = dashboard(finance,scope,today,{},b+2*HOUR)["observed"]
+    assert (first["today"]["total"],first["month"]["total"]) == (Fraction("1.70"),Fraction("4.70"))
+    assert (next_["today"]["total"],next_["month"]["total"]) == (Fraction("2.40"),Fraction("7.40"))
+
+
+def test_partial_summary_keeps_closed_power_estimate_and_simulation_basis(tmp_path):
+    store = Store(tmp_path/"r1-estimate.sqlite", "UTC")
+    store.initialize()
+    closed, today = date(2026, 2, 1), date(2026, 2, 2)
+    a,b = bounds(closed,store.zone)
+    scope = "grid_import"
+    opened = a-7*24*HOUR
+    epoch = store.configure([Source("power","synthetic","synthetic","power",scope)],opened,opened)["power"]
+    finance = Finance(store)
+    finance.apply({"id":"fixture","contract":{"effective":opened,"regime":"base","payload":{
+        "supplier":"Synthetic","monthly":"28","prices":{"base":".25"},
+    }}})
+    # Seven fully observed days provide a valid zero kWh weekday model for
+    # Monday. The corrected day is Sunday, hence only the past bill changes.
+    for back in range(1,8):
+        day = closed-timedelta(days=back)
+        start,end = bounds(day,store.zone)
+        assert store.import_day(epoch,day,"recorder",[Span(start,end,Decimal(0),"estimated_power")])
+        assert store.recalculate(str(day))
+    plan = plan_settings({"start":str(closed),"end":str(today+timedelta(days=1)),"monthly":"80","payments":[
+        {"date":str(today),"status":"planned","amount":None,"keep":False},
+    ]})
+    for kwh, expected in ((272, -10), (352, 10)):
+        assert store.import_day(epoch,closed,"recorder",[Span(a,b,Decimal(kwh),"estimated_power")])
+        assert store.recalculate(str(closed))
+        data = dashboard(finance,scope,today,plan,b+HOUR)
+        month = data["observed"]["month"]
+        assert month["total"] is None and month["energy"] == Fraction(kwh,4)
+        assert month["estimated"] and month["qualities"] == ["estimated_power"]
+        assert month["origins"] == ["recorder"]
+        trial = simulation(finance,scope,today,plan,"80")
+        assert trial["simulation_basis"] == data["simulation_basis"]
+        assert trial["trial"]["settlement"] == expected
+        assert trial["trial"]["status"] == ("credit" if expected < 0 else "due")
+        if expected < 0:
+            original_basis = data["simulation_basis"]
+        else:
+            assert original_basis != data["simulation_basis"]

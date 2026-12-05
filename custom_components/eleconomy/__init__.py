@@ -1,0 +1,99 @@
+"""Eleconomy integration lifecycle; HA imports are lazy for pure engine tests."""
+
+from pathlib import Path
+import logging
+import sqlite3
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _config_schema(config):
+    """This integration is configured via a Home Assistant config entry only."""
+    from homeassistant.helpers.config_validation import config_entry_only_config_schema
+
+    return config_entry_only_config_schema("eleconomy")(config)
+
+
+CONFIG_SCHEMA = _config_schema
+
+
+async def async_setup(hass, config):
+    from homeassistant.components import websocket_api
+
+    from .api import financial, history
+    from .frontend import Assets
+    from .import_http import ImportView
+    from .ui_api import interface
+
+    websocket_api.async_register_command(hass, history)
+    websocket_api.async_register_command(hass, financial)
+    websocket_api.async_register_command(hass, interface)
+    hass.http.register_view(Assets(hass))
+    hass.http.register_view(ImportView(hass))
+    return True
+
+
+async def async_setup_entry(hass, entry):
+    from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
+
+    from .engine.store import IncompatibleSchema
+    from .runtime import Runtime
+
+    path = Path(hass.config.path(".storage", "eleconomy", f"{entry.entry_id}.sqlite"))
+    try:
+        runtime = Runtime(hass, entry, path)
+        await runtime.start()
+    except IncompatibleSchema as exc:
+        raise ConfigEntryError(str(exc)) from None
+    except (KeyError, OSError, sqlite3.Error, ValueError):
+        raise ConfigEntryNotReady("Eleconomy storage or settings unavailable; history not reset") from None
+    entry.runtime_data = runtime
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
+    except BaseException:
+        await runtime.stop()
+        del entry.runtime_data
+        raise
+    from .frontend import register
+
+    try:
+        await register(hass)
+    except (OSError, KeyError, ValueError):
+        # A bad/missing static artifact must not take down local collection.
+        _LOGGER.error("Eleconomy interface could not be registered; collection remains active")
+    return True
+
+
+async def async_unload_entry(hass, entry):
+    from .frontend import unregister
+
+    runtime = entry.runtime_data
+    if not await runtime.stop():
+        runtime.subscribe()
+        return False
+    if not await hass.config_entries.async_unload_platforms(entry, ["sensor"]):
+        runtime.subscribe()
+        return False
+    del entry.runtime_data
+    # A reload is unload + setup; tearing down the panel in between makes HA
+    # navigate away from the open tab. Only an explicit disable or removal
+    # withdraws the public shell. API access still requires a loaded runtime.
+    if entry.disabled_by is not None:
+        unregister(hass)
+    return True
+
+
+async def async_remove_entry(hass, entry):
+    """Deliberately retain private history; no orphan is attached to a new entry."""
+    from .frontend import unregister
+    from .gateway_secrets import remove_gateway
+    from .incarnations import incarnations
+
+    unregister(hass)
+    tracker = incarnations(hass)
+    tracker.configured.clear()
+    tracker.submitted.clear()
+    options = entry.options or entry.data
+    for reference in (options.get("remote", {}).get("credential_id"), options.get("retired_gateway")):
+        if reference:
+            await remove_gateway(hass, reference)

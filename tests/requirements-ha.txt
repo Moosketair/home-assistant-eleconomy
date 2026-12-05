@@ -1,0 +1,8 @@
+-r requirements-engine.txt
+homeassistant==2026.11.1
+home-assistant-frontend==20261028.5
+# Core component requirements used with skip_pip in the fixtures.
+ifaddr==0.2.0
+SQLAlchemy==2.0.54
+fnv-hash-fast==2.0.3
+psutil-home-assistant==0.0.1

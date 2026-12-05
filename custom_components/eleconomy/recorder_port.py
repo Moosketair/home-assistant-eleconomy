@@ -1,0 +1,136 @@
+"""Read-only, bounded adapter for the Recorder interfaces in Core 2026.11.1."""
+
+from decimal import Decimal
+
+from .engine.model import HOUR, Reading, Span, advance, bounds, instant, number, stamp
+from .sources import reading
+
+MAX_STATES = 25_000  # per source per civil day; discard the whole overflowing snapshot
+
+
+def power_samples(hass, source, start, end, gap, max_kw):
+    """Observed active power only, within the current Recorder run and identity fence.
+
+    Invalid states and long pauses generate explicit breaks. A dense window is
+    reduced by selecting observed points, never by filling missing time bins.
+    """
+    from homeassistant.components.recorder.history import get_significant_states
+    from homeassistant.components.recorder import get_instance
+
+    run = get_instance(hass).recorder_runs_manager.current
+    if run is None:
+        return []
+    start = max(start, stamp(run.start))
+    samples = []
+    previous = None
+    count = 0
+    for left in range(start, end, HOUR):
+        right = min(end, left + HOUR)
+        chunk = get_significant_states(
+            hass, instant(left - 1), instant(right), [source.entity],
+            include_start_time_state=False, significant_changes_only=False,
+        ).get(source.entity, ())
+        count += len(chunk)
+        if count > MAX_STATES:
+            raise ValueError("Recorder history too dense for one day")
+        for state in chunk:
+            at = stamp(state.last_updated)
+            point = reading(state, source, at)
+            if point.value is None or point.value > max_kw:
+                previous = None
+                continue
+            samples.append({"at": at, "watts": str(point.value * 1000),
+                            "break": previous is None or at - previous > gap})
+            previous = at
+    step = (len(samples) + 599) // 600
+    if step <= 1:
+        return samples
+    return [{**samples[i], "break": any(p["break"] for p in samples[max(0, i-step+1):i+1])}
+            for i in range(0, len(samples), step)]
+
+
+def state_spans(states, source, policy, start, end, runs):
+    previous = None
+    for state in states:
+        at = stamp(state.last_updated)
+        if not start <= at <= end:
+            continue
+        previous, span, _ = advance(
+            source, previous, reading(state, source, at),
+            policy.energy_gap if source.kind == "energy" else policy.power_gap, policy.max_kw,
+        )
+        if span and any(left <= span.start < span.end <= right for left, right in runs):
+            # Recorder omits unchanged reports; it is not evidence that a W sensor
+            # reported throughout the day. Keep the bounded rectangle as an estimate.
+            yield span
+
+
+def statistical_spans(rows, unit, start, end, max_kw: Decimal, since: int):
+    previous = None
+    for row in rows:
+        try:
+            at = round(row["start"] * 1_000_000)
+            # A normalized HA statistical sum need not be positive (only its delta).
+            value = number(row["sum"]) / (1000 if unit == "Wh" else 1)
+        except (KeyError, TypeError, ValueError):
+            previous = None
+            continue
+        if (previous is not None and previous.at >= since
+                and at - previous.at == HOUR and start <= at and at + HOUR <= end):
+            delta = value - previous.value
+            if 0 <= delta <= max_kw:
+                yield Span(at, at + HOUR, delta, "recorder_unverified")
+        previous = Reading(at, value)
+
+
+def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False):
+    """Runs on Recorder's executor. Never accesses SQL tables or writes HA history."""
+    from homeassistant.components.recorder.history import get_significant_states
+    from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
+    from homeassistant.components.recorder import get_instance
+
+    start, end = bounds(day, zone, 6 if tariff else 0)
+    results = {}
+    if since >= end:
+        return results
+    if raw_days and source.kind != "period":
+        manager = get_instance(hass).recorder_runs_manager
+        # Core has no public bounded enumeration of internal restarts. Only
+        # use intervals fully inside a known uninterrupted Recorder run.
+        current, first = manager.current, manager.first
+        runs = [(stamp(current.start), end)]
+        if first.end:
+            runs.append((stamp(first.start), stamp(first.end)))
+        # Bound each Recorder query to one physical hour. Keep one actual copy
+        # of samples at shared boundaries (the HA helper uses strict endpoints).
+        states = []
+        for at in range(start, end, HOUR):
+            if not any(left < min(end, at + HOUR) and right >= at for left, right in runs):
+                continue
+            stop = min(end, at + HOUR)
+            chunk = get_significant_states(
+                hass, instant(at - 1), instant(stop + (stop == end)), [source.entity],
+                include_start_time_state=False, significant_changes_only=False,
+            ).get(source.entity, ())
+            if len(states) + len(chunk) > MAX_STATES:
+                raise ValueError("Recorder history too dense for one day")
+            states.extend(chunk)
+        spans = tuple(state_spans(states, source, policy, max(start, since), end, runs))
+        if spans:
+            results["recorder"] = spans
+    if source.kind == "energy":
+        ids = {source.entity}
+        meta = get_metadata(hass, statistic_ids=ids)
+        info = meta.get(source.entity, (None, {}))[1]
+        unit = info.get("unit_of_measurement") if (
+            info.get("source") == "recorder" and info.get("has_sum")
+            and info.get("unit_class") in ("energy", None)
+        ) else None
+        if unit in ("Wh", "kWh"):
+            stats = statistics_during_period(
+                hass, instant(start - HOUR), instant(end), ids, "hour", None, {"sum"},
+            ).get(source.entity, ())
+            spans = tuple(statistical_spans(stats, unit, start, end, policy.max_kw, since))
+            if spans:
+                results["statistics"] = spans
+    return results
