@@ -6,7 +6,7 @@
 
 Suivez votre consommation d’électricité, vos dépenses TTC et votre budget dans Home Assistant. Eleconomy propose un panneau dédié et une carte Lovelace, en français et en anglais.
 
-> **Première bêta `0.1.0-beta.1` expérimentale. N’installez que si le tag est proposé par Marketplace.** Sauvegardez Home Assistant avant installation. Des défauts peuvent subsister ; les passerelles et fichiers authentiques Enedis n’ont pas été qualifiés en réel, et Home Assistant OS n’a pas encore été qualifié.
+> **`0.1.0-beta.2` est une préversion expérimentale.** Installez uniquement une version proposée par Marketplace et sauvegardez Home Assistant avant de l’installer ou de la mettre à jour. Enedis et Hybride restent expérimentaux.
 
 - **Consommation** : historique et comparaisons, calendrier, analyse par équipement ou groupe et estimation de la consommation de fond.
 - **Dépenses** : Base, heures pleines/heures creuses et Tempo ; prix et abonnement TTC, tarifs historiques et changements programmés, budget et prévisions. Renseignez vos prix exacts ou utilisez une source compatible : Eleconomy ne fournit pas un catalogue universel et ne remplace pas une facture.
@@ -18,10 +18,10 @@ Suivez votre consommation d’électricité, vos dépenses TTC et votre budget d
 
 **Compatibilité** : Home Assistant **2026.11.1** minimum ; Container Linux `amd64` qualifié en Local sur cette version, recette ciblée réussie sur Container 2026.12.0. HA OS et les autres architectures ne sont pas qualifiés.
 
-## Installation après publication
+## Installation
 
-Dans **Paramètres → Marketplace → Ajouter depuis un lien**, ajoutez `https://github.com/Moosketair/home-assistant-eleconomy` comme intégration. Activez l’option de préversion, installez la bêta, redémarrez Home Assistant puis ajoutez **Eleconomy** et configurez vos sources. Vérifiez le numéro de préversion avant de confirmer l’installation ; aucun référencement au catalogue n’est annoncé.
+Dans **Paramètres → Marketplace → Ajouter depuis un lien**, ajoutez `https://github.com/Moosketair/home-assistant-eleconomy` comme intégration. Activez l’option de préversion, vérifiez le numéro affiché et installez la version publiée. Ajoutez **Eleconomy** dans **Appareils et services** et choisissez **Local** pour démarrer avec vos capteurs. Aucun référencement au catalogue n’est annoncé.
 
-[Guide utilisateur : installation, sources, tarifs, carte et sauvegardes](docs/UTILISATION.md) · [Sauvegarde et repli manuel](docs/SAUVEGARDE.md) · [Notes de version](docs/releases/0.1.0-beta.1.md)
+[Guide utilisateur : installation, sources, tarifs, carte et sauvegardes](docs/UTILISATION.md) · [Sauvegarde et repli manuel](docs/SAUVEGARDE.md) · [Notes bêta 2](docs/releases/0.1.0-beta.2.md)
 
 [Développement](docs/DEVELOPMENT.md) · [Licence MIT](LICENSE) · [Visuels élaborés à partir de références générées avec ChatGPT et notices tierces](THIRD-PARTY-NOTICES.md)

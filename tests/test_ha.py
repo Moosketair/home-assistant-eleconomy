@@ -61,10 +61,11 @@ async def setup_ha(tmp_path):
     loop = asyncio.get_running_loop()
     watchdog = loop.call_later(20, describe_pending_tasks, loop)
 
-    async def factory(*, recorder=False, history=False, browser=False, restart_from=None, after_stop=None, zone="UTC"):
+    async def factory(*, recorder=False, history=False, browser=False, energy=False, restart_from=None,
+                      after_stop=None, zone="UTC", package=SOURCE):
         if restart_from is None:
             config_dir = tmp_path / f"ha-{len(instances)}"
-            shutil.copytree(SOURCE, config_dir / "custom_components" / "eleconomy",
+            shutil.copytree(package, config_dir / "custom_components" / "eleconomy",
                             ignore=shutil.ignore_patterns("__pycache__"))
         else:
             config_dir = Path(restart_from.config.config_dir)
@@ -89,10 +90,13 @@ async def setup_ha(tmp_path):
             config["recorder"] = {"commit_interval": 0, "auto_purge": False}
         if history:
             config["history"] = {}
+        if energy:
+            config["energy"] = {}
         if browser:
             from homeassistant.components.onboarding import OnboardingStorage, STEPS, STORAGE_KEY, STORAGE_VERSION
 
             await OnboardingStorage(hass, STORAGE_VERSION, STORAGE_KEY, private=True).async_save({"done": list(STEPS)})
+            config["brands"] = {}
             config["frontend"] = {"themes": {"Eleconomy OLED fixture": {
                 "modes": {"dark": {
                     "primary-background-color": "#000000", "card-background-color": "#0d0d0d",
@@ -129,12 +133,82 @@ async def init(hass):
     return await hass.config_entries.flow.async_init("eleconomy", context={"source": SOURCE_USER})
 
 
+def only(data, *keys):
+    return {key: data[key] for key in keys if key in data}
+
+
+async def prepare_initial(hass, flow, settings, *, tariffs=None, prices=None):
+    mgr = hass.config_entries.flow
+    ident = flow["flow_id"]
+    mode, regime = settings.get("mode", "local"), settings.get("regime", "base")
+    if flow["step_id"] == "user":
+        flow = await mgr.async_configure(ident, {"mode": mode})
+    if mode != "enedis":
+        assert flow["step_id"] in ("general", "general_suggested"), flow
+        flow = await mgr.async_configure(ident, {**only(settings, "scope", "energy", "power"), "confirm": True})
+    assert flow["step_id"] == "equipment", flow
+    flow = await mgr.async_configure(ident, only(settings, "equipment"))
+    assert flow["step_id"] == "contract", flow
+    flow = await mgr.async_configure(ident, {"regime": regime})
+    if regime != "base":
+        assert flow["step_id"] == "tariffs", flow
+        flow = await submit_tariff_sources(mgr, ident, tariffs)
+    assert flow["step_id"] == f"initial_prices_{regime}", flow
+    flow = await mgr.async_configure(ident, prices or {})
+    assert flow["step_id"] == "extras", flow
+    flow = await mgr.async_configure(ident, only(settings, "comparisons", "temperature", "budget"))
+    assert flow["step_id"].startswith("review_"), flow
+    return flow
+
+
+async def submit_tariff_sources(manager, ident, tariffs):
+    tariffs = tariffs or {}
+    form = await manager.async_configure(ident, {key: val for key, val in tariffs.items()
+                                                 if not key.startswith("state_")})
+    if form["step_id"] == "period_states":
+        form = await manager.async_configure(ident, {key: val for key, val in tariffs.items()
+                                                     if key.startswith("state_")})
+    return form
+
+
+async def options_sources(hass, entry_id, mode=None):
+    manager = hass.config_entries.options
+    flow = await manager.async_init(entry_id)
+    assert flow["type"] is FlowResultType.MENU
+    ident = flow["flow_id"]
+    assert (await manager.async_configure(ident, {"next_step_id": "sources"}))["step_id"] == "sources"
+    entry = hass.config_entries.async_get_entry(entry_id)
+    return await manager.async_configure(ident, {"mode": mode or (entry.options or entry.data)["mode"]})
+
+
+async def options_advanced(hass, entry_id):
+    manager = hass.config_entries.options
+    flow = await manager.async_init(entry_id)
+    return await manager.async_configure(flow["flow_id"], {"next_step_id": "advanced_only"})
+
+
 async def complete(hass, flow, settings, *, advanced=None, tariffs=None, options=False):
     manager = hass.config_entries.options if options else hass.config_entries.flow
     ident = flow["flow_id"]
+    if not options:
+        await prepare_initial(hass, flow, settings, tariffs=tariffs)
+        result = await manager.async_configure(ident, {"next": "create"})
+        assert result["type"] is FlowResultType.CREATE_ENTRY, result
+        entry = result["result"]
+        await hass.async_block_till_done()
+        if advanced:
+            fo = await options_advanced(hass, entry.entry_id)
+            saved = await hass.config_entries.options.async_configure(fo["flow_id"], advanced)
+            assert saved["type"] is FlowResultType.CREATE_ENTRY, saved
+            await hass.async_block_till_done()
+        return entry
+    if flow["type"] is FlowResultType.MENU:
+        await manager.async_configure(ident, {"next_step_id": "sources"})
+        await manager.async_configure(ident, {"mode": settings.get("mode", "local")})
+    settings = {key: val for key, val in settings.items() if key != "mode"}
     result = await manager.async_configure(ident, {"confirm": True, **settings})
     assert result["step_id"] == "tariffs", result
-    result = await manager.async_configure(ident, tariffs or {})
+    result = await submit_tariff_sources(manager, ident, tariffs)
     assert result["step_id"] == "advanced", result
     result = await manager.async_configure(ident, advanced or {})
     assert result["type"] is FlowResultType.CREATE_ENTRY, result
@@ -182,6 +256,7 @@ async def test_graphical_refusal_reload_and_remove(setup_ha):
     hass.states.async_set(sensor, "4", {"unit_of_measurement": "VA", "device_class": "apparent_power",
                                        "state_class": "measurement"})
     flow = await init(hass)
+    flow = await hass.config_entries.flow.async_configure(flow["flow_id"], {"mode": "local"})
     rejected = await hass.config_entries.flow.async_configure(flow["flow_id"], {"power": sensor, "confirm": True})
     assert rejected["errors"] == {"base": "incompatible"}
     hass.states.async_set(sensor, "4", ENERGY)
@@ -190,7 +265,7 @@ async def test_graphical_refusal_reload_and_remove(setup_ha):
     path = old.store.path
     record = er.async_get(hass).async_get_or_create("sensor", "eleconomy", "synthetic-direct-output")
     hass.states.async_set(record.entity_id, "42", ENERGY)
-    options = await hass.config_entries.options.async_init(entry.entry_id)
+    options = await options_sources(hass, entry.entry_id)
     refused = await hass.config_entries.options.async_configure(
         options["flow_id"], {"energy": record.entity_id, "confirm": True},
     )
@@ -242,10 +317,8 @@ async def test_remote_modes_secure_ws_and_disconnect(setup_ha, monkeypatch, capl
         return 200, None, {"success": True, "data": fixture_measure(day, "11000")}
 
     monkeypatch.setattr(HATransport, "get_json", transport)
-    ident = (await init(hass))["flow_id"]
-    await gateway.async_configure(ident, {"mode":"enedis", "power":entity, "confirm":True})
-    await gateway.async_configure(ident, {})
-    assert (await gateway.async_configure(ident, {"history_days":0}))["step_id"]=="remote"
+    ident = (await prepare_initial(hass, await init(hass), {"mode": "enedis"}))["flow_id"]
+    assert (await gateway.async_configure(ident, {"next": "create"}))["step_id"] == "remote"
     created = await gateway.async_configure(ident, {"gateway":"myelectricaldata","meter":METER,"bearer":TOKEN,"consent":True})
     await hass.async_block_till_done()
     entry = created["result"]
@@ -336,10 +409,8 @@ async def test_history_import_acl_http_curve_and_browser(setup_ha, monkeypatch, 
 
     monkeypatch.setattr(HATransport,"get_json",transport)
     manager=hass.config_entries.flow
-    ident=(await init(hass))["flow_id"]
-    await manager.async_configure(ident,{"mode":"enedis","confirm":True})
-    await manager.async_configure(ident,{})
-    await manager.async_configure(ident,{"history_days":0})
+    ident = (await prepare_initial(hass, await init(hass), {"mode": "enedis"}))["flow_id"]
+    assert (await manager.async_configure(ident, {"next": "create"}))["step_id"] == "remote"
     created=await manager.async_configure(ident,{"gateway":"myelectricaldata","meter":METER,"bearer":TOKEN,"consent":True})
     entry=created["result"]
     await hass.async_block_till_done()
@@ -477,10 +548,8 @@ async def test_gateway_refusal_during_reload_persists_through_restart(setup_ha, 
 
     monkeypatch.setattr(HATransport,"get_json",transport)
     manager=hass.config_entries.flow
-    ident=(await init(hass))["flow_id"]
-    await manager.async_configure(ident,{"mode":"enedis","confirm":True})
-    await manager.async_configure(ident,{})
-    await manager.async_configure(ident,{"history_days":0})
+    ident = (await prepare_initial(hass, await init(hass), {"mode": "enedis"}))["flow_id"]
+    assert (await manager.async_configure(ident, {"next": "create"}))["step_id"] == "remote"
     created=await manager.async_configure(ident,{"gateway":"conso_api","meter":METER,"bearer":TOKEN,"consent":True})
     entry=created["result"]
     await asyncio.wait_for(entered.wait(),3)
@@ -551,7 +620,9 @@ async def test_atomic_ha_rate_publication_rejects_stale_incomplete_and_conflicti
 
 @pytest.mark.parametrize("regime,fields", [
     ("base", {"eur_base": ".22"}),
-    ("hphc", {"eur_hp": ".25", "eur_hc": ".15", "hc": "22:00-06:00,13:00-14:00"}),
+    ("hphc", {"eur_hp": ".25", "eur_hc": ".15", "hc": [
+        {"start": "22:00", "end": "06:00"}, {"start": "13:00", "end": "14:00"},
+    ]}),
     ("tempo", {"eur_blue_hp": ".20", "eur_blue_hc": ".12", "eur_white_hp": ".30",
                "eur_white_hc": ".15", "eur_red_hp": ".75", "eur_red_hc": ".25"}),
 ])
@@ -580,13 +651,18 @@ async def test_finance_forms_native_http_options_restart_and_live(setup_ha, regi
 
         flow = await submit(entry_url, {"handler": "eleconomy"})
         endpoint = f'{entry_url}/{flow["flow_id"]}'
-        for data, step in (({"power": sensor, "confirm": True, "regime": regime}, "tariffs"),
-                           ({}, "advanced"), ({"configure_finance": True, "history_days": 0}, f"finance_{regime}")):
+        steps = [({"mode": "local"}, "general"), ({"power": sensor, "confirm": True}, "equipment"),
+                 ({}, "contract"), ({"regime": regime}, "tariffs" if regime != "base" else "initial_prices_base")]
+        if regime != "base":
+            steps.append(({}, f"initial_prices_{regime}"))
+        for data, step in steps:
             assert (await submit(endpoint, data))["step_id"] == step
         assert (await submit(endpoint, {**form_data, "monthly_subscription": "NaN"}))["errors"] == {
             "base": "invalid_finance",
         }
-        assert (await submit(endpoint, form_data))["type"] == "create_entry"
+        assert (await submit(endpoint, form_data))["step_id"] == "extras"
+        assert (await submit(endpoint, {}))["step_id"] == f"review_local_grid_import_{regime}"
+        assert (await submit(endpoint, {"next": "create"}))["type"] == "create_entry"
         await hass.async_block_till_done()
         entry, = hass.config_entries.async_entries("eleconomy")
         query = {"type": "eleconomy/finance", "entry_id": entry.entry_id}
@@ -606,14 +682,21 @@ async def test_finance_forms_native_http_options_restart_and_live(setup_ha, regi
         options = hass.config_entries.options
         option_flow = await options.async_init(entry.entry_id)
         oid = option_flow["flow_id"]
-        for data, step in (({"power": sensor, "confirm": True, "regime": regime}, "tariffs"), ({}, "advanced"),
-                           ({"configure_finance": True, "history_days": 0}, f"finance_{regime}")):
-            assert (await options.async_configure(oid, data))["step_id"] == step
+        assert (await options.async_configure(oid, {"next_step_id": "finance_only"}))["step_id"] == f"finance_{regime}"
         assert (await options.async_configure(oid, {**form_data, "supplier": "Replacement"}))["errors"] == {
             "base": "invalid_finance",
         }
-        assert (await options.async_configure(oid, {**form_data, "supplier": "Replacement", "correct_contract": True,
-                                                   "budget": "90"}))["type"] == "create_entry"
+        correction = {**form_data, "supplier": "Replacement", "correct_contract": True}
+        assert (await options.async_configure(oid, {**correction, "budget": "90"}))["errors"] == {
+            "base": "separate_finance_edit",
+        }
+        assert not entry.runtime_data.finance_plan
+        assert (await options.async_configure(oid, correction))["type"] == "create_entry"
+        await hass.async_block_till_done()
+        budget_flow = await options.async_init(entry.entry_id)
+        bid = budget_flow["flow_id"]
+        await options.async_configure(bid, {"next_step_id": "finance_only"})
+        assert (await options.async_configure(bid, {"budget": "90"}))["type"] == "create_entry"
         await hass.async_block_till_done()
         assert entry.runtime_data is not runtime and entry.runtime_data.finance_plan["budget"] == "90"
         hass, url = await setup_ha(restart_from=hass)
@@ -638,14 +721,11 @@ async def test_open_budget_matches_all_current_month_reads_after_core_restart(se
     sensor = er.async_get(hass).async_get_or_create("sensor", "test", "budget-energy").entity_id
     hass.states.async_set(sensor, "0", ENERGY)
     manager = hass.config_entries.flow
-    ident = (await init(hass))["flow_id"]
-    await manager.async_configure(ident, {"energy": sensor, "confirm": True, "regime": "base"})
-    await manager.async_configure(ident, {})
-    await manager.async_configure(ident, {"configure_finance": True, "history_days": 0})
-    result = await manager.async_configure(ident, {
+    flow = await prepare_initial(hass, await init(hass), {"energy": sensor, "budget": "60"}, prices={
         "supplier": "Synthetic budget", "effective": str(first), "monthly_subscription": "30",
-        "confirm_ttc": True, "eur_base": ".20", "budget": "60",
+        "confirm_ttc": True, "eur_base": ".20",
     })
+    result = await manager.async_configure(flow["flow_id"], {"next": "create"})
     assert result["type"] == "create_entry"
     await hass.async_block_till_done()
     runtime = result["result"].runtime_data
@@ -696,11 +776,8 @@ async def test_finance_entity_rate_units_and_no_recursive_price(setup_ha):
     hass.states.async_set(rate, ".235", {"unit_of_measurement": "EUR"})
     bad = er.async_get(hass).async_get_or_create("sensor", "eleconomy", "forbidden-price").entity_id
     hass.states.async_set(bad, ".235", {"unit_of_measurement": "EUR/kWh"})
-    manager = hass.config_entries.flow
-    ident = (await init(hass))["flow_id"]
-    await manager.async_configure(ident, {"energy": "sensor.total", "confirm": True})
-    await manager.async_configure(ident, {})
-    await manager.async_configure(ident, {"configure_finance": True, "history_days": 0})
+    entry = await complete(hass, await init(hass), {"energy": "sensor.total"})
+    manager, ident = await finance_options(hass, entry, {"energy": "sensor.total"})
     base = {"supplier": "Synthetic", "effective": dt_util.utcnow().date().isoformat(),
             "monthly_subscription": "10", "confirm_ttc": True}
     for entity in (rate, bad):
@@ -710,7 +787,6 @@ async def test_finance_entity_rate_units_and_no_recursive_price(setup_ha):
     hass.states.async_set(rate, ".235", {"unit_of_measurement": "EUR/kWh"})
     result = await manager.async_configure(ident, {**base, "price_base": rate})
     assert result["type"] == "create_entry"
-    entry = result["result"]
     await hass.async_block_till_done()
     item = (await hass.async_add_executor_job(entry.runtime_data.finance.revisions))["contracts"][0]
     assert item["prices"] == {"base": "0.235"} and item["price_origins"]["base"]["kind"] == "ha_snapshot"
@@ -761,11 +837,12 @@ async def test_native_permissions_do_not_follow_sources_and_finance_remains_priv
 
 async def finance_options(hass, entry, selected, tariffs=None):
     manager = hass.config_entries.options
+    settings = entry.options or entry.data
+    assert all(settings.get(key) == value for key, value in (selected | (tariffs or {})).items()
+               if not key.startswith("state_"))
     ident = (await manager.async_init(entry.entry_id))["flow_id"]
-    assert (await manager.async_configure(ident, {"confirm": True, **selected}))["step_id"] == "tariffs"
-    assert (await manager.async_configure(ident, tariffs or {}))["step_id"] == "advanced"
-    assert (await manager.async_configure(ident, {"configure_finance": True, "history_days": 0}
-                                          ))["step_id"] == f'finance_{selected.get("regime", "base")}'
+    assert (await manager.async_configure(ident, {"next_step_id": "finance_only"})
+            )["step_id"] == f'finance_{selected.get("regime", "base")}'
     return manager, ident
 
 
@@ -780,16 +857,14 @@ async def test_04r1_native_hphc_correction_changes_ha_program_and_survives_core_
         return str(today+timedelta(days=n))
 
     selected = {"energy": entity, "regime": "hphc"}
-    id_ = (await init(hass))["flow_id"]
-    flow = hass.config_entries.flow
-    await flow.async_configure(id_, {**selected, "confirm": True})
-    await flow.async_configure(id_, {})
-    await flow.async_configure(id_, {"history_days": 0, "configure_finance": True})
+    entry = await complete(hass, await init(hass), selected)
+    flow, id_ = await finance_options(hass, entry, selected)
     terms = {"supplier": "Fixture", "effective": day(-2), "contract_end": day(12), "confirm_ttc": True,
-             "monthly_subscription": "31", "eur_hp": ".25", "eur_hc": ".15", "hc": "22:00-06:00"}
+             "monthly_subscription": "31", "eur_hp": ".25", "eur_hc": ".15",
+             "hc": [{"start": "22:00", "end": "06:00"}]}
     result = await flow.async_configure(id_, terms)
     await hass.async_block_till_done()
-    entry = result["result"]
+    assert result["type"] is FlowResultType.CREATE_ENTRY, result
     rt = entry.runtime_data
     zone = rt.store.zone
     publication = (effective_at(day(5), zone), effective_at(day(12), zone), "Fixture", "hphc",
@@ -799,7 +874,10 @@ async def test_04r1_native_hphc_correction_changes_ha_program_and_survives_core_
     assert (await hass.async_add_executor_job(rt.finance.live, observed, "1000"))["category"] == "hc"
 
     options, ident = await finance_options(hass, entry, selected)
-    corrected = {**terms, "hc": "", "seasons": '{"01-01":"23:00-07:00"}', "correct_contract": True}
+    corrected = {**terms, "hc": [], "seasons": [{"day": "2001-01-01", "hours": [
+        {"start": "23:00", "end": "07:00"},
+    ]}],
+                 "correct_contract": True}
     assert (await options.async_configure(ident, corrected))["type"] is FlowResultType.CREATE_ENTRY
     await hass.async_block_till_done()
     assert entry.runtime_data is not rt
@@ -853,7 +931,7 @@ async def test_04r1_panel_price_edit_keeps_bound_after_return_to_manual(setup_ha
         rejected = await command(session, url, access, request)
         assert not rejected["success"]
         await complete(hass, await hass.config_entries.options.async_init(entry.entry_id),
-                       {"energy": entity}, advanced={"history_days": 0}, options=True)
+                       {"energy": entity}, advanced={"history_days": 0, "remove_rate_publication": True}, options=True)
         assert entry.runtime_data.automatic_rate is None
         edited = await command(session, url, access, request)
         assert edited["success"] and edited["result"]["revision"] == 2, edited
@@ -989,7 +1067,9 @@ async def test_04r1_native_contract_can_replace_cancelled_intraday_ha_publicatio
         assert cancelled["success"] and cancelled["result"]["revision"] == 2, cancelled
     options, ident = await finance_options(hass, entry, selected)
     form = {"supplier": "Replacement", "effective": date_time, "monthly_subscription": "31", "eur_hp": ".27",
-            "eur_hc": ".18", "seasons": '{"01-01":"23:00-07:00"}', "confirm_ttc": True}
+            "eur_hc": ".18", "seasons": [{"day": "2001-01-01", "hours": [
+                {"start": "23:00", "end": "07:00"},
+            ]}], "confirm_ttc": True}
     result = await options.async_configure(ident, form)
     assert result["type"] is FlowResultType.CREATE_ENTRY, result
     await hass.async_block_till_done()
@@ -1034,7 +1114,7 @@ async def test_04r1_new_contract_does_not_inherit_publications_from_cancelled_co
     assert await hass.async_add_executor_job(rt.finance.apply_publication,
         (at(7), at(10), "Fixture", "base", {"base": Decimal(".30")}, Decimal(31)))
     await complete(hass, await hass.config_entries.options.async_init(entry.entry_id),
-                   selected, advanced={"history_days": 0}, options=True)
+                   selected, advanced={"history_days": 0, "remove_rate_publication": True}, options=True)
     assert entry.runtime_data.automatic_rate is None
 
     form = {"supplier": "Fixture", "offer": "Same offer", "effective": day(5),
@@ -1127,7 +1207,7 @@ async def test_v8_recreated_contract_ha_publication_keeps_three_euros_through_co
     send(hass, ".30")
     await await_status(entry.runtime_data, "refused")
     original, = (await hass.async_add_executor_job(entry.runtime_data.finance.revisions))["contracts"]
-    await follow({"history_days": 0})
+    await follow({"history_days": 0, "remove_rate_publication": True})
     assert entry.runtime_data.rate_status == "manual"
     access = await token(hass, "Synthetic v8 tariff editor", GROUP_ID_ADMIN)
     async with ClientSession() as session:
@@ -1205,8 +1285,8 @@ async def test_mixed_remote_and_tariff_form_rejected_before_writing_either(setup
     entry=await complete(hass,await init(hass),{"energy":entity},advanced={"history_days":0})
     runtime=entry.runtime_data
     options=hass.config_entries.options
-    ident=(await options.async_init(entry.entry_id))["flow_id"]
-    await options.async_configure(ident,{"mode":"hybrid","energy":entity,"confirm":True})
+    ident=(await options_sources(hass, entry.entry_id, "hybrid"))["flow_id"]
+    await options.async_configure(ident,{"energy":entity,"confirm":True})
     await options.async_configure(ident,{})
     step=await options.async_configure(ident,{"history_days":0,"configure_finance":True})
     assert step["step_id"]=="finance_base"
@@ -1245,10 +1325,8 @@ async def test_remote_prm_cannot_change_while_initial_hybrid_response_is_in_flig
 
     monkeypatch.setattr(HATransport,"get_json",hold)
     manager = hass.config_entries.flow
-    setup_id = (await init(hass))["flow_id"]
-    await manager.async_configure(setup_id,{"mode":"hybrid","energy":entity,"confirm":True})
-    await manager.async_configure(setup_id,{})
-    await manager.async_configure(setup_id,{"history_days":0})
+    setup_id = (await prepare_initial(hass, await init(hass), {"mode": "hybrid", "energy": entity}))["flow_id"]
+    assert (await manager.async_configure(setup_id, {"next": "create"}))["step_id"] == "remote"
     made = await manager.async_configure(setup_id,{"meter":METER,"bearer":TOKEN,"consent":True})
     await hass.async_block_till_done()
     entry=made["result"]
@@ -1257,8 +1335,8 @@ async def test_remote_prm_cannot_change_while_initial_hybrid_response_is_in_flig
         await asyncio.wait_for(in_flight.wait(),timeout=5)
         assert await hass.async_add_executor_job(runtime.remote.ledger.check_meter,"00000000000002")
         options = hass.config_entries.options
-        edit_id = (await options.async_init(entry.entry_id))["flow_id"]
-        await options.async_configure(edit_id,{"mode":"hybrid","energy":entity,"confirm":True})
+        edit_id = (await options_sources(hass, entry.entry_id))["flow_id"]
+        await options.async_configure(edit_id,{"energy":entity,"confirm":True})
         await options.async_configure(edit_id,{})
         form = await options.async_configure(edit_id,{"history_days":0,"configure_remote":True})
         assert form["step_id"]=="remote"
@@ -1280,7 +1358,7 @@ async def test_manual_color_wins_signal_committed_between_validation_and_reload(
     hass.states.async_set(source, "100", ENERGY)
     hass.states.async_set(period, "blue")
     selected = {"energy": source, "regime": "tempo"}
-    tariffs = {"period": period, "period_map": '{"blue":"blue_hp"}'}
+    tariffs = {"period": period, "state_blue_hp": "blue"}
     entry = await complete(hass, await init(hass), selected, advanced={"history_days": 0}, tariffs=tariffs)
     manager, ident = await finance_options(hass, entry, selected, tariffs)
     old = entry.runtime_data
@@ -1294,7 +1372,7 @@ async def test_manual_color_wins_signal_committed_between_validation_and_reload(
         assert old.finance.revisions()["colors"][0]["color"] == "blue"
 
     with patch.object(old.finance, "validate", collide):
-        submitted = await manager.async_configure(ident, {"colors": json.dumps({str(tariff_day): "red"})})
+        submitted = await manager.async_configure(ident, {"colors": [{"date": str(tariff_day), "color": "red"}]})
     assert submitted["type"] == "create_entry"
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED and entry.runtime_data is not old
@@ -1311,19 +1389,20 @@ async def test_budget_edit_keeps_plan_and_equipment_requires_new_attestation(set
     sources = {"energy": total, "equipment": [parent, child]}
     entry = await complete(hass, await init(hass), sources, advanced={"history_days": 0})
     opts, ident = await finance_options(hass, entry, sources)
-    graph = json.dumps({"disjoint": True, "devices": {parent: {"room": "R"}, child: {"room": "R"}}})
-    plan = json.dumps({"start": "2026-01-01", "end": "2027-01-01", "payments": [
+    graph_input = {"disjoint": True, "devices": [{"entity": x, "room": "R"} for x in (parent, child)]}
+    plan = {"start": "2026-01-01", "end": "2027-01-01", "payments": [
         {"date": "2026-01-15", "status": "paid", "amount": "150"},
-    ]})
-    assert (await opts.async_configure(ident, {"equipment_graph": graph}))["errors"] == {
+    ]}
+    assert (await opts.async_configure(ident, {"equipment_graph": graph_input}))["errors"] == {
         "base": "invalid_finance",
     }
-    assert (await opts.async_configure(ident, {"equipment_graph": graph, "confirm_graph": True,
+    assert (await opts.async_configure(ident, {"equipment_graph": graph_input, "confirm_graph": True,
                                             "payment_plan": plan}))["type"] == "create_entry"
     await hass.async_block_till_done()
     runtime = entry.runtime_data
     graph, before = runtime.active_equipment_graph()
     graph_form = entry.options["equipment_graph_form"]
+    assert json.loads(graph_form)["devices"] == {parent: {"room": "R"}, child: {"room": "R"}}
     assert graph["disjoint"] and before
     role = runtime.sources[child].role
     epoch = runtime.epochs[role]
@@ -1337,7 +1416,7 @@ async def test_budget_edit_keeps_plan_and_equipment_requires_new_attestation(set
     assert not entry.runtime_data.active_equipment_graph()[0]["disjoint"]
     opts, ident = await finance_options(hass, entry, sources)
     # Submitting a prefilled graph without ticking its new attestation is not a reconfirmation.
-    assert (await opts.async_configure(ident, {"budget": "80", "equipment_graph": graph_form}
+    assert (await opts.async_configure(ident, {"budget": "80", "equipment_graph": graph_input}
                                        ))["type"] == "create_entry"
     await hass.async_block_till_done()
     runtime = entry.runtime_data
@@ -1346,7 +1425,7 @@ async def test_budget_edit_keeps_plan_and_equipment_requires_new_attestation(set
     assert runtime.finance_plan["payments"][0]["amount"] == "150"
     assert runtime.finance_plan["budget"] == "80"
     opts, ident = await finance_options(hass, entry, sources)
-    assert (await opts.async_configure(ident, {"equipment_graph": graph_form, "confirm_graph": True}
+    assert (await opts.async_configure(ident, {"equipment_graph": graph_input, "confirm_graph": True}
                                        ))["type"] == "create_entry"
     await hass.async_block_till_done()
     assert entry.runtime_data.active_equipment_graph()[0]["disjoint"]
@@ -1370,9 +1449,10 @@ async def test_actual_admin_permissions_and_minimal_diagnostics(setup_ha):
         async with session.post(form_url, headers=admin_headers, json={"handler": "eleconomy"}) as r:
             assert r.status == 200
             form = await r.json()
-        assert {"scope", "energy", "power"} <= {field["name"] for field in form["data_schema"]}
-        for data, step in (({"energy": sensor, "confirm": True}, "tariffs"), ({}, "advanced"),
-                           ({"history_days": 0}, None)):
+        assert {field["name"] for field in form["data_schema"]} == {"mode"}
+        for data, step in (({"mode": "local"}, "general"), ({"energy": sensor, "confirm": True}, "equipment"),
+                           ({}, "contract"), ({}, "initial_prices_base"), ({}, "extras"),
+                           ({}, "review_local_grid_import_base"), ({"next": "create"}, None)):
             async with session.post(f'{form_url}/{form["flow_id"]}', headers=admin_headers, json=data) as r:
                 assert r.status == 200
                 form = await r.json()
@@ -1380,9 +1460,15 @@ async def test_actual_admin_permissions_and_minimal_diagnostics(setup_ha):
         assert form["type"] == "create_entry"
         entry, = hass.config_entries.async_entries("eleconomy")
         await hass.async_block_till_done()
+        async with session.post(form_url, headers=viewer_headers,
+                                json={"handler": "eleconomy", "entry_id": entry.entry_id}) as r:
+            assert r.status in (401, 403)
+        async with session.post(url + "/api/config/config_entries/options/flow", headers=viewer_headers,
+                                json={"handler": entry.entry_id}) as r:
+            assert r.status in (401, 403)
         for language in ("fr", "en"):
             translations = await async_get_translations(hass, language, "config", ["eleconomy"])
-            assert f"component.eleconomy.config.step.user.data.energy" in translations
+            assert "component.eleconomy.config.step.general.data.energy" in translations
         msg = {"type": "eleconomy/history", "entry_id": entry.entry_id}
         rejected = await command(session, url, viewer, msg)
         assert not rejected["success"] and rejected["error"]["code"] == "unauthorized"
@@ -1405,7 +1491,8 @@ async def test_actual_admin_permissions_and_minimal_diagnostics(setup_ha):
             assert r.status == 200
             form = await r.json()
         assert form["step_id"] == "reconfigure"
-        for data, step in (({"energy": sensor, "confirm": True}, "tariffs"), ({}, "advanced"),
+        for data, step in (({"mode": "local"}, "source_details"),
+                           ({"energy": sensor, "confirm": True}, "tariffs"), ({}, "advanced"),
                            ({"history_days": 0, "half_days": 15}, None)):
             async with session.post(f'{form_url}/{form["flow_id"]}', headers=admin_headers, json=data) as r:
                 assert r.status == 200
@@ -1421,27 +1508,48 @@ async def test_actual_admin_permissions_and_minimal_diagnostics(setup_ha):
         assert not removed["success"] and removed["error"]["code"] == "not_found"
 
 
-async def test_read_only_energy_equipment_warm_and_cold(setup_ha):
-    from custom_components.eleconomy.energy_port import equipment_preview
+@pytest.mark.parametrize("selection", ("none", "individual", "all"))
+async def test_read_only_energy_preferences_after_restart(setup_ha, selection):
+    from homeassistant.components.energy.data import async_get_manager
 
-    hass, _ = await setup_ha()
-    hass.states.async_set("sensor.kettle", "1", ENERGY)
-    manager = EnergyManager(hass)
-    manager.data = {"device_consumption": [{"stat_consumption": "sensor.kettle"}]}
+    hass, _ = await setup_ha(energy=True)
+    manager = await async_get_manager(hass)
+    if selection != "none":
+        await manager.async_update({"device_consumption": [
+            {"stat_consumption": "sensor.kettle", "name": "Synthetic kettle"},
+            {"stat_consumption": "sensor.laundry", "name": "Synthetic laundry"},
+            {"stat_consumption": "sensor.main"},
+            {"stat_consumption": "sensor.child", "included_in_stat": "sensor.kettle"},
+            {"stat_consumption": "external:unavailable"},
+        ]})
+    hass, _ = await setup_ha(restart_from=hass, energy=True)
+    for item in ("main", "kettle", "laundry", "child"):
+        hass.states.async_set("sensor." + item, "1", ENERGY)
+    manager = await async_get_manager(hass)
     before = deepcopy(manager.data)
-    with (patch.object(EnergyManager, "async_initialize", side_effect=AssertionError),
-          patch.object(manager._store, "async_save", side_effect=AssertionError) as save,
-          patch.object(manager._store, "async_delay_save", side_effect=AssertionError) as delay):
-        assert equipment_preview(hass) == []
-        assert "energy_manager" not in hass.data
-        hass.data["energy_manager"] = manager
-        assert equipment_preview(hass) == ["sensor.kettle"]
-        flow = await init(hass)
-        result = await hass.config_entries.flow.async_configure(flow["flow_id"], {"preview_energy": True})
-        assert result["description_placeholders"]["equipment_preview"] == "sensor.kettle"
+    mgr = hass.config_entries.flow
+    ident = (await init(hass))["flow_id"]
+    await mgr.async_configure(ident, {"mode": "local"})
+    with (patch.object(manager, "async_update", side_effect=AssertionError),
+          patch.object(manager._store, "async_save", side_effect=AssertionError),
+          patch.object(manager._store, "async_delay_save", side_effect=AssertionError)):
+        result = await mgr.async_configure(ident, {"energy": "sensor.main", "confirm": True})
+        assert result["step_id"] == "equipment" and not result["errors"]
+        expected = ("0", "0") if selection == "none" else ("5", "2")
+        assert result["description_placeholders"] == dict(zip(("detected", "compatible"), expected))
+        chosen = ({"from_energy": ["sensor.kettle"]} if selection == "individual" else
+                  {"select_all": True} if selection == "all" else {})
+        assert (await mgr.async_configure(ident, chosen))["step_id"] == "contract"
         assert not hass.config_entries.async_entries("eleconomy")
-        assert not save.called and not delay.called and before == manager.data
-    assert not (Path(hass.config.config_dir) / ".storage" / "energy").exists()
+        await mgr.async_configure(ident, {})
+        await mgr.async_configure(ident, {})
+        await mgr.async_configure(ident, {})
+        done = await mgr.async_configure(ident, {"next": "create"})
+        assert done["type"] is FlowResultType.CREATE_ENTRY, done
+        expected_equipment = {"none": [], "individual": ["sensor.kettle"],
+                              "all": ["sensor.kettle", "sensor.laundry"]}
+        assert done["result"].data.get("equipment", []) == expected_equipment[selection]
+        assert before == manager.data
 
 
 async def test_actual_recorder_repeated_import(setup_ha):
@@ -1601,7 +1709,7 @@ async def test_stale_options_confirmation_does_not_authorize_replacement(setup_h
     runtime = entry.runtime_data
     old_epoch = runtime.epochs["energy"]
     manager = hass.config_entries.options
-    flow = await manager.async_init(entry.entry_id)
+    flow = await options_sources(hass, entry.entry_id)
     ident = flow["flow_id"]
     assert (await manager.async_configure(ident, {"confirm": True, "energy": entity}))["step_id"] == "tariffs"
     assert (await manager.async_configure(ident, {}))["step_id"] == "advanced"
@@ -1611,7 +1719,7 @@ async def test_stale_options_confirmation_does_not_authorize_replacement(setup_h
         while not await hass.async_add_executor_job(runtime.store.suspended_roles):
             await asyncio.sleep(.025)
     refused = await manager.async_configure(ident, {"history_days": 0})
-    assert refused["step_id"] == "init" and refused["errors"] == {"base": "source_changed"}
+    assert refused["step_id"] == "source_details" and refused["errors"] == {"base": "source_changed"}
     assert entry.runtime_data is runtime and runtime.epochs["energy"] == old_epoch
     await complete(hass, refused, {"energy": entity}, advanced={"history_days": 0}, options=True)
     assert entry.runtime_data.epochs["energy"] != old_epoch
@@ -1635,7 +1743,7 @@ async def test_second_disappearance_revokes_confirmation_for_same_entity(setup_h
     hass.states.async_set(entity, "200", ENERGY)  # C, same ID, metadata and value as B
     refused = await manager.async_configure(ident, {"history_days": 0})
     assert refused["type"] is FlowResultType.FORM, refused["type"]
-    assert refused["step_id"] == "init" and refused["errors"] == {"base": "source_changed"}
+    assert refused["step_id"] == "source_details" and refused["errors"] == {"base": "source_changed"}
     assert entry.runtime_data is runtime and runtime.epochs["energy"] == old_epoch
     await wait_suspension(runtime, after=first)
     await report_delta(hass, entity, "900", "900.0100")  # not attributed while awaiting C
@@ -1675,7 +1783,7 @@ async def wait_suspension(runtime, *, after=-1):
 
 async def advance_options(hass, entry, entity):
     manager = hass.config_entries.options
-    ident = (await manager.async_init(entry.entry_id))["flow_id"]
+    ident = (await options_sources(hass, entry.entry_id))["flow_id"]
     assert (await manager.async_configure(ident, {"confirm": True, "energy": entity}))["step_id"] == "tariffs"
     assert (await manager.async_configure(ident, {}))["step_id"] == "advanced"
     return manager, ident
@@ -1699,7 +1807,7 @@ async def test_multiple_stale_forms_then_technical_reload_preserve_suspension(se
     manager, ident = await advance_options(hass, entry, entity)
     assert await hass.config_entries.async_reload(entry.entry_id)
     refused = await manager.async_configure(ident, {"history_days": 0})
-    assert refused["step_id"] == "init" and refused["errors"] == {"base": "source_changed"}
+    assert refused["step_id"] == "source_details" and refused["errors"] == {"base": "source_changed"}
     assert entry.runtime_data.epochs["energy"] == epoch and entity in entry.runtime_data.invalid
     await complete(hass, refused, {"energy": entity}, advanced={"history_days": 0}, options=True)
     approved = entry.runtime_data.epochs
@@ -1818,12 +1926,10 @@ async def test_replacement_during_initial_approval_is_also_rejected(setup_ha):
     entity = "sensor.generic"
     hass.states.async_set(entity, "100", ENERGY)
     manager = hass.config_entries.flow
-    ident = (await init(hass))["flow_id"]
-    assert (await manager.async_configure(ident, {"confirm": True, "energy": entity}))["step_id"] == "tariffs"
-    assert (await manager.async_configure(ident, {}))["step_id"] == "advanced"
+    ident = (await prepare_initial(hass, await init(hass), {"energy": entity}))["flow_id"]
     hass.states.async_remove(entity)
     hass.states.async_set(entity, "100", ENERGY)
-    refused = await manager.async_configure(ident, {"history_days": 0})
+    refused = await manager.async_configure(ident, {"next": "create"})
     assert refused["step_id"] == "user" and refused["errors"] == {"base": "source_changed"}
     assert not hass.config_entries.async_entries("eleconomy")
     entry = await complete(hass, refused, {"energy": entity}, advanced={"history_days": 0})

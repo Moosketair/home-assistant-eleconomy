@@ -310,6 +310,7 @@ try {
   const integration=page.locator("ha-config-integration-page");
   const configure=integration.getByRole("button",{name:/^(Configurer|Configure)$/}).first();
   await configure.click();
+  await page.locator("dialog-data-entry-flow").getByText(/Réglages avancés|Advanced settings/).click();
   await page.locator("dialog-data-entry-flow ha-form").first().waitFor();
   await screenshot(page,"12-options-ha");
   await screenshot(page,"04-options-modes");

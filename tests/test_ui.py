@@ -129,7 +129,7 @@ if find_spec("homeassistant"):
     from homeassistant.helpers import entity_registry as er
     from homeassistant.util import dt as dt_util
 
-    from tests.test_ha import (ENERGY, POWER, command, complete, init, setup_ha, token)
+    from tests.test_ha import (ENERGY, POWER, command, complete, finance_options, init, setup_ha, token)
 
     @pytest.mark.asyncio
     @pytest.mark.ha
@@ -203,26 +203,25 @@ if find_spec("homeassistant"):
     @pytest.mark.ha
     @pytest.mark.parametrize("regime,fields", [
         ("base",{"eur_base":".21"}),
-        ("hphc",{"eur_hp":".21","eur_hc":".21","hc":"01:00-07:00"}),
+        ("hphc",{"eur_hp":".21","eur_hc":".21","hc":[{"start":"01:00","end":"07:00"}]}),
         ("tempo",{"eur_red_hp":".21","eur_red_hc":".21","allow_unknown":True}),
     ])
     async def test_ui_fresh_power_and_tariff_with_missing_data(setup_ha, regime, fields):
         hass,url = await setup_ha()
         entity = "sensor.local_power"
         hass.states.async_set(entity,"1000",POWER)
-        store = hass.config_entries.flow
-        ident = (await init(hass))["flow_id"]
-        await store.async_configure(ident,{"power":entity,"regime":regime,"confirm":True})
-        await store.async_configure(ident,{})
-        await store.async_configure(ident,{"configure_finance":True,"history_days":0})
+        selected = {"power": entity, "regime": regime}
+        entry = await complete(hass, await init(hass), selected)
+        store, ident = await finance_options(hass, entry, selected)
         if regime == "tempo":
             paris = dt_util.utcnow().astimezone(ZoneInfo("Europe/Paris"))
-            fields = {**fields,"colors":json.dumps({str((paris-timedelta(hours=6)).date()):"red"})}
+            fields = {**fields, "colors": [{"date": str((paris-timedelta(hours=6)).date()), "color": "red"}]}
         out = await store.async_configure(ident,{
             "supplier":"Terms","effective":str(dt_util.utcnow().date()-timedelta(days=2)),
             "monthly_subscription":"18","confirm_ttc":True,**fields,
         })
         assert out["type"] == "create_entry", out
+        await hass.async_block_till_done()
         admin = await token(hass,"Fixture admin",GROUP_ID_ADMIN)
         async with ClientSession() as session:
             async def live():
@@ -287,22 +286,26 @@ if find_spec("homeassistant"):
             {"date": str(today+timedelta(days=8)), "status": "planned"},
             {"date": str(today+timedelta(days=38)), "status": "planned", "keep": True},
         ]}
-        flow = hass.config_entries.flow
-        id_ = (await init(hass))["flow_id"]
-        await flow.async_configure(id_, {"energy":main,"power":power_id,"comparisons":[compare,"sensor.sans_registre"],
-                                         "equipment":equipment,"temperature":temp_id,"regime":"hphc","confirm":True})
-        await flow.async_configure(id_, {})
-        await flow.async_configure(id_, {"configure_finance":True,"history_days":0})
+        selected = {"energy": main, "power": power_id, "comparisons": [compare, "sensor.sans_registre"],
+                    "equipment": equipment, "temperature": temp_id, "regime": "hphc"}
+        entry = await complete(hass, await init(hass), selected)
+        flow, id_ = await finance_options(hass, entry, selected)
         res = await flow.async_configure(id_, {
             "supplier":"Fournisseur synthétique","offer":"Flexible démo","effective":str(today-timedelta(days=370)),
             "monthly_subscription":"17.30","confirm_ttc":True,"eur_hc":".139","eur_hp":".278",
-            "hc":"01:00-07:00,15:00-17:00","budget":"110","payment_plan":json.dumps(plan),
-            "confirm_graph":True,"equipment_graph":json.dumps({"disjoint":True,"devices":{
-                entity: {"room":f"Pièce {i%4+1}","category":f"Groupe {i%3+1}"} for i,entity in enumerate(equipment)
-            }}),
+            "hc":[{"start":"01:00","end":"07:00"},{"start":"15:00","end":"17:00"}],
         })
         assert res["type"] == "create_entry", res
-        entry = res["result"]
+        await hass.async_block_till_done()
+        flow, id_ = await finance_options(hass, entry, selected)
+        res = await flow.async_configure(id_, {
+            "budget":"110","payment_plan":plan,
+            "confirm_graph":True,"equipment_graph":{"disjoint":True,"devices":[
+                {"entity": entity, "room":f"Pièce {i%4+1}","category":f"Groupe {i%3+1}"} for i,entity in enumerate(equipment)
+            ]},
+        })
+        assert res["type"] == "create_entry", res
+        await hass.async_block_till_done()
         runtime = entry.runtime_data
 
         def seed():

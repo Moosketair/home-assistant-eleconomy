@@ -77,6 +77,7 @@ jobs:
           echo "$RUNNER_TEMP/eleconomy-bin" >> "$GITHUB_PATH"
           echo "CHROMIUM=$chromium" >> "$GITHUB_ENV"
           echo "ELECONOMY_CAPTURE_DIR=$RUNNER_TEMP/eleconomy-captures" >> "$GITHUB_ENV"
+          echo "ELECONOMY_ONBOARDING_CAPTURES=$RUNNER_TEMP/eleconomy-onboarding" >> "$GITHUB_ENV"
       - name: Verify the Core version and run the full suite with loopback only
         run: |
           python - <<'PY'
@@ -91,12 +92,13 @@ jobs:
           PY
           # Only privileged namespace creation/loopback setup; Pytest runs as the runner.
           sudo -n unshare --net sh -c '
-            uid=$1 gid=$2 home=$3 path=$4 chromium=$5 captures=$6
-            shift 6
+            uid=$1 gid=$2 home=$3 path=$4 chromium=$5 captures=$6 onboarding=$7
+            shift 7
             ip link set lo up &&
               exec setpriv --reuid "$uid" --regid "$gid" --init-groups --no-new-privs -- \
-                env HOME="$home" PATH="$path" CHROMIUM="$chromium" ELECONOMY_CAPTURE_DIR="$captures" "$@"
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$CHROMIUM" "$ELECONOMY_CAPTURE_DIR" \
+                env HOME="$home" PATH="$path" CHROMIUM="$chromium" ELECONOMY_CAPTURE_DIR="$captures" \
+                  ELECONOMY_ONBOARDING_CAPTURES="$onboarding" "$@"
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$CHROMIUM" "$ELECONOMY_CAPTURE_DIR" "$ELECONOMY_ONBOARDING_CAPTURES" \
             timeout --kill-after=10s 180s "$(command -v python)" -m pytest \
             --strict-config --strict-markers -vv --durations=12 \
             --log-cli-level=WARNING -o faulthandler_timeout=35 \
@@ -107,7 +109,8 @@ jobs:
 
           cases = [case for case in ElementTree.parse(sys.argv[1]).iter("testcase")
                    if case.get("name", "").startswith(("test_real_browser", "test_browser_tariff_variants[",
-                       "test_remote_modes_secure_ws_and_disconnect", "test_history_import_acl_http_curve_and_browser"))]
-          assert len(cases) == 7 and all(not len(case) for case in cases), \
-              "The seven browser cases must all execute successfully"
+                       "test_remote_modes_secure_ws_and_disconnect", "test_history_import_acl_http_curve_and_browser",
+                       "test_native_onboarding_browser["))]
+          assert len(cases) == 9 and all(not len(case) for case in cases), \
+              "The nine browser cases must all execute successfully"
           PY

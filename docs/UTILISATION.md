@@ -1,19 +1,24 @@
-# Utiliser Eleconomy — première bêta
+# Utiliser Eleconomy
 
 **Français** · [English](USER-GUIDE.md)
 
-## Installer après publication
+## Installer
 
-1. Vérifiez la [compatibilité](HA-COMPATIBILITY.md) et effectuez les [sauvegardes](#sauvegarder-et-restaurer). Jusqu’à la publication du dépôt et de la préversion, ce parcours n’est pas disponible.
+1. Vérifiez la [compatibilité](HA-COMPATIBILITY.md) et effectuez les [sauvegardes](#sauvegarder-et-restaurer).
 2. À partir de HA 2026.11, ouvrez **Paramètres → Marketplace → Ajouter depuis un lien**. Connectez GitHub si demandé ; collez `https://github.com/Moosketair/home-assistant-eleconomy` et choisissez **Intégration** si le type n’est pas détecté.
-3. Ouvrez la fiche Eleconomy dans Marketplace, puis **⋮ → Inclure les préversions** et confirmez. Vérifiez que la version proposée est bien `0.1.0-beta.1` ; sinon, n’installez pas à la place une révision de la branche par défaut. Pour une intégration déjà installée, l’interrupteur **Préversion** est aussi disponible sur son appareil Marketplace (entité désactivée par défaut). Le parcours de première sélection n’a pas été essayé en situation réelle.
-4. Installez, redémarrez HA, puis ouvrez **Paramètres → Appareils et services → Ajouter une intégration → Eleconomy**. Commencez en **Local**.
+3. Ouvrez la fiche Eleconomy, puis **⋮ → Inclure les préversions**. Vérifiez le numéro de la version proposée : le parcours ci-dessous commence avec `0.1.0-beta.2`. L’absence d’icône dans Marketplace avant installation n’empêche pas l’installation d’un dépôt ajouté par lien.
+4. Installez la version publiée. Redémarrez si Home Assistant le demande, puis ouvrez **Paramètres → Appareils et services → Ajouter une intégration → Eleconomy**.
 
-Le [Marketplace natif](https://www.home-assistant.io/integrations/marketplace/) remplace HACS dès 2026.11. Dans [HACS historique](https://www.hacs.xyz/docs/faq/custom_repositories/), le parcours équivalent est **⋮ → Dépôts personnalisés → URL → Intégration**, puis sélection d’une préversion à l’aide du [commutateur bêta](https://www.hacs.xyz/docs/use/entities/switch/). **Cette génération de HA est sous le minimum de la bêta** : ce n’est pas une autre méthode d’installation prise en charge. La [procédure manuelle](SAUVEGARDE.md) reste le repli validé en recette. Aucun téléchargement Marketplace/HACS n’a été testé.
+Le [Marketplace natif](https://www.home-assistant.io/integrations/marketplace/) remplace HACS dès 2026.11. Home Assistant **2026.11.1** est le minimum pris en charge. La [procédure manuelle](SAUVEGARDE.md) reste un repli. La mise à jour Marketplace de la bêta 1 vers la bêta 2 n’a pas été qualifiée.
 
-## Choisir ses sources locales
+## Suivre l’assistant de la bêta 2
 
-Choisissez une entité qui mesure le **soutirage électrique total** sur votre périmètre, de préférence un compteur d’énergie compatible ; une source de puissance active compatible peut aussi être utilisée et son intégration produit une estimation d’énergie. Une fois la source principale choisie, ajoutez si utile les index par tarif, la période active, les équipements, une source de comparaison sur le même périmètre ou une température extérieure. Ne faites pas la somme du compteur général avec les appareils qu’il inclut. L’aperçu des préférences Énergie de HA est facultatif, en lecture seule et ne remplace pas la sélection manuelle.
+1. Choisissez **Local** pour vos capteurs HA. **Enedis** utilise une passerelle sans compteur local obligatoire ; **Hybride** ajoute les données de la passerelle à une mesure locale du même compteur. Ces deux modes sont expérimentaux.
+2. Pour suivre une facture, choisissez **Électricité achetée au réseau**. **Consommation totale du logement** inclut la production consommée sur place et ne correspond pas nécessairement à la facture. Choisissez un compteur cumulé (kWh) ou, à défaut, un capteur de puissance active (W).
+3. Sélectionnez les équipements proposés depuis **Énergie**, individuellement ou tous, ajoutez-les à la main ou continuez sans équipement. Eleconomy ne modifie pas vos préférences Énergie. Les sous-compteurs déclarés dans Énergie sont exclus de la liste d’import, et les équipements ne s’ajoutent pas au compteur général.
+4. Sélectionnez **Base**, **HP/HC** ou **Tempo**. Si vous avez un capteur de tarif actif, associez ses états exacts aux catégories proposées, un par ligne. Vérifiez les suggestions : un état inconnu peut rester non associé. Un index tarifaire est un compteur, pas un prix.
+5. Si vous les connaissez, saisissez la date d’effet, le prix TTC du kWh et l’abonnement. Le point et la virgule sont acceptés (`0,2400` ou `0.2400`), sans séparateur de milliers. En HP/HC, utilisez **Ajouter** pour choisir le début et la fin de chaque plage. Une plage peut traverser minuit ; si le sélecteur affiche les secondes, laissez-les à `00`. Ajoutez éventuellement un budget, une température ou des mesures de comparaison du même périmètre. Aucun prix manquant ne vaut zéro.
+6. Vérifiez le **Récapitulatif** : noms des capteurs, tarifs et horaires, avec les informations manquantes signalées. Vous pouvez revenir à une étape sans créer l’entrée. Pour modifier ensuite un groupe de réglages, ouvrez **Appareils et services → Eleconomy → Configurer**. Les réglages techniques sont sous **Réglages avancés**.
 
 | Grandeur | Comment la lire |
 |---|---|
@@ -23,11 +28,15 @@ Choisissez une entité qui mesure le **soutirage électrique total** sur votre p
 | Index tarifaire | Compteur cumulé d’un registre, par exemple HC ; ce n’est ni le prix ni la période actuellement active. |
 | Coût instantané (€/h) | Rythme de dépense d’énergie si la puissance active et le prix du moment sont connus ; ce n’est pas le total TTC de la journée ni l’abonnement. |
 
-Un ZLinky TIC ou une pince sont des exemples possibles, pas des prérequis. Vérifiez unités, catégorie et périmètre mesuré plutôt que la marque. Consultez [Collecte](COLLECTION.md) pour les détails et l’onglet **Fiabilité** pour vérifier les sources.
+Un ZLinky TIC ou une pince sont des exemples possibles, pas des prérequis. Le libellé TIC `LTARF` peut indiquer le tarif actif ; `NTARF` et les index `EASF` sont des numéros ou compteurs propres au contrat. Eleconomy ne leur attribue pas automatiquement une catégorie. Vérifiez unités, catégorie et périmètre plutôt que la marque. Voir [Collecte](COLLECTION.md) et l’onglet **Fiabilité**.
 
 ## Tarifs et tableau de bord
 
-Dans les options et l’onglet **Contrat et budget**, choisissez **Base**, **HP/HC** ou **Tempo**, renseignez les prix TTC par kWh et l’abonnement mensuel TTC, puis vérifiez les plages HP/HC ou les périodes et couleurs Tempo applicables à votre contrat. Pour un changement, datez la prise d’effet et vérifiez l’aperçu avant de publier le barème ; vous pouvez programmer un changement sans remplacer les anciens prix. Fixez le budget à suivre. Les prévisions sont des estimations, pas des factures ; un tarif manquant ne vaut pas zéro. Voir [tarifs, budget et prévisions](FINANCE.md).
+Dans les options **Contrat, tarifs et budget**, enregistrez un barème séparément du budget, de l’échéancier et des groupes. Si un compteur doit être reconfirmé, enregistrez d’abord les sources seules, puis ouvrez les options du contrat. Une soumission mixte ne valide ni le compteur ni le barème.
+
+En HP/HC, ajoutez des plages quotidiennes ou des saisons, pas les deux. Pour une saison, choisissez son premier jour et ses plages ; seule la combinaison jour/mois se répète. Pour modifier un calendrier enregistré, saisissez sa date d’effet et choisissez **Charger les plages existantes à cette date**. Cela ne modifie rien. Éditez ou retirez les plages, puis validez avec l’option de correction. Pour retirer tout le calendrier, choisissez explicitement **Effacer le calendrier existant à cette date**. Laisser les horaires vides conserve le calendrier lors d’une correction. Laisser la date de fin vide la conserve aussi, sauf si vous demandez explicitement de la supprimer.
+
+Dans le panneau **Contrat et budget**, vérifiez l’aperçu avant de publier un changement daté ; vous pouvez programmer un nouveau barème sans remplacer les anciens prix. Les prévisions sont des estimations, pas des factures ; un tarif manquant ne vaut pas zéro. Voir [tarifs, budget et prévisions](FINANCE.md).
 
 Dans un tableau de bord HA, ajoutez **Eleconomy** depuis le sélecteur de cartes. Si elle n’apparaît pas juste après l’ajout de l’intégration, rechargez la page Home Assistant dans votre navigateur, puis rouvrez le sélecteur. La carte `custom:eleconomy-card` est fournie par l’intégration ; n’installez pas de ressource de tableau de bord séparée. Choisissez Consommation, Dépenses et budget, Tarif actuel, Équipements, Historique ou Fiabilité. Les données détaillées et les opérations sensibles restent soumises aux permissions administrateur HA. Voir [les modèles et réglages](INTERFACE.md#carte-lovelace).
 
@@ -39,7 +48,7 @@ Dans un tableau de bord HA, ajoutez **Eleconomy** depuis le sélecteur de cartes
 
 ## Mettre à jour, revenir en arrière ou désinstaller
 
-Sauvegardez, consultez les notes de version et le minimum HA, puis mettez à jour via **Paramètres → Mises à jour** et redémarrez. Une mise à jour normale remplace les fichiers du programme, sans supprimer l’entrée ni SQLite. Dès la première installation contenant de vraies données, leur historique intégral doit être préservé lors des futures mises à jour. La référence de départ est v10 ; les prototypes SQLite antérieurs ne sont pas des bases migrables.
+Sauvegardez, consultez les notes de version et le minimum HA, puis mettez à jour via **Paramètres → Mises à jour** lorsque la version est proposée. Redémarrez après la mise à jour. La bêta 2 conserve l’entrée de la bêta 1 et SQLite v10 : ne désinstallez pas et ne recréez pas l’entrée. Les prototypes SQLite antérieurs ne sont pas des bases migrables.
 
 En cas de problème, désactivez d’abord l’intégration ; n’effacez pas SQLite. Gardez une copie à froid du volume récent, y compris si un retour arrière est nécessaire. Restaurez le point cohérent vérifié sur un volume de remplacement avec le paquet et la version HA correspondants : un ancien point ne contient pas les données acquises depuis.
 

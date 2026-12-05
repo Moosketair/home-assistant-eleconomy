@@ -6,6 +6,7 @@ from .engine.equipment import graph_settings
 from .engine.forecast import plan_settings
 from .engine.model import HOUR, REGIMES, day_at, stamp
 from .engine.tariffs import COLORS, Contract, amount, date_value, effective_at
+from .finance_fields import money
 from .sources import registry_identity
 
 
@@ -27,7 +28,16 @@ def object_field(value):
     return result
 
 
-def finance_input(hass, zone, now, form, selected, sources, ident):
+def finance_input(hass, zone, now, form, selected, sources, ident, *, preserved_end=None):
+    # Native forms can resubmit the suggested budget during a tariff-only
+    # save. Do not reinterpret or rewrite an unchanged beta.1 value.
+    saved_budget = selected.get("finance_plan_form", {}).get("budget")
+    form = dict(form)
+    for key, value in form.items():
+        if value in (None, "") or (key == "budget" and value == saved_budget):
+            continue
+        if key.startswith("eur_") or key in ("monthly_subscription", "budget"):
+            form[key] = money(value)
     regime, scope = selected["regime"], selected["scope"]
     command = {"id": ident}
     effective = form.get("effective")
@@ -68,7 +78,7 @@ def finance_input(hass, zone, now, form, selected, sources, ident):
             "supplier": form["supplier"], "offer": form.get("offer", ""),
             "monthly": str(amount(monthly)) if monthly not in (None, "") else None,
             "prices": prices, "price_origins": origins,
-            "end": effective_at(form["contract_end"], zone) if form.get("contract_end") else None,
+            "end": effective_at(form["contract_end"], zone) if form.get("contract_end") else preserved_end,
         }
         if regime == "hphc":
             payload.update(hc=form.get("hc"), seasons=object_field(form.get("seasons")))

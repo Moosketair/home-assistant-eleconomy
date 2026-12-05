@@ -111,15 +111,22 @@ def source_config(hass, data: dict) -> list[dict]:
     return sources
 
 
-def suggestions(hass) -> str:
-    matches = []
-    for entry in er.async_get(hass).entities.values():
-        if entry.platform == DOMAIN or entry.disabled:
-            continue
-        # A hint only: no brand/MQTT dependency and no automatic source binding.
-        markers = (entry.entity_id, entry.original_name or "", entry.unique_id)
-        if any("zlinky" in marker.lower() for marker in markers) and state_kind(
-            hass.states.get(entry.entity_id)
-        ) in ("energy", "power"):
-            matches.append(entry.entity_id)
-    return ", ".join(sorted(matches)[:8]) or "—"
+def compatible(hass, entity, allowed):
+    try:
+        registry_identity(hass, entity)
+        state = hass.states.get(entity)
+        of_kind = state_kind(state)
+        return of_kind in allowed and (state.state in ("unknown", "unavailable") or
+                measure(state.state, state.attributes["unit_of_measurement"], of_kind) is not None)
+    except ValueError:
+        return False
+
+
+def source_hints(hass, grid, selected):
+    """Hints only: same-device channels need explicit confirmation of scope."""
+    registry = er.async_get(hass)
+    devices = {entry.device_id for entity in selected
+               if entity and (entry := registry.async_get(entity)) and entry.device_id}
+    peers = (entry.entity_id for entry in registry.entities.values() if entry.device_id in devices)
+    return tuple(entity for entity in dict.fromkeys((*grid, *sorted(peers)))
+                 if entity not in selected and compatible(hass, entity, ("energy", "power")))[:8]

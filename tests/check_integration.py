@@ -37,8 +37,10 @@ def main():
     assert {"frontend", "panel_custom"} <= set(manifest["dependencies"])
     assert read_json(ui / "version.json")["version"] == sha256((ui / "eleconomy.js").read_bytes()).hexdigest()[:16]
     assert (ui / "THIRD-PARTY-NOTICES.txt").is_file()
-    icon = (PACKAGE / "brand" / "icon.png").read_bytes()
-    assert icon[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR" and unpack(">II", icon[16:24]) == (256, 256)
+    for name, size in (("icon.png", 256), ("dark_icon.png", 256), ("dark_icon@2x.png", 512)):
+        icon = (PACKAGE / "brand" / name).read_bytes()
+        assert icon[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
+        assert unpack(">II", icon[16:24]) == (size, size)
     assert re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
                         r"(?:-(?:alpha|beta|rc)\.(?:0|[1-9]\d*))?", manifest["version"])
     distribution = read_json(ROOT / "hacs.json")
@@ -51,10 +53,14 @@ def main():
             steps = locale[category]["step"]
             for step in steps.values():
                 assert step.get("data_description", {}).keys() <= step.get("data", {}).keys()
-            for step_name in ("user", "reconfigure") if category == "config" else ("init",):
+            for step_name in ("user", "reconfigure") if category == "config" else ("sources",):
                 assert steps[step_name]["data"]["mode"]
+            assert "period_map" not in steps["tariffs"]["data"]
+            assert steps["period_states"]["data"]["state_hp"]
             for regime in ("base", "hphc", "tempo"):
                 assert steps[f"finance_{regime}"]["data"]["confirm_graph"]
+        assert locale["config"]["step"]["general"]["data"]["scope"]
+        assert "advanced_only" in locale["options"]["step"]["init"]["menu_options"]
     print("HA manifest, local layout and EN/FR translations: OK")
 
 

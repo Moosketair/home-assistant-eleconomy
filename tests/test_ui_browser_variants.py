@@ -17,7 +17,7 @@ from homeassistant.auth.const import GROUP_ID_ADMIN
 from homeassistant.util import dt as dt_util
 
 from custom_components.eleconomy.engine.model import Span, bounds, stamp
-from tests.test_ha import ENERGY, POWER, command, init, setup_ha
+from tests.test_ha import ENERGY, POWER, command, complete, finance_options, init, setup_ha
 from tests.test_ui import browser_tokens
 
 
@@ -37,13 +37,10 @@ async def test_browser_tariff_variants(setup_ha, case, monkeypatch):
     hass.states.async_set(power, "732", POWER if regime == "tempo" or estimated else {
         **POWER,"unit_of_measurement":"VA","device_class":"apparent_power",
     })
-    mgr = hass.config_entries.flow
-    flow = (await init(hass))["flow_id"]
-    await mgr.async_configure(flow, {"regime":regime, "confirm":True,
-                                    **({"energy":energy} if not estimated else {}),
-                                    **({"power":power} if regime == "tempo" or estimated else {})})
-    await mgr.async_configure(flow, {})
-    await mgr.async_configure(flow, {"configure_finance":True,"history_days":0})
+    selected = {"regime": regime, **({"energy": energy} if not estimated else {}),
+                **({"power": power} if regime == "tempo" or estimated else {})}
+    entry = await complete(hass, await init(hass), selected)
+    mgr, flow = await finance_options(hass, entry, selected)
     now = (datetime(2026, 12 if case=="tempo-winter" else 7, 2, 17, tzinfo=timezone.utc)
            if regime == "tempo" else datetime(2026, 2, 2, 17, tzinfo=timezone.utc)
            if estimated else dt_util.utcnow())
@@ -54,11 +51,12 @@ async def test_browser_tariff_variants(setup_ha, case, monkeypatch):
         "monthly_subscription":"18.60","confirm_ttc":True,
         **({"eur_base":".199"} if regime == "base" else {
             "eur_white_hp":".244", "eur_white_hc":".139", "allow_unknown":True,
-            "colors":json.dumps({str(tariff_day):"white"}),
+            "colors":[{"date": str(tariff_day), "color": "white"}],
         }),
     })
     assert result["type"] == "create_entry", result
-    runtime = result["result"].runtime_data
+    await hass.async_block_till_done()
+    runtime = entry.runtime_data
     if regime == "tempo" or estimated:
         assert runtime.store.zone.key == "UTC"
         monkeypatch.setattr(runtime,"now",lambda:stamp(now))

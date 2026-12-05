@@ -1,19 +1,24 @@
-# Using Eleconomy — first beta
+# Using Eleconomy
 
 [Français](UTILISATION.md) · **English**
 
-## Install after publication
+## Install
 
-1. Check [compatibility](HA-COMPATIBILITY.md) and [back up](#backup-and-restore). This route is not available until the public repository and pre-release are published.
+1. Check [compatibility](HA-COMPATIBILITY.md) and [back up](#backup-and-restore).
 2. In HA 2026.11 or later, go to **Settings → Marketplace → Add from link**. Connect GitHub if prompted. Enter `https://github.com/Moosketair/home-assistant-eleconomy` and select **Integration** if the type is not detected.
-3. Open Eleconomy’s Marketplace page, choose **⋮ → Include pre-releases**, and confirm. Check that `0.1.0-beta.1` is offered. If it is not, do not install a default-branch revision instead. For an already installed integration, the Marketplace device also has a **Pre-release** switch (the entity is disabled by default). The first installation path has not been tested end to end.
-4. Install, restart Home Assistant, then go to **Settings → Devices & services → Add integration → Eleconomy**. Start in **Local** mode.
+3. Open Eleconomy’s Marketplace page and choose **⋮ → Include pre-releases**. Verify the version offered: the setup below is available starting with `0.1.0-beta.2`. A custom repository can be installed from its link even if it has no icon on its Marketplace listing.
+4. Install the published version. Restart if Home Assistant asks, then go to **Settings → Devices & services → Add integration → Eleconomy**.
 
-[Built-in Marketplace](https://www.home-assistant.io/integrations/marketplace/) replaces HACS as of 2026.11. In [legacy HACS](https://www.hacs.xyz/docs/faq/custom_repositories/), the equivalent is **⋮ → Custom repositories → URL → Integration**, then opt in via the [beta switch](https://www.hacs.xyz/docs/use/entities/switch/). **That generation of HA is below this beta’s minimum**; it is not an alternative supported installation path. The [manual procedure](SAUVEGARDE.md) is the fallback tested in isolation. No Marketplace/HACS download has been tested.
+[Built-in Marketplace](https://www.home-assistant.io/integrations/marketplace/) replaces HACS as of 2026.11. Home Assistant **2026.11.1** is the supported minimum. The [manual procedure](SAUVEGARDE.md) remains a fallback. A beta 1 to beta 2 Marketplace update has not been qualified.
 
-## Choose local sources
+## Follow beta 2 guided setup
 
-Choose a compatible HA entity measuring **total electricity imported** in the area you want to track. Prefer an energy meter; a compatible active-power entity can also be integrated over time to estimate energy. You can add tariff registers, an active tariff period sensor, appliance sources, a comparison source that measures the same scope, or outdoor temperature. Do not add appliance use to a total that already includes it. The optional HA Energy preview reads settings without changing them; you can always select sources manually.
+1. Choose **Local** to use your HA sensors. **Enedis** uses a gateway without requiring a local meter. **Hybrid** combines local readings with available readings for the same meter from the gateway. Both are experimental.
+2. To track the bill, choose **Electricity bought from the grid**. **Total household consumption** includes electricity generated and used at home and may not match the bill. Prefer a cumulative meter (kWh). If you do not have one, select an active-power sensor (W).
+3. Choose some or all eligible devices from **Energy**, select them manually, or continue without equipment. Eleconomy does not edit your Energy preferences. Sub-meters already identified in Energy are excluded from the import list, and equipment does not add to the main total.
+4. Choose **Base**, **peak/off-peak** or **Tempo**. If you have an active tariff sensor, match its exact states to the categories, one per line. Review the suggestions and leave unknown states unmapped. A tariff register is an energy meter, not a price.
+5. If known, enter the effective date, tax-inclusive unit prices and standing charge. Use a decimal point or comma (`0.2400` or `0,2400`), not thousands separators. For peak/off-peak, use **Add** to pick each start and end time. A range can cross midnight; if the picker shows seconds, leave them at `00`. You can also add a monthly budget, outdoor temperature or comparison sensors for the same scope. Missing prices never count as zero.
+6. **Review setup** shows sensor names, rates and schedules and marks missing details. You can return to an earlier step before creating the entry. To edit one part of your setup later, open **Devices & services → Eleconomy → Configure**. Technical controls are in **Advanced settings**.
 
 | Quantity | What it means |
 |---|---|
@@ -23,11 +28,15 @@ Choose a compatible HA entity measuring **total electricity imported** in the ar
 | Tariff register | A cumulative counter for a tariff period such as off-peak; not the price or the period currently active. |
 | Instantaneous cost (€/h) | Rate of energy spending given current active power and unit price; not a full daily charge and not the standing charge. |
 
-ZLinky TIC and clamp meters are examples, not requirements. Check units, entity semantics and what the device measures, not the brand. See [collection details](COLLECTION.md) and check sources in **Reliability**.
+ZLinky TIC and clamp meters are examples, not requirements. A TIC `LTARF` label may identify the active tariff; `NTARF` and `EASF` are contract-specific numbers or counters, not automatic category matches. Check units, entity semantics and what the device measures, not the brand. See [collection details](COLLECTION.md) and check sources in **Reliability**.
 
 ## Rates and dashboard
 
-In options and **Contract and budget**, select **Base (flat rate)**, **peak/off-peak** or **Tempo**. Enter tax-inclusive prices per kWh and the monthly standing charge. Check the applicable off-peak schedules or Tempo colors and periods. For a price change, set the effective date and review the preview before publishing; you can schedule a change without overwriting historical rates. Set the budget you want to track. Forecasts are estimates, not bills, and a missing rate is not zero. See [pricing and forecasts](FINANCE.md).
+In **Contract, rates and budget** options, save rates separately from the budget, payment plan and equipment groups. If you need to reconfirm a meter, save the sources on their own first, then open the contract options. A combined submission saves neither the reconfirmation nor the rates.
+
+For peak/off-peak, add daily ranges or seasons, not both. For each season, pick its first day and its ranges; only the month and day recur. To edit a saved schedule, enter its effective date and choose **Load the existing hours at this effective date**. Nothing is saved yet. Edit or remove rows, then submit with the correction option. To remove the entire schedule, select **Clear the existing schedule at this effective date** explicitly. Leaving the hours blank preserves the schedule when correcting rates. Leaving the end date blank also preserves it unless you explicitly choose to remove it.
+
+In the **Contract and budget** panel, preview a dated rate change before publishing it. You can schedule new rates without overwriting historical rates. Forecasts are estimates, not bills, and a missing rate is not zero. See [pricing and forecasts](FINANCE.md).
 
 Add **Eleconomy** from the Home Assistant dashboard card picker. If the card is missing right after adding the integration, reload the Home Assistant page in your browser and open the picker again. The integration supplies `custom:eleconomy-card`; no separate dashboard resource is needed. Choose Consumption, Spending and budget, Current tariff, Equipment, History or Reliability. Home Assistant administrator permissions still govern sensitive functions and detailed data. See [card options](INTERFACE.md#carte-lovelace).
 
@@ -39,7 +48,7 @@ Add **Eleconomy** from the Home Assistant dashboard card picker. If the card is 
 
 ## Update, roll back or uninstall
 
-Back up, read release notes and check the HA minimum, then update via **Settings → Updates** and restart. A normal update replaces program files without deleting the config entry or SQLite. From the first installation with real data, future releases must preserve the complete user history. The initial reference is v10; older SQLite prototypes are not supported for migration.
+Back up, read the release notes and check the HA minimum, then update via **Settings → Updates** once the version is offered. Restart after updating. Beta 2 preserves the beta 1 entry and SQLite v10: do not uninstall or recreate the entry. Older SQLite prototypes are not supported for migration.
 
 If anything goes wrong, disable the integration first; do not erase SQLite. Keep a separate cold copy of the newer volume. For rollback, restore a verified matching backup on a replacement volume with its corresponding HA and integration versions. Older backups do not contain subsequent data.
 
