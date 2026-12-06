@@ -57,7 +57,7 @@ jobs:
         with:
           python-version: '3.13.5'
       - run: python -m pip install -r tests/requirements-engine.txt
-      - run: python -m pytest --strict-config --strict-markers -q tests/test_engine.py tests/test_finance.py tests/test_ui.py tests/test_ui_r1.py tests/test_completion.py tests/test_04e.py tests/test_beta3_engine.py
+      - run: python -m pytest --strict-config --strict-markers -q tests/test_engine.py tests/test_finance.py tests/test_ui.py tests/test_ui_r1.py tests/test_completion.py tests/test_04e.py tests/test_beta3_engine.py tests/test_beta5_local.py
       - run: python tests/check_integration.py
 
   frontend:
@@ -112,6 +112,7 @@ jobs:
           echo "CHROMIUM=$chromium" >> "$GITHUB_ENV"
           echo "ELECONOMY_CAPTURE_DIR=$RUNNER_TEMP/eleconomy-captures" >> "$GITHUB_ENV"
           echo "ELECONOMY_ONBOARDING_CAPTURES=$RUNNER_TEMP/eleconomy-onboarding" >> "$GITHUB_ENV"
+          echo "ELECONOMY_BETA5_CAPTURES=$RUNNER_TEMP/eleconomy-beta5" >> "$GITHUB_ENV"
       - name: Verify the Core version and run the full suite with loopback only
         run: |
           python - <<'PY'
@@ -126,13 +127,13 @@ jobs:
           PY
           # Only privileged namespace creation/loopback setup; Pytest runs as the runner.
           sudo -n unshare --net sh -c '
-            uid=$1 gid=$2 home=$3 path=$4 chromium=$5 captures=$6 onboarding=$7
-            shift 7
+            uid=$1 gid=$2 home=$3 path=$4 chromium=$5 captures=$6 onboarding=$7 beta5=$8
+            shift 8
             ip link set lo up &&
               exec setpriv --reuid "$uid" --regid "$gid" --init-groups --no-new-privs -- \
                 env HOME="$home" PATH="$path" CHROMIUM="$chromium" ELECONOMY_CAPTURE_DIR="$captures" \
-                  ELECONOMY_ONBOARDING_CAPTURES="$onboarding" "$@"
-          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$CHROMIUM" "$ELECONOMY_CAPTURE_DIR" "$ELECONOMY_ONBOARDING_CAPTURES" \
+                  ELECONOMY_ONBOARDING_CAPTURES="$onboarding" ELECONOMY_BETA5_CAPTURES="$beta5" "$@"
+          ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$CHROMIUM" "$ELECONOMY_CAPTURE_DIR" "$ELECONOMY_ONBOARDING_CAPTURES" "$ELECONOMY_BETA5_CAPTURES" \
             timeout --kill-after=10s 300s "$(command -v python)" -m pytest \
             --strict-config --strict-markers -vv --durations=12 \
             --log-cli-level=WARNING -o faulthandler_timeout=35 \
@@ -145,6 +146,9 @@ jobs:
                    if case.get("name", "").startswith(("test_real_browser", "test_browser_tariff_variants[",
                        "test_remote_modes_secure_ws_and_disconnect", "test_history_import_acl_http_curve_and_browser",
                        "test_native_onboarding_browser[", "test_beta3_season_panel[", "test_beta3_r1_mixed_reliability_panel"))]
-          assert len(cases) == 13 and all(not len(case) for case in cases), \
-              "The thirteen browser cases must all execute successfully"
+           assert len(cases) == 13 and all(not len(case) for case in cases), \
+               "The thirteen browser cases must all execute successfully"
+           assert any(case.get("name") == "test_beta5_publish_live_notifications_and_browser" and not len(case)
+                      for case in ElementTree.parse(sys.argv[1]).iter("testcase")), \
+               "The additional beta.5 event-driven Chromium witness must pass"
           PY

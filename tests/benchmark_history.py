@@ -25,6 +25,7 @@ def main(path):
     days, n = 1096, 33
     labels = [start + timedelta(days=index) for index in range(days)]
     now = bounds(labels[-1], TEMPO_ZONE)[1]
+    store.seed_retention(now)
     sources = []
     for index in range(n):
         role = f"equipment:{index}" if index else "energy"

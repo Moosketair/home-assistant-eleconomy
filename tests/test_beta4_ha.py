@@ -575,7 +575,8 @@ async def test_eleven_instalments_and_equipment_name_do_not_reload_or_change_sou
     assert all(p["status"] == "planned" and p["amount"] == "150" for p in plan["payments"])
     result = settlement(None, plan, date(2026, 12, 6))
     assert result["future_planned"] == 150 and result["confirmed_paid"] is None
-    assert result["settlement"] is None and result["unresolved_past"]
+    assert result["presumed_paid"] == 1500 and not result["unresolved_past"]
+    assert result["settlement"] is None and result["cycle_not_linked"]
     await _browser_capture(hass, url, "payments")
     ident = (await opts.async_init(entry.entry_id))["flow_id"]
     await opts.async_configure(ident, {"next_step_id": "equipment_names"})

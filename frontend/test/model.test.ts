@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Reads, ui } from "../src/client.ts";
+import { Polls, Reads, ui } from "../src/client.ts";
 import { configOf, models, presets } from "../src/card-config.ts";
 import { labelPlan, monotoneSegments, niceMax, powerPick, powerRuns } from "../src/charts.ts";
 import { chartStamp, civilDate, clock, closedRange, fmt, labelOf, metricFor, metricStatus, observedRange, powerText, rangeFor, readTab, resolutionFor, validRange } from "../src/model.ts";
@@ -148,4 +148,22 @@ test("editing a trial clears the in-flight answer before the debounced request",
   pending[1]({trial:"latest"});
   await latest;
   assert.deepEqual(client.read("trial").data,{trial:"latest"});
+});
+
+test("the last component detaches a shared subscription even during its handshake",async()=>{
+  let attached=0, detached=0;
+  let acknowledge:(stop:()=>void)=>void;
+  const pending=new Promise<()=>void>(resolve=>{acknowledge=resolve;});
+  const hass={
+    user:{id:"fixture",is_admin:true},
+    connection:{subscribeMessage:()=>{attached++;return pending;}},
+    callWS:async()=>{throw new Error("not used");},
+  };
+  const a=new Polls(), b=new Polls();
+  a.sync(hass); b.sync(hass);
+  assert.equal(attached,1);
+  a.sync(); b.sync();
+  acknowledge!(()=>{detached++;});
+  await pending;
+  assert.equal(detached,1);
 });

@@ -36,3 +36,9 @@ For the R1 cold-restore scenario, after the `before` process has exited, archive
 The separate Container qualification of manual installation and backup recovery was run on disposable instances; it is not part of this CI or included as an automated recipe in this repository. [Compatibility](HA-COMPATIBILITY.md) describes the results and limits, and the [recovery guide](SAUVEGARDE.md) describes the user procedures.
 
 See the [architecture notes](ARCHITECTURE.md), [compatibility](HA-COMPATIBILITY.md), and [licenses and notices](../THIRD-PARTY-NOTICES.md).
+
+## Beta.5 local qualification
+
+- `tests/test_beta5_local.py`: exact Decimal/Fraction fixtures, disjoint fusion, expiry, generation races, maintenance and payment association. `ELECONOMY_BETA5_LOAD=1 python -m pytest -q -s tests/benchmark_recorder.py` runs the 302-day, 22-energy-source Recorder workload with live reports in parallel; the default three-year workload is unchanged.
+- In the isolated Core browser test set `ELECONOMY_BETA5_CAPTURES` to an external directory. Set `ELECONOMY_TRACEARR_EDITOR` to a read-only export of `custom_components/tracearr_ha/frontend/tracearr-card.js` at `bed667915d60ce2427e5056d37d953b8ada65e73` to also render the comparison. The reference is not required in CI or at runtime. `ELECONOMY_BETA5_FINANCE_CAPTURES` runs the separate fixed-date browser witness with the synthetic December quantities and instalments.
+- For beta.4 → beta.5 use `git archive` of `96f61e2749015afca1fc9154e83fc4b16a0140b9`. Copy in `tests/test_beta5_ha.py` only. In each phase run `tests/test_beta5_ha.py::test_beta5_exact_package_upgrade` with `ELECONOMY_BETA5_UPGRADE_LAB` pointing to the same external test directory. First run from the exact export with `ELECONOMY_BETA5_UPGRADE_PHASE=before`, then replace only `ha/custom_components/eleconomy` under the fixture and run against the candidate with `ELECONOMY_BETA5_UPGRADE_PHASE=after`.

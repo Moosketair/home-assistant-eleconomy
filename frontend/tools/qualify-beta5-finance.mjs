@@ -1,0 +1,56 @@
+import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
+import { chromium } from "playwright-core";
+
+let input="";
+for await (const chunk of process.stdin) input+=chunk;
+const {url,tokens,captures}=JSON.parse(input);
+await mkdir(captures,{recursive:true});
+const browser=await chromium.launch({executablePath:process.env.CHROMIUM || undefined,args:["--no-sandbox"]});
+try {
+  const context=await browser.newContext({locale:"fr-FR",viewport:{width:1250,height:950}});
+  await context.addInitScript(credentials=>localStorage.setItem("hassTokens",JSON.stringify(credentials)),tokens);
+  const page=await context.newPage();
+  await page.goto(`${url}/eleconomy/contrat`,{waitUntil:"domcontentloaded"});
+  const panel=page.locator("eleconomy-panel");
+  await panel.getByText(/Présumé versé|Presumed paid/).waitFor({timeout:14_000});
+  await panel.screenshot({path:join(captures,"onze-echeances-presumees.png")});
+  await page.locator("eleconomy-panel a[href='/eleconomy/resume']").first().click();
+  const today=panel.locator(".slot.today");
+  await today.getByText(/dernier résultat disponible|last available result/).waitFor({timeout:12_000});
+  await today.screenshot({path:join(captures,"jour-recuperation-et-recalcul.png")});
+  assert.match(await today.innerText(),/19[,.]49/);
+
+  await page.evaluate(async ()=>{
+    const ha=document.querySelector("home-assistant");
+    const path="eleconomy-b5-finance";
+    await ha.hass.callWS({type:"lovelace/dashboards/create",url_path:path,title:"Finance synthétique",
+      show_in_sidebar:false,require_admin:true});
+    const card=(preset,title,extra)=>({type:"custom:eleconomy-card",style:"classic",preset,title,...extra});
+    await ha.hass.callWS({type:"lovelace/config/save",url_path:path,config:{
+      views:[{title:"Finance synthétique",path:"proof",cards:[
+        card("history","Consommation synthétique",{unit:"kWh",period:"week"}),
+        card("history","Sous-total des index",{unit:"€",period:"week",subscription:false}),
+        card("devices","Valorisation partielle",{period:"week",unit:"€",graph:false}),
+      ]}],
+    }});
+  });
+  await page.goto(`${url}/eleconomy-b5-finance/proof`,{waitUntil:"domcontentloaded"});
+  for (const [title,file] of [
+    [/Consommation synthétique/,"05-decembre-index-et-ecart"],
+    [/Sous-total des index/,"05-decembre-cout-justifiable"],
+  ]) {
+    const card=page.locator("eleconomy-card").filter({hasText:title});
+    const bar=card.locator("[data-label='2026-12-05']");
+    await bar.click();
+    assert.match(await card.locator(".detail").innerText(),/25[,.]612|25[,.]61|4[,.]04/);
+    await card.screenshot({path:join(captures,`${file}.png`)});
+  }
+  const device=page.locator("eleconomy-card").filter({hasText:"Valorisation partielle"});
+  await device.getByText(/Coût partiel|Partial cost/).first().waitFor();
+  assert.match(await device.locator(".device").first().innerText(),/22[,.]35/);
+  await device.screenshot({path:join(captures,"equipement-cout-partiel.png")});
+} finally {
+  await browser.close();
+}

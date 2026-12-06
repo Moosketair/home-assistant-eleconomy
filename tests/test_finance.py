@@ -486,7 +486,10 @@ def test_settlement_and_replacement_are_distinct():
     assert rounded(out["replacement"]) == "216.67" and out["rounding_balance"] == Fraction("-.01")
     out = settlement(Fraction(350), {**plan, "payments": plan["payments"][:1]}, as_of)
     assert out["status"] == "credit" and out["settlement"] == -50 and out["replacement"] is None
-    assert settlement(Fraction(1200), plan, date(2026, 7, 1))["status"] == "insufficient_data"
+    july = settlement(Fraction(1200), plan, date(2026, 7, 1))
+    assert july["status"] == "due" and july["presumed_paid"] == 150 and july["settlement"] == 200
+    unknown_amount = {**plan, "monthly": None}
+    assert settlement(Fraction(1200), unknown_amount, date(2026, 7, 1))["status"] == "insufficient_data"
     assert budget_status(None, {"total": 0, "status": "complete"}, None)["remaining"] is None
     with pytest.raises(ValueError):
         plan_settings({**plan, "payments": [*plan["payments"], plan["payments"][1]]})

@@ -1591,7 +1591,7 @@ async def test_actual_recorder_repeated_import(setup_ha):
     from custom_components.eleconomy.sources import recorder_identity_since
 
     # Recorder read only returns rows from the recorder run. Use the actual elapsed
-    # current day for this port test, while the entry's scheduled replay reads closed days.
+    # current day, which beta.5 now also recovers without an explicit repair.
     registry = er.async_get(hass)
     record = registry.async_get_or_create("sensor", "test", "recorder", suggested_object_id="recorder_counter")
     entity = record.entity_id
@@ -1613,7 +1613,9 @@ async def test_actual_recorder_repeated_import(setup_ha):
     delta = snapshot["recorder"][0].value
     epoch = runtime.epochs["energy"]
     replay = partial(runtime.store.import_day, epoch, day, "recorder", snapshot["recorder"], bootstrap_since=since)
-    assert await hass.async_add_executor_job(replay)
+    row = await fresh(runtime, delta, day=day)
+    assert row["total"]["origin"] == "recorder"
+    assert not await hass.async_add_executor_job(replay)
     assert not await hass.async_add_executor_job(replay)
     row = await fresh(runtime, delta, day=day)
     assert row["total"]["origin"] == "recorder"

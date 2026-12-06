@@ -1,0 +1,269 @@
+"""Local beta.5 qualification on disposable Core instances."""
+
+import asyncio
+from datetime import date, timedelta
+from decimal import Decimal
+import json
+import os
+from pathlib import Path
+from functools import partial
+
+import pytest
+
+pytest.importorskip("homeassistant")
+
+from aiohttp import ClientSession
+from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_READ_ONLY
+from homeassistant.helpers import entity_registry as er
+
+from custom_components.eleconomy.engine.model import HOUR, Reading, Span, bounds, day_at, stamp
+from tests.test_ha import ENERGY, POWER, command, complete, init, prepare_initial, setup_ha, token
+from tests.test_ui import browser_tokens
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.ha]
+ROOT = Path(__file__).resolve().parents[1]
+
+
+async def auth(socket, access):
+    assert (await socket.receive_json())["type"] == "auth_required"
+    await socket.send_json({"type": "auth", "access_token": access})
+    assert (await socket.receive_json())["type"] == "auth_ok"
+
+
+async def test_beta5_maintenance_permissions_cutoff_and_factory_reset(setup_ha):
+    hass, url = await setup_ha(recorder=True)
+    meter = er.async_get(hass).async_get_or_create("sensor", "fixture", "reset-meter").entity_id
+    hass.states.async_set(meter, "42", ENERGY)
+    entry = await complete(hass, await init(hass), {"energy": meter}, advanced={"history_days": 0})
+    runtime = entry.runtime_data
+    store = runtime.store
+    options = dict(entry.options or entry.data)
+    today = day_at(runtime.now(), store.zone)
+    epoch = runtime.epochs["energy"]
+    a, _ = bounds(today, store.zone)
+    now = runtime.now()
+    if now-a > 2_000_000:
+        await hass.async_add_executor_job(store.ingest, [(epoch, Reading(now+1, Decimal(42)))])
+    admin = await token(hass, "Maintenance admin", GROUP_ID_ADMIN)
+    viewer = await token(hass, "Maintenance viewer", GROUP_ID_READ_ONLY)
+    ws_type = {"type": "eleconomy/maintenance", "entry_id": entry.entry_id}
+    async with ClientSession() as session:
+        assert not (await command(session, url, viewer, {**ws_type, "action": "verify"}))["success"]
+        async with session.ws_connect(f"{url}/api/websocket") as socket:
+            await auth(socket, admin)
+            serial = 0
+
+            async def send(action, **fields):
+                nonlocal serial
+                serial += 1
+                await socket.send_json({"id": serial, **ws_type, "action": action, **fields})
+                async with asyncio.timeout(12):
+                    return await socket.receive_json()
+
+            assert (await send("verify"))["result"]["quick_check"] == "ok"
+            assert (await send("recalculate", range="today"))["success"]
+            prepared = (await send("prepare", operation="erase_now"))["result"]["confirmation"]
+            assert store.reset_state() == {}
+            assert not (await send("factory", confirmation=prepared))["success"]
+            assert (await send("erase_now", confirmation=prepared))["success"]
+            assert not (await send("erase_now", confirmation=prepared))["success"]
+            assert store.reset_state()["operation"] == "erase_now"
+            assert dict(entry.options or entry.data) == options
+            assert hass.states.get(meter).state == "42"
+            assert await hass.config_entries.async_reload(entry.entry_id)
+            assert entry.runtime_data.history_reset == store.reset_state()
+            prepared = (await send("prepare", operation="factory"))["result"]["confirmation"]
+            result = await send("factory", confirmation=prepared)
+            assert result["success"] and result["result"]["status"] == "complete", result
+            assert hass.config_entries.async_get_entry(entry.entry_id) is None
+            assert hass.states.get(meter).state == "42"
+            assert store.reset_state()["operation"] == "factory"
+            with store.transaction(write=False) as db:
+                for table in ("epochs", "profiles", "contracts", "daily"):
+                    assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
+
+
+async def test_beta5_publish_live_notifications_and_browser(setup_ha):
+    captures = os.environ.get("ELECONOMY_BETA5_CAPTURES")
+    hass, url = await setup_ha(recorder=True, browser=bool(captures), zone="Europe/Paris")
+    registry = er.async_get(hass)
+    meter = registry.async_get_or_create("sensor", "fixture", "local-meter").entity_id
+    power = registry.async_get_or_create("sensor", "fixture", "active-power").entity_id
+    hass.states.async_set(meter, "120", ENERGY)
+    hass.states.async_set(power, "120", POWER)
+    await complete(hass, await init(hass), {"energy": meter, "power": power}, advanced={"history_days": 0})
+    admin = await browser_tokens(hass, url, "Synthetic live admin", GROUP_ID_ADMIN)
+    viewer = await token(hass, "Synthetic live viewer", GROUP_ID_READ_ONLY)
+    msg = {"type": "eleconomy/subscribe"}
+    async with ClientSession() as session:
+        assert not (await command(session, url, viewer, msg))["success"]
+        async with session.ws_connect(f"{url}/api/websocket") as socket:
+            await auth(socket, admin["access_token"])
+            await socket.send_json({"id": 1, **msg})
+            assert (await socket.receive_json())["success"]
+            for watts in range(121, 145):
+                hass.states.async_set(power, str(watts), POWER)
+            async with asyncio.timeout(3):
+                while True:
+                    update = await socket.receive_json()
+                    if update.get("event", {}).get("kind") == "live":
+                        break
+            assert set(update["event"]) == {"entry_id", "kind"}
+            live = (await command(session, url, admin["access_token"], {
+                "type": "eleconomy/ui", "view": "live",
+            }))["result"]
+            assert Decimal(live["power"]["value"]) == 144
+        if not captures:
+            return
+        promotion = await command(session, url, admin["access_token"], {"type": "http/config/promote"})
+        assert promotion["success"] or promotion.get("error", {}).get("message") == "No pending HTTP config to promote"
+    process = await asyncio.create_subprocess_exec(
+        "node", str(ROOT / "frontend/tools/qualify-beta5.mjs"), stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        process.stdin.write((json.dumps({"url": url, "tokens": admin, "captures": captures})+"\n").encode())
+        await process.stdin.drain()
+        async with asyncio.timeout(20):
+            line = await process.stdout.readline()
+            assert line == b"READY\n", line + await process.stdout.read()
+        start = hass.loop.time()
+        hass.states.async_set(power, "765", POWER)
+        async with asyncio.timeout(7):
+            line = await process.stdout.readline()
+            assert line == b"UPDATED\n", line + await process.stdout.read()
+        print(f"Core to two Chromium pages: {(hass.loop.time()-start)*1000:.0f} ms")
+        rest, _ = await asyncio.wait_for(process.communicate(), 35)
+        assert process.returncode == 0, rest.decode()
+        print(rest.decode())
+    finally:
+        if process.returncode is None:
+            process.kill()
+            await process.wait()
+
+
+async def test_beta5_exact_package_upgrade(setup_ha):
+    phase = os.environ.get("ELECONOMY_BETA5_UPGRADE_PHASE")
+    if not phase:
+        pytest.skip("Two isolated Core processes with the exact public package and then the candidate")
+    lab = Path(os.environ["ELECONOMY_BETA5_UPGRADE_LAB"])
+    hass, _ = await setup_ha(recorder=True, fixture_dir=lab / "ha", zone="Europe/Paris")
+    marker = lab / "expected.json"
+    if phase == "before":
+        from tests.test_ha import finance_options
+
+        reg = er.async_get(hass)
+        meter = reg.async_get_or_create("sensor", "fixture", "upgrade-meter").entity_id
+        hass.states.async_set(meter, "300", ENERGY)
+        entry = await complete(hass, await init(hass), {"energy": meter}, advanced={"history_days": 0})
+        opts, ident = await finance_options(hass, entry, {"energy": meter})
+        now = entry.runtime_data.now()
+        zone = entry.runtime_data.store.zone
+        day = day_at(now, zone) - timedelta(days=1)
+        assert (await opts.async_configure(ident, {
+            "supplier": "Fixture", "effective": str(day), "monthly_subscription": "23.39",
+            "confirm_ttc": True, "eur_base": "0.17568",
+        }))["type"] == "create_entry"
+        await hass.async_block_till_done()
+        runtime = entry.runtime_data
+        epoch = runtime.epochs["energy"]
+        a, b = bounds(day, zone)
+        fixture = partial(runtime.store.import_day, epoch, day, "statistics",
+                          [Span(t, t+HOUR, Decimal(1), "recorder_unverified") for t in range(a, b, HOUR)],
+                          bootstrap_since=a)
+        assert await hass.async_add_executor_job(fixture)
+        await hass.async_add_executor_job(runtime.store.maintain, now)
+        marker.write_text(json.dumps({"id": entry.entry_id, "scope": runtime.scope, "meter": meter, "epoch": epoch,
+                                      "day": str(day), "kwh": str((b-a)//HOUR), "options": dict(entry.options)}))
+        return
+    expected = json.loads(marker.read_text())
+    entry = hass.config_entries.async_get_entry(expected["id"])
+    runtime = entry.runtime_data
+    assert runtime.epochs["energy"] == expected["epoch"]
+    assert dict(entry.options) == expected["options"]
+    day = date.fromisoformat(expected["day"])
+    await hass.async_add_executor_job(runtime.store.maintain, runtime.now())
+    row = (await hass.async_add_executor_job(runtime.finance.history, expected["scope"], day,
+                                            day+timedelta(days=1)))["days"][0]
+    assert row["kwh"] == Decimal(expected["kwh"]) and row["origin"] == "statistics"
+    assert row["energy"] is not None
+    assert runtime.store.diagnostic_integrity()["schema"] == 10
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    assert entry.runtime_data.epochs["energy"] == expected["epoch"]
+
+
+async def test_beta5_financial_witness_browser(setup_ha, monkeypatch):
+    captures = os.environ.get("ELECONOMY_BETA5_FINANCE_CAPTURES")
+    if not captures:
+        pytest.skip("Optional fixed-date screenshots in real, isolated Chromium")
+    from homeassistant.util import dt as dt_util
+    from custom_components.eleconomy.runtime import Runtime
+
+    fixture_now = stamp(dt_util.parse_datetime("2026-12-06T15:00:00+01:00"))
+    monkeypatch.setattr(Runtime, "now", staticmethod(lambda: fixture_now))
+    hass, url = await setup_ha(browser=True, zone="Europe/Paris")
+    reg = er.async_get(hass)
+    with monkeypatch.context() as registry:
+        backdated = dt_util.parse_datetime("2026-02-01T00:00:00+01:00")
+        registry.setattr(er, "utcnow", lambda: backdated)
+        main, hp, hc, device = [reg.async_get_or_create("sensor", "fixture", role).entity_id for role in (
+            "compteur", "index_hp", "index_hc", "borne",
+        )]
+    for entity in (main, hp, hc, device):
+        hass.states.async_set(entity, "1000", ENERGY)
+    options = dict(energy=main, regime="hphc", equipment=[device])
+    form = await prepare_initial(hass, await init(hass), options, tariffs={"hp": hp, "hc": hc}, prices={
+        "supplier": "Barème synthétique", "effective": "2026-02-07", "monthly_subscription": "23.39",
+        "confirm_ttc": True, "eur_hp": "0.17568", "eur_hc": "0.135828",
+        "hc": [{"start": "22:00", "end": "06:00"}],
+    })
+    entry = (await hass.config_entries.flow.async_configure(form["flow_id"], {"next": "create"}))["result"]
+    await hass.async_block_till_done()
+    opts = hass.config_entries.options
+    ident = (await opts.async_init(entry.entry_id))["flow_id"]
+    await opts.async_configure(ident, {"next_step_id": "payments_only"})
+    assert (await opts.async_configure(ident, {
+        "schedule": {"first":"2026-03-05", "day":5, "count":11, "amount":"150", "balance_date":"2027-02-05"},
+    }))["type"] == "create_entry"
+    runtime = entry.runtime_data
+    store = runtime.store
+    epoch = lambda entity: runtime.epochs[runtime.sources[entity].role]
+    yesterday, today = date(2026, 12, 5), date(2026, 12, 6)
+    a, b = bounds(yesterday, store.zone)
+
+    def populate():
+        def put(entity, label, origin, spans):
+            assert store.import_day(epoch(entity), label, origin, spans, bootstrap_since=a)
+        with_cells = "recorder_unverified"
+        for entity, quantity in ((main,"25.612"),(hp,"14.976"),(hc,"10.357")):
+            put(entity, yesterday, "statistics", [
+                Span(at, at+HOUR, Decimal(quantity if at==b-HOUR else "0"), with_cells)
+                for at in range(a,b,HOUR)
+            ])
+        # A legacy aggregate without hourly attribution, plus a justifiable
+        # statistical hour from the following day.
+        put(device, yesterday, "statistics", [Span(a,b,Decimal("20.35"),with_cells)])
+        put(device, today, "statistics", [Span(b+HOUR,b+2*HOUR,Decimal(2),with_cells)])
+        put(main,today,"statistics",[Span(b+i*HOUR,b+(i+1)*HOUR,Decimal("1.446"),with_cells) for i in range(10)])
+        put(main,today,"recorder",[Span(b+10*HOUR,b+10*HOUR+HOUR//3,Decimal("5.03"))])
+        store.maintain(fixture_now)
+        store.queue_recalculation(str(today),str(today+timedelta(days=1)),fixture_now)
+
+    await hass.async_add_executor_job(populate)
+    admin = await browser_tokens(hass,url,"Finance synthétique",GROUP_ID_ADMIN)
+    async with ClientSession() as session:
+        promotion = await command(session, url, admin["access_token"], {"type": "http/config/promote"})
+        assert promotion["success"] or promotion.get("error", {}).get("message") == "No pending HTTP config to promote"
+    proc = await asyncio.create_subprocess_exec(
+        "node", str(ROOT / "frontend/tools/qualify-beta5-finance.mjs"), stdin=asyncio.subprocess.PIPE,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        out,_ = await asyncio.wait_for(proc.communicate(json.dumps({
+            "url":url,"tokens":admin,"captures":captures,
+        }).encode()),40)
+        assert proc.returncode == 0, out.decode()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
