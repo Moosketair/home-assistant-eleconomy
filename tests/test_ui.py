@@ -306,6 +306,11 @@ if find_spec("homeassistant"):
         })
         assert res["type"] == "create_entry", res
         await hass.async_block_till_done()
+        options = hass.config_entries.options
+        plan_id = (await options.async_init(entry.entry_id))["flow_id"]
+        await options.async_configure(plan_id, {"next_step_id": "payments_only"})
+        confirmed = await options.async_configure(plan_id, {"confirm_billing_link": True})
+        assert confirmed["type"] == "create_entry", confirmed
         runtime = entry.runtime_data
 
         def seed():
@@ -409,10 +414,14 @@ if find_spec("homeassistant"):
                  {"type":"custom:eleconomy-card","preset":"budget","indicators":"amounts",
                   "blocks":["budget","historical_delta","background"],"period":"week","period_offset":1},
               ]},
-              {"type":"masonry","title":"Styles","path":"styles","cards":[
-                  {"type":"custom:eleconomy-card","preset":"consumption","style":style,
-                   "title": f"Style {style}"} for style in ("classic", "premium", "minimal", "technical")
-              ]},
+               {"type":"masonry","title":"Styles","path":"styles","cards":[
+                   {"type":"custom:eleconomy-card","preset":"consumption","style":style,
+                    "title": f"Style {style}"} for style in ("classic", "premium", "minimal", "technical")
+               ]},
+               {"type":"masonry","title":"Densité","path":"densite","cards":[
+                   {"type":"custom:eleconomy-card","preset":"consumption","compact":compact,
+                    "title": "Version compacte" if compact else "Version standard"} for compact in (False, True)
+               ]},
         ]}
         async with ClientSession() as session:
             promoted = await command(session,url,admin["access_token"],{"type":"http/config/promote"})

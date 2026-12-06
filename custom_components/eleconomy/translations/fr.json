@@ -232,7 +232,7 @@
       },
       "period_states": {
         "title": "Associer les états aux tarifs",
-        "description": "**{period}** — état actuel : **{observed}**. Associez les états exacts, un par ligne. Exemple : `HC..` dans Heures creuses. Ne devinez pas la signification d’un nombre (NTARF).",
+        "description": "**{period}** — état actuel : **{observed}**. Autres suggestions issues de l’historique récent : **{recorded}**. Vérifiez les états exacts avant de valider, un par ligne. Exemple : `HC..` dans Heures creuses. Ne devinez pas la signification d’un nombre (NTARF).",
         "data": {
           "state_base": "État : Base",
           "state_hp": "État : Heures pleines",
@@ -258,6 +258,7 @@
           "supplier_monthly": "Montant que je paie chaque mois (€)",
           "cycle_start": "Début de ma période de facturation",
           "cycle_end": "Dernier jour de ma période de facturation",
+          "preview_annual": "Proposer le dernier jour d’une période de douze mois, sans enregistrer",
           "subscription_period": "Le prix de l’abonnement est indiqué par mois ou par an",
           "subscription_amount": "Prix fixe de l’abonnement TTC (€)"
         }
@@ -274,6 +275,7 @@
           "supplier_monthly": "Montant que je paie chaque mois (€)",
           "cycle_start": "Début de ma période de facturation",
           "cycle_end": "Dernier jour de ma période de facturation",
+          "preview_annual": "Proposer le dernier jour d’une période de douze mois, sans enregistrer",
           "subscription_period": "Le prix de l’abonnement est indiqué par mois ou par an",
           "subscription_amount": "Prix fixe de l’abonnement TTC (€)"
         }
@@ -294,6 +296,7 @@
           "supplier_monthly": "Montant que je paie chaque mois (€)",
           "cycle_start": "Début de ma période de facturation",
           "cycle_end": "Dernier jour de ma période de facturation",
+          "preview_annual": "Proposer le dernier jour d’une période de douze mois, sans enregistrer",
           "subscription_period": "Le prix de l’abonnement est indiqué par mois ou par an",
           "subscription_amount": "Prix fixe de l’abonnement TTC (€)"
         }
@@ -498,7 +501,9 @@
           "sources": "Mode et connexion Enedis (parcours complet)",
           "meter_only": "Compteur électrique",
           "equipment_names": "Noms de mes équipements",
-          "extras_only": "Budget et informations complémentaires",
+          "budget_only": "Budget personnel",
+          "temperature_only": "Température extérieure",
+          "comparisons_only": "Sources de comparaison",
           "maintenance": "Diagnostic et maintenance",
           "equipment_only": "Équipements",
           "tariff_sources": "Sources tarifaires",
@@ -698,7 +703,7 @@
       },
       "period_states": {
         "title": "Associer les états aux tarifs",
-        "description": "**{period}** — état actuel : **{observed}**. Associez les états exacts, un par ligne. Exemple : `HC..` dans Heures creuses. Ne devinez pas la signification d’un nombre (NTARF).",
+        "description": "**{period}** — état actuel : **{observed}**. Autres suggestions issues de l’historique récent : **{recorded}**. Vérifiez les états exacts avant de valider, un par ligne. Exemple : `HC..` dans Heures creuses. Ne devinez pas la signification d’un nombre (NTARF).",
         "data": {
           "state_base": "État : Base",
           "state_hp": "État : Heures pleines",
@@ -726,6 +731,18 @@
         "description": "Ces noms sont propres à Eleconomy. Supprimez une ligne ou effacez son nom pour rétablir le nom Home Assistant. Les mesures et identités ne changent pas.",
         "data": { "aliases": "Noms personnalisés" }
       },
+      "budget_only": {
+        "title": "Budget personnel",
+        "data": {"budget": "Objectif mensuel (€)"}
+      },
+      "temperature_only": {
+        "title": "Température extérieure",
+        "data": {"temperature": "Capteur de température extérieure"}
+      },
+      "comparisons_only": {
+        "title": "Sources de comparaison",
+        "data": {"comparisons": "Capteurs à comparer"}
+      },
       "extras_only": {
         "title": "Budget et informations complémentaires",
         "data": {
@@ -746,20 +763,22 @@
           "billing_start": "Début de ma période de facturation",
           "billing_last_day": "Dernier jour de ma période de facturation",
           "clear_billing": "Retirer les dates de facturation",
+          "preview_annual": "Proposer le dernier jour d’une période de douze mois, sans enregistrer",
           "confirm_billing_link": "Je confirme que ces versements se rapportent à cette période facturée",
+          "clear_schedule": "Retirer les prélèvements générés (conserver les versements saisis)",
           "schedule": "Échéancier de prélèvements fixes",
           "payments": "Versements effectués et exceptions"
         }
       },
       "history_only": {
         "title": "Importer ou réparer l’historique Home Assistant",
-        "description": "Dernières statistiques détectées (aperçu) : **{available}**. Non détectées ou non prises en charge : **{unavailable}**. Une date détectée n’est pas une preuve d’identité ni de continuité.\n\nSans sélection, toutes les sources admissibles sont relues. Ne confirmez une continuité que si les anciennes statistiques depuis la date indiquée appartiennent bien au même appareil et au même périmètre, par exemple après un simple changement de nom. En cas de doute, laissez ce champ vide.\n\nDernière demande : {done}/{total} jours-source parcourus, {covered} avec des intervalles, {missing} sans intervalle, {unsupported} sources ou segments non exploitables. Consultez le détail dans Fiabilité.",
+        "description": "Home Assistant a trouvé ces statistiques : **{available}**. Non détectées ou non prises en charge : **{unavailable}**.\n\nUn renommage peut bloquer la reprise des anciennes valeurs : Home Assistant ne peut pas savoir si c’est toujours le même appareil. Sélectionnez le capteur et la période à récupérer. Pour le même appareil et la même mesure, indiquez depuis quand vous en êtes sûr. Si l’appareil a été remplacé, indiquez la date connue : seule la période après le jour du remplacement sera relue. Si vous ne savez pas, la protection reste en place. Sans sélection, seules les lectures prudentes sont possibles.\n\nCette confirmation ne vérifie ni les données Enedis, ni la couverture de la période. Consultez les dates effectivement récupérées dans Fiabilité.",
         "data": {
           "history_range": "Étendue à importer",
           "history_start": "Date personnalisée",
           "history_sources": "Sources à relire (vide : toutes)",
-          "history_continuity": "Sources dont je confirme la continuité historique",
-          "history_continuity_start": "Date de début dont je peux attester"
+          "history_identity": "Que savez-vous des appareils sélectionnés ?",
+          "history_identity_start": "Depuis quelle date est-ce le même appareil, ou à quelle date a-t-il été remplacé ?"
         }
       }
     },
@@ -981,6 +1000,13 @@
       "options": {
         "confirm": "Confirmer",
         "edit": "Modifier"
+      }
+    },
+    "history_identity": {
+      "options": {
+        "unknown": "Je ne sais pas — garder la protection",
+        "same": "C’est toujours le même appareil et la même mesure",
+        "replaced": "L’appareil a été remplacé"
       }
     },
     "history_range": {

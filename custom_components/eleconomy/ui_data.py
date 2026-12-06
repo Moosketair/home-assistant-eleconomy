@@ -7,7 +7,7 @@ from hashlib import sha256
 from .engine.equipment import shares
 from .engine.evidence import catalog_from
 from .engine.finance import _allocate, day_cost, days, observed_summary, rounded, summarize
-from .engine.forecast import overview, settlement
+from .engine.forecast import PLAN_METADATA, overview, settlement
 from .engine.model import HALF, TEMPO_ZONE, bounds, day_at, instant
 from .engine.store import decode, dump
 from .engine.tariffs import ONE_DAY, amount
@@ -126,7 +126,7 @@ def current_terms(catalog, now, watts, observed, *, prefer_observed=False):
 def dashboard(finance, scope, today, plan, now):
     """Keep overview/forecast and short histories separate from fast live reads."""
     data = overview(finance, scope, today, plan, open_at=now)
-    data["plan"] = plan
+    data["plan"] = {k: v for k, v in plan.items() if k not in PLAN_METADATA}
     data["simulation_basis"] = _simulation_basis(today, plan, data["billing"])
     current = data["budget"]
     goal = current["goal"]

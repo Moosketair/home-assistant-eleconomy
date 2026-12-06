@@ -86,8 +86,27 @@ try {
   if (proof) {
     const panel = p.locator("eleconomy-panel");
     const contract = proof === "payments";
-    await p.goto(`${url}/eleconomy/${contract ? "contrat" : "fiabilite"}`);
-    if (contract) {
+    if(proof==="repair-form"){
+      await p.goto(`${url}/config/integrations/integration/eleconomy`);
+      await p.locator("ha-config-integration-page").getByRole("button",{name:"Configurer",exact:true}).first().click();
+      await dialog.getByText("Récupération historique Home Assistant",{exact:true}).click();
+      await show("Importer ou réparer l’historique Home Assistant");
+      await dialog.getByText("Que savez-vous des appareils sélectionnés ?").first().waitFor();
+      await capture("r1-continuite-formulaire");
+    }else if(proof.startsWith("tariff-")){
+      const expected=proof==="tariff-reported"?"Rapport récent du capteur dans Home Assistant":
+        "Selon les horaires saisis, sans confirmation du capteur";
+      for(const tab of ["resume","contrat","fiabilite"]){
+        await p.goto(`${url}/eleconomy/${tab}`);
+        await panel.getByText(expected,{exact:true}).waitFor();
+      }
+      await capture(proof);
+      await p.goto(`${url}/eleconomy-r1-preuve/preuve`);
+      await p.locator("eleconomy-card").getByText(expected,{exact:true}).waitFor();
+      if(proof==="tariff-calendar")await capture("r1-carte-tarif-calendrier");
+    }else{
+      await p.goto(`${url}/eleconomy/${contract ? "contrat" : "fiabilite"}`);
+      if (contract) {
       await panel.getByText("Versements, hypothèses et couverture").click();
       await panel.getByText("Prélèvements fixes programmés").waitFor();
       await panel.getByText("Échéancier", {exact:true}).click();
@@ -99,9 +118,28 @@ try {
       await panel.getByText(/Import Home Assistant.*Terminé/).waitFor();
       if (proof === "after") {
         await panel.getByText("Bilan par source").click();
-        await panel.getByText(/Continuité déclarée/).waitFor();
+        await panel.getByText(/jours avec données retenues/).first().waitFor();
+        await capture("r1-bilan-simplifie");
+        await panel.getByText("Détail des lectures et des écritures",{exact:true}).first().click();
+        await panel.getByText(/Continuité déclarée/).first().waitFor();
+        await capture("r1-historique-repare");
+        await p.goto(`${url}/eleconomy/historique`);
+        const cost=panel.getByText("Coût de l’énergie",{exact:true}).locator("+ dd").first();
+        await cost.filter({hasText:/\d.*€/}).waitFor();
+        await capture("r1-historique-couts");
+        await p.goto(`${url}/eleconomy/resume`);
+        await panel.locator(".slot.history eleconomy-bars").first().waitFor();
+        await p.goto(`${url}/eleconomy/equipements`);
+        await panel.locator(".device").first().waitFor();
+        await p.goto(`${url}/eleconomy/contrat`);
+        await panel.getByText("Mon contrat d’électricité",{exact:true}).waitFor();
+        await p.goto(`${url}/eleconomy-r1-preuve/preuve`);
+        const history=p.locator("eleconomy-card").filter({hasText:"Historique synthétique"});
+        await history.locator(".amount").filter({hasText:/\d.*kWh/}).waitFor();
+      }else{
+        await capture("beta3-historique-bloque");
       }
-      await capture(proof === "after" ? "beta4-historique-repare" : "beta3-historique-bloque");
+    }
     }
   } else {
   await startSetup();
@@ -312,10 +350,10 @@ try {
   await checkGatewayLinks(false);
   await cancelFlow(remote);
   await p.goto(`${url}/config/integrations/integration/eleconomy`);
-  if (fr) {
-    await installed.getByRole("button", {name: /^(Configurer|Configure)$/}).first().click();
-    await dialog.getByText("Réglages avancés", {exact: true}).click();
-    await show("Collecte : paramètres avancés");
+   if (fr) {
+     await installed.getByRole("button", {name: /^(Configurer|Configure)$/}).first().click();
+     await dialog.getByText("Budget personnel", {exact: true}).click();
+     await show("Budget personnel","r1-options-budget");
   } else {
     await installed.getByRole("button", {name: "Configure", exact: true}).first().click();
      await dialog.getByText("Mode and Enedis connection (full setup)", {exact: true}).click();

@@ -8,10 +8,22 @@ import re
 from homeassistant.helpers import selector
 
 from .engine.evidence import catalog_from
-from .engine.tariffs import Contract, windows
+from .engine.tariffs import Contract, ONE_DAY, date_value, windows
 
 _MONEY = re.compile(r"(?:[0-9]+(?:[.,][0-9]+)?|[.,][0-9]+)", re.ASCII)
 _TIME = re.compile(r"([01][0-9]|2[0-3]):([0-5][0-9])(?::00)?", re.ASCII)
+
+
+def annual_last_day(value):
+    start = date_value(value)
+    year = start.year + 1
+    try:
+        anniversary = start.replace(year=year)
+    except ValueError:
+        if (start.month, start.day) != (2, 29):
+            raise
+        anniversary = date(year, 3, 1)
+    return (anniversary - ONE_DAY).isoformat()
 
 
 def money(raw):

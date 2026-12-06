@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { styleMap } from "lit/directives/style-map.js";
 import { Reads, Polls, ui } from "./client.ts";
-import { addDays, civilLabel, closedRange, labelOf, langOf, observedRange, rangeFor, resolutionFor, tabPath, tabs, tone, tr } from "./model.ts";
+import { addDays, civilLabel, clock, closedRange, labelOf, langOf, metricFor, observedRange, rangeFor, resolutionFor, tabPath, tabs, tone, tr } from "./model.ts";
 import type { Context, Dashboard, Equipment, Hass, Live, Range, ReliabilityDay, Sample, Timeline } from "./model.ts";
 import { minuteOptions } from "./preferences.ts";
 import { cardBlocks, cardStyles, configOf, models, paletteKeys, presets } from "./card-config.ts";
@@ -10,7 +10,7 @@ import type { CardBlock, CardConfig, Model } from "./card-config.ts";
 import { analysisStyles, backgroundView, comparisonView } from "./analysis-view.ts";
 import type { Background, Comparison } from "./analysis-view.ts";
 import { budget, common, comparisonTable, devices, financeRow, forecast, graph, icon, link,
-  observedBill, power, precision, sourceList, splitBill, tabsText, tariff, tile, wait } from "./views.ts";
+  observedBill, power, precision, sourceList, splitBill, tabsText, tariff, tile, unlinkedPayments, wait } from "./views.ts";
 
 const modelNames: Record<Model,[string,string]> = {
   consumption:["Consommation","Consumption"],budget:["Dépenses et budget","Costs and budget"],tariff:["Tarif actuel","Current tariff"],
@@ -131,19 +131,25 @@ export class Card extends LitElement {
       if(key==="today"||key==="month")return observedBill(data.observed[key],l,ctx.zone,key==="month",c.subscription,c.decimals);
       if(key==="budget")return budget(data,l,c.decimals,c.indicators,ctx.zone);
       if(key==="forecast")return forecast(data.month,l,c.decimals);
+      if(data.settlement.cycle_not_linked)return unlinkedPayments(l);
       return html`<div class="amount">${precision(data.settlement.settlement,"€",l,c.decimals)}</div>
         <p class="quiet">${labelOf(data.settlement.status,l)} · ${tr(l,"À mensualité inchangée","With unchanged payments")}</p>`;
     };
     const body=key==="power"?wait(this.reads.read<Live>("live"),l,x=>power(x,this.reads.read<{samples:Sample[]}>("power").data?.samples??[],l,ctx.zone,c.summary_period,c.graph)):
-      key==="tariff"?wait(this.reads.read<Live>("live"),l,x=>tariff(x,l,ctx.zone,c.decimals??(c.style==="legacy"?5:undefined),c.indicators)):
+      key==="tariff"?wait(this.reads.read<Live>("live"),l,x=>html`${tariff(x,l,ctx.zone,c.decimals??(c.style==="legacy"?5:undefined),c.indicators)}
+        ${c.style==="technical"?html`<p class="technical-note">${tr(l,"Vue à","Viewed at")} ${clock(x.tariff.as_of,l,ctx.zone,true)} · ${x.tariff.tariff_zone}</p>`:nothing}`):
       key==="devices"?wait(this.reads.read<Equipment>("equipment"),l,x=>{
         const span=deviceRange(ctx.today,c);
          return html`${c.show_secondary?html`<p class="quiet">${civilLabel(span,l)}</p>`:nothing}
         ${devices(x,ctx,this.hass,l,{unit:c.unit,
           view:c.graph?c.device_view:"list",decimals:c.decimals,filter:c.devices,palette:c.palette,compact:true})}`;}):
       key==="history"?wait(this.reads.read<Timeline>("history"),l,x=>html`
-        ${c.graph?graph(x,l,c.unit,c.subscription,c.labels,c.orientation,c.decimals,c.palette):nothing}
-         ${splitBill(x.summary,l,c.decimals,c.subscription,ctx.zone,c.unit)}`):
+         ${c.graph?graph(x,l,c.unit,c.subscription,c.labels,c.orientation,c.decimals,c.palette):nothing}
+          ${splitBill(x.summary,l,c.decimals,c.subscription,ctx.zone,c.unit)}
+          ${c.style==="technical"?html`<p class="technical-note">${x.bars.length} ${tr(l,"points affichés","displayed points")}
+            · ${x.summary.origins?.map(o=>labelOf(o,l)).join(" / ")||tr(l,"Source non déterminée","Source not established")}
+            ${x.summary.expected_days?html` · ${x.summary.complete_days??0}/${x.summary.expected_days} ${tr(l,"jours de coût complet","days with complete cost")}`:nothing}
+            </p>`:nothing}`):
       key==="sources"?sourceList(ctx,l,6):
       key==="comparison"?wait(this.reads.read<{days:ReliabilityDay[]}>("reliable"),l,x=>comparisonTable(x.days,ctx,l)):
       key==="historical_delta"?wait(this.reads.read<Comparison>("historical_delta"),l,x=>comparisonView(x,l,ctx.zone,c.indicators)):
@@ -182,16 +188,25 @@ export class Card extends LitElement {
     .tile+.tile{border-top:1px solid var(--divider-color)}.tile-heading{margin-bottom:4px}.tile-heading h3{font-size:.95em}
     .amount{font-size:1.52em}.button{margin-top:4px}.secondary-value{margin-top:2px}
      .quiet{line-height:1.35}.source-line,.device{margin-block:4px}.tile dl{margin-block:5px;gap:3px 8px}
-     .classic .tile-heading h3{font-weight:500}
-     .premium .card-title{padding:7px 10px;border-inline-start:4px solid var(--econ-accent);
-       background:color-mix(in srgb,var(--econ-accent) 15%,transparent);border-radius:8px}
-     .premium .tile{padding:8px;background:color-mix(in srgb,var(--primary-text-color) 4%,transparent);border-radius:8px}
-     .minimal .card-title{font-size:.92em}.minimal .tile-heading h3{font-weight:500}
-     .minimal .chip{box-shadow:inset 2px 0 var(--econ-accent);background:var(--secondary-background-color,transparent)}
-     .minimal .card-body,.compact .card-body{gap:min(var(--card-gap),6px)}
-     .compact .tile{padding-block:2px}.compact .source-line,.compact .device{margin-block:2px}
-     .technical .amount,.technical dd{font-variant-numeric:tabular-nums}
-     .technical .tile{border:1px solid var(--divider-color);border-radius:4px;padding:6px}
+      .classic .tile-heading h3{font-weight:500}
+      .classic .chip{background:transparent;border:1px solid var(--divider-color)}
+      .classic .card-title{padding-block:3px 7px;border-bottom:1px solid var(--divider-color)}
+      .premium .card-title{padding:9px 10px;border-inline-start:4px solid var(--econ-accent);
+        background:linear-gradient(110deg,color-mix(in srgb,var(--econ-accent) 23%,transparent),transparent);border-radius:10px}
+      .premium .tile{padding:10px;background:color-mix(in srgb,var(--econ-accent) 5%,transparent);border-radius:10px}
+      .premium .amount{font-size:1.75em;font-weight:720}
+      .minimal,.compact{padding:min(var(--card-padding),8px);--econ-chart-min:50px;--econ-chart-max:66px;--econ-power-height:42px}
+      .minimal .card-title{font-size:.9em;margin-bottom:2px}.minimal .tile-heading h3{font-weight:500}
+      .minimal .chip{box-shadow:inset 2px 0 var(--econ-accent);background:transparent;padding-block:0}
+      .minimal .card-body,.compact .card-body{gap:min(var(--card-gap),4px)}
+      .minimal .tile,.compact .tile{padding-block:2px}
+      .minimal .tile-heading,.compact .tile-heading{margin-bottom:1px}
+      .compact .source-line,.compact .device{margin-block:2px}
+      .compact .quiet,.minimal .quiet{line-height:1.22}.compact dl,.minimal dl{margin-block:3px}
+      .technical .amount,.technical dd{font-variant-numeric:tabular-nums}
+      .technical .tile{border:1px solid var(--divider-color);border-radius:4px;padding:6px}
+      .technical .tile-heading h3,.technical-note{font-family:ui-monospace,monospace}
+      .technical-note{font-size:.81em;border-top:1px dashed var(--divider-color);margin-top:5px;padding-top:4px;overflow-wrap:anywhere}
      .technical .chip{border:1px solid var(--divider-color);border-radius:4px}
     details{margin-top:4px}summary{min-height:24px;padding-block:3px}
     @container(max-width:205px){.tile-heading h3{gap:4px}.amount{font-size:1.30em}}
@@ -207,7 +222,24 @@ export class CardEditor extends LitElement {
   hass?:Hass;
   private raw:Record<string,unknown> = {};
   private page="home";
+  private readonly reads=new Reads(()=>this.requestUpdate());
   setConfig(config:Record<string,unknown>) {this.raw=config??{};}
+  disconnectedCallback(){this.reads.update();super.disconnectedCallback();}
+  protected updated(){
+    this.reads.update(this.hass);
+    const cfg=configOf(this.raw);
+    if(this.page!=="appearance" || !cfg.graph || !cfg.blocks.includes("history"))return;
+    void this.loadChartSeries(cfg);
+  }
+  private async loadChartSeries(cfg:CardConfig) {
+    const context=await this.reads.load<Context>("context",ui("context"));
+    if(!context || this.page!=="appearance" || !this.isConnected || configOf(this.raw).period!==cfg.period ||
+       configOf(this.raw).period_offset!==cfg.period_offset)return;
+    const span=observedRange(rangeFor(context.today,cfg.period,-cfg.period_offset),context.today);
+    void this.reads.load("color-timeline",ui("timeline",{entry_id:context.entry_id,...span,resolution:resolutionFor(cfg.period,span)}));
+    if(span.end>context.today)void this.reads.load("color-live",ui("live",{entry_id:context.entry_id}));
+    else this.reads.drop("color-live");
+  }
   private get l(){return langOf(this.hass);}
   private emit(values:Record<string,unknown>) {
     this.raw={...this.raw,...values};
@@ -251,8 +283,8 @@ export class CardEditor extends LitElement {
       picker("period",["day","week","month","year"],["day","week","month","year"].map(k=>labelOf(k,l))),
       {name:"period_offset",selector:{number:{min:0,max:24,step:1,mode:"box"}}}]:[]),
       ...(cfg.blocks.some(b=>["history","devices"].includes(b))?[picker("unit",["€","kWh"],["€","kWh"])]:[]),
-      ...(cfg.blocks.includes("devices")?[
-      picker("device_view",["bars","ring","list"],[t("Barres horizontales","Horizontal bars"),t("Anneau","Ring"),t("Liste","List")]),
+       ...(cfg.blocks.includes("devices")?[
+       ...(cfg.graph?[picker("device_view",["bars","ring","list"],[t("Barres horizontales","Horizontal bars"),t("Anneau","Ring"),t("Liste","List")])]:[]),
       {name:"devices",selector:{entity:{multiple:true,filter:[{domain:"sensor",device_class:["energy","power"]}]}}},
       ]:[]),
       ...(hasChart?[bool("graph")]:[]),
@@ -302,11 +334,27 @@ export class CardEditor extends LitElement {
       (cfg.blocks.includes("history")&&(key==="kwh"?cfg.unit==="kWh":key==="energy"?cfg.unit==="€":
         key==="subscription"?cfg.unit==="€"&&cfg.subscription:key!=="power"))
     ));
-    const editColor=(key:string,value?:string)=>{
-      const palette={...(this.raw.palette && typeof this.raw.palette==="object"?this.raw.palette:{})} as Record<string,unknown>;
-      if(value) palette[key]=value;else delete palette[key];
-      this.emit({palette});
-    };
+     const editColor=(keys:string[],value?:string)=>{
+       const palette={...(this.raw.palette && typeof this.raw.palette==="object"?this.raw.palette:{})} as Record<string,unknown>;
+       for(const key of keys)if(value) palette[key]=value;else delete palette[key];
+       this.emit({palette});
+     };
+     const fixed=cfg.subscription && this.reads.read<Timeline>("color-timeline").data?.resolution!=="half";
+     const realized=new Set([
+       ...Object.keys(this.reads.read<Live>("color-live").data?.tariff.contract?.prices??{}),
+       ...(this.reads.read<Timeline>("color-timeline").data?.bars??[]).flatMap(
+         row=>(row.segments?.[metricFor(cfg.unit,fixed)]??[]).map(s=>s.key)),
+     ]);
+     const tariffColors=new Set(paletteKeys.slice(0,9));
+     const primary=series.filter(key=>!tariffColors.has(key)||realized.has(key)||key==="base"&&cfg.blocks.includes("devices"));
+     const other=series.filter(key=>!primary.includes(key));
+     const colors=(keys:string[])=>html`
+       ${keys.map(key=>html`<div class="editor-row"><label class="color">${key==="power"?t("Puissance","Power"):labelOf(key,l)}
+         <input type="color" .value=${cfg.palette[key]??tone[key]??"#14b8a6"}
+           @change=${(e:Event)=>editColor([key],(e.target as HTMLInputElement).value)}></label>
+         ${cfg.palette[key]?html`<button type="button" @click=${()=>editColor([key])}>${t("Par défaut","Default")}</button>`:nothing}</div>`)}
+       ${keys.some(key=>cfg.palette[key])?html`<button type="button" @click=${()=>editColor(keys)}>
+         ${t("Réinitialiser les couleurs de ce groupe","Reset colors in this group")}</button>`:nothing}`;
     return html`${!title?html`${this.form(home,cfg,labels,data)}
       <nav aria-label=${t("Réglages détaillés","Detailed settings")}>
         ${Object.entries(pages).map(([id,label])=>html`<button type="button" @click=${()=>go(id)}>${label} ›</button>`)}
@@ -325,12 +373,11 @@ export class CardEditor extends LitElement {
             <button aria-label="${t("Descendre","Move down")} ${block}" ?disabled=${i===cfg.blocks.length-1} @click=${()=>move(1)}>↓</button>`:nothing}
         </div>`;
        })}`:nothing}
-      ${this.page==="appearance"?html`${this.form(appearance,cfg,labels,data)}
-        ${series.length?html`<fieldset><legend>${t("Couleurs du graphique","Chart colors")}</legend>
-          ${series.map(key=>html`<div class="editor-row"><label class="color">${key==="power"?t("Puissance","Power"):labelOf(key,l)}
-            <input type="color" .value=${cfg.palette[key]??tone[key]??"#14b8a6"}
-              @change=${(e:Event)=>editColor(key,(e.target as HTMLInputElement).value)}></label>
-            ${cfg.palette[key]?html`<button type="button" @click=${()=>editColor(key)}>${t("Par défaut","Default")}</button>`:nothing}</div>`)}
+       ${this.page==="appearance"?html`${this.form(appearance,cfg,labels,data)}
+         ${series.length?html`<fieldset><legend>${t("Couleurs du graphique","Chart colors")}</legend>
+           ${colors(primary)}
+           ${other.length?html`<details><summary>${t("Autres couleurs historiques ou de contrat","Other historical or contract colors")}</summary>
+             ${colors(other)}</details>`:nothing}
         </fieldset>`:nothing}`:nothing}`;
   }
   static styles=[common,css`

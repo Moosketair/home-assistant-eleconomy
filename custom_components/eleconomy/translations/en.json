@@ -232,7 +232,7 @@
       },
       "period_states": {
         "title": "Match states to rates",
-        "description": "**{period}** — current state: **{observed}**. Match exact states, one per line. Example: `HC..` under off-peak. Do not guess what a number means (NTARF).",
+        "description": "**{period}** — current state: **{observed}**. Other suggestions from recent history: **{recorded}**. Review the exact states before saving, one per line. Example: `HC..` under off-peak. Do not guess what a number means (NTARF).",
         "data": {
           "state_base": "State: Base",
           "state_hp": "State: Peak",
@@ -258,6 +258,7 @@
           "supplier_monthly": "Amount I pay each month (€)",
           "cycle_start": "First day of my billing period",
           "cycle_end": "Last day of my billing period",
+          "preview_annual": "Suggest the last day of a twelve-month period, without saving",
           "subscription_period": "Standing charge is quoted monthly or annually",
           "subscription_amount": "Fixed standing charge incl. tax (€)"
         }
@@ -274,6 +275,7 @@
           "supplier_monthly": "Amount I pay each month (€)",
           "cycle_start": "First day of my billing period",
           "cycle_end": "Last day of my billing period",
+          "preview_annual": "Suggest the last day of a twelve-month period, without saving",
           "subscription_period": "Standing charge is quoted monthly or annually",
           "subscription_amount": "Fixed standing charge incl. tax (€)"
         }
@@ -294,6 +296,7 @@
           "supplier_monthly": "Amount I pay each month (€)",
           "cycle_start": "First day of my billing period",
           "cycle_end": "Last day of my billing period",
+          "preview_annual": "Suggest the last day of a twelve-month period, without saving",
           "subscription_period": "Standing charge is quoted monthly or annually",
           "subscription_amount": "Fixed standing charge incl. tax (€)"
         }
@@ -498,7 +501,9 @@
           "sources": "Mode and Enedis connection (full setup)",
           "meter_only": "Electricity meter",
           "equipment_names": "My device names",
-          "extras_only": "Budget and additional information",
+          "budget_only": "Personal budget",
+          "temperature_only": "Outdoor temperature",
+          "comparisons_only": "Comparison sources",
           "maintenance": "Diagnostics and maintenance",
           "equipment_only": "Equipment",
           "tariff_sources": "Tariff sources",
@@ -698,7 +703,7 @@
       },
       "period_states": {
         "title": "Match states to rates",
-        "description": "**{period}** — current state: **{observed}**. Match exact states, one per line. Example: `HC..` under off-peak. Do not guess what a number means (NTARF).",
+        "description": "**{period}** — current state: **{observed}**. Other suggestions from recent history: **{recorded}**. Review the exact states before saving, one per line. Example: `HC..` under off-peak. Do not guess what a number means (NTARF).",
         "data": {
           "state_base": "State: Base",
           "state_hp": "State: Peak",
@@ -726,6 +731,18 @@
         "description": "These names are used only in Eleconomy. Remove a row or empty its name to restore the Home Assistant name. Measurements and identities do not change.",
         "data": { "aliases": "Custom device names" }
       },
+      "budget_only": {
+        "title": "Personal budget",
+        "data": {"budget": "Monthly goal (€)"}
+      },
+      "temperature_only": {
+        "title": "Outdoor temperature",
+        "data": {"temperature": "Outdoor temperature sensor"}
+      },
+      "comparisons_only": {
+        "title": "Comparison sources",
+        "data": {"comparisons": "Sensors to compare"}
+      },
       "extras_only": {
         "title": "Budget and additional information",
         "data": {
@@ -746,20 +763,22 @@
           "billing_start": "First day of my billing period",
           "billing_last_day": "Last day of my billing period",
           "clear_billing": "Clear billing period dates",
+          "preview_annual": "Suggest the last day of a twelve-month period, without saving",
           "confirm_billing_link": "I confirm these payments belong to this billing period",
+          "clear_schedule": "Remove generated instalments (keep entered payments)",
           "schedule": "Fixed instalment schedule",
           "payments": "Actual payments and exceptions"
         }
       },
       "history_only": {
         "title": "Import or repair Home Assistant history",
-        "description": "Latest statistics detected (preview): **{available}**. Not detected or unsupported: **{unavailable}**. A detected date does not establish identity or continuity.\n\nLeave the selection empty to reread all eligible sources. Only attest continuity if the older statistics from the date entered belong to the same physical device and measurement scope, for example after a display name change. If in doubt, leave this field empty.\n\nLast request: {done}/{total} source-days scanned, {covered} with intervals, {missing} without intervals, {unsupported} unsupported sources or segments. See details in Reliability.",
+        "description": "Home Assistant found these statistics: **{available}**. Not detected or unsupported: **{unavailable}**.\n\nA rename can block earlier readings: Home Assistant cannot tell if this is still the same device. Select the sensor and the period to recover. For the same device and measurement, enter the earliest date you are sure about. For a replacement, enter the known date: only the period after the replacement day will be reread. If you are unsure, the usual protection stays in place. Leaving the selection empty only allows conservative reads.\n\nThis confirmation does not verify Enedis data or coverage. See the days actually recovered in Reliability.",
         "data": {
           "history_range": "Range to import",
           "history_start": "Custom start date",
           "history_sources": "Sources to reread (empty: all)",
-          "history_continuity": "Sources whose historical continuity I can attest to",
-          "history_continuity_start": "Earliest date I can attest to"
+          "history_identity": "What do you know about the selected devices?",
+          "history_identity_start": "Since when is it the same device, or when was it replaced?"
         }
       }
     },
@@ -981,6 +1000,13 @@
       "options": {
         "confirm": "Confirm",
         "edit": "Edit"
+      }
+    },
+    "history_identity": {
+      "options": {
+        "unknown": "I don’t know — keep the protection",
+        "same": "It’s still the same device and measurement",
+        "replaced": "The device was replaced"
       }
     },
     "history_range": {

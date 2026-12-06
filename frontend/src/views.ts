@@ -154,6 +154,21 @@ export function splitBill(row: Row, l: string, decimals?: number, fixed = true, 
     tr(l,"Inclut des valeurs estimées","Includes estimated values")}</p>` : nothing}
     ${compactUnit?html`<details><summary>${tr(l,"Consommation et coûts","Consumption and costs")}</summary>${detail}</details>`:detail}`;
 }
+export function tariffEvidence(v:Live["tariff"],l:string) {
+  const origin=v.category_origin;
+  const label=origin==="sensor"?(v.period_status==="persistent"
+    ?tr(l,"État conservé par Home Assistant, sans rapport récent","State retained by Home Assistant, no recent report")
+    :tr(l,"Rapport récent du capteur dans Home Assistant","Recent sensor report in Home Assistant"))
+    :origin==="manual_schedule"?tr(l,"Selon les horaires saisis, sans confirmation du capteur","From configured hours, not confirmed by the sensor")
+    :origin==="tempo_calendar"?tr(l,"Selon le calendrier Tempo, sans confirmation du capteur","From the Tempo calendar, not confirmed by the sensor")
+    :origin==="contract"?tr(l,"Tarif unique du barème","Single rate from the tariff")
+    :v.regime&&["awaiting_report","expired","unmapped","unknown","identity_changed"].includes(v.period_status??"")
+      ?tr(l,"Période tarifaire non confirmée","Tariff period not confirmed")
+      :tr(l,"Tarif actuel indisponible","Current tariff unavailable");
+  return html`<p class="quiet" data-provenance=${origin??"unknown"}>${label}</p>
+    ${v.category_conflict ? html`<p role="status">${tr(l,"Le capteur et le calendrier ne concordent pas.","The sensor and schedule disagree.")}</p>` : nothing}`;
+}
+
 export function tariff(live: Live, l: string, zone: string, decimals?: number, mode = "arrows") {
   const v = live.tariff;
   const next = v.next_at ? Math.ceil((v.next_at - v.as_of) / 60_000_000) : 0;
@@ -163,11 +178,7 @@ export function tariff(live: Live, l: string, zone: string, decimals?: number, m
     <p class="quiet">${tr(l,"Prix TTC","Price incl. tax")}
       ${v.price_level==="low"?html`· <b class=${mode==="arrows"?"good":""}>↓ ${tr(l,"minimum du contrat","contract minimum")}</b>`:
         v.price_level==="high"?html`· <b class=${mode==="arrows"?"bad":""}>↑ ${tr(l,"maximum du contrat","contract maximum")}</b>`:nothing}</p>
-    ${v.category_origin === "sensor" ? html`<p class="quiet">${v.period_status === "persistent"
-      ? tr(l,"État conservé par Home Assistant, sans rapport récent","State retained by Home Assistant, no recent report")
-      : tr(l,"Capteur de tarif actif","Active tariff sensor")}</p>` : nothing}
-    ${v.category_origin === "manual_schedule" ? html`<p class="quiet">${tr(l,"Selon les horaires saisis, sans confirmation du capteur","From configured hours, not confirmed by the sensor")}</p>` : nothing}
-    ${v.category_conflict ? html`<p role="status">${tr(l,"Le capteur et le calendrier ne concordent pas.","The sensor and schedule disagree.")}</p>` : nothing}
+    ${tariffEvidence(v,l)}
     ${v.regime === "tempo" ? html`<div class="lines">
       <span>${tr(l,"Jour tarifaire","Tariff day")} ${civilDate(v.tempo_day,l)} · ${v.tempo_today ? chip(labelOf(v.tempo_today,l),tone[`${v.tempo_today}_hp`]) : missing(l)}</span>
       ${v.tempo_tomorrow ? html`<span>${tr(l,"Demain","Tomorrow")} · ${chip(labelOf(v.tempo_tomorrow,l),tone[`${v.tempo_tomorrow}_hp`])}</span>` : nothing}
@@ -245,27 +256,33 @@ const deviceColors = ["#14B8A6","#5288DB","#A78BFA","#3E9F9F","#7B8FDB"];
 export function devices(data: Equipment, context: Context, hass: Hass | undefined, l: string, options: {
   unit: Unit; view: Display; group?: Group; rank?: Rank; decimals?: number; limit?: number; filter?: string[];
   appearance?: Record<string, Appearance>; pick?: (id: string) => void; palette?: Record<string,string>; compact?:boolean;
+  search?:string; availability?:"all"|"known"|"missing";
 }) {
   const {unit, view, decimals, group="device", rank="auto", filter = [], appearance = {}} = options;
   const assetSources = new Map(context.sources.filter(s => s.role.startsWith("equipment:")).map(s => [s.scope,s]));
   const value = (row: Row | null, by: Rank) => num(by === "energy" ? row?.kwh : row?.energy);
-  const rows = group === "device" ? Object.entries(data.devices).filter(([id]) => !appearance[id]?.hidden &&
+  const rows = (group === "device" ? Object.entries(data.devices).filter(([id]) => !appearance[id]?.hidden &&
     (!filter.length || filter.includes(id) || filter.includes(assetSources.get(id)?.entity ?? "")))
     .map(([id,row]) => {
       const source = assetSources.get(id);
       return {id,row,name:appearance[id]?.name || sourceName(source,l),
         ico:safeIcon(appearance[id]?.icon) ?? safeIcon(hass?.states?.[source?.entity ?? ""]?.attributes.icon) ?? "mdi:power-plug-outline",
          color:safeColor(appearance[id]?.color) ?? options.palette?.base ?? deviceColors[parseInt(id.slice(-2),16)%deviceColors.length] ?? tone.base,
-        status:row.energy_status ?? row.status, share:data.shares?.[id]};
+         status:metricStatus(row,metricFor(unit,false)), share:data.shares?.[id]};
     }) : Object.entries(data.groups[group] ?? {}).map(([id, r]) => ({
       id,row:r.summary,name:id,ico:group==="room" ? "mdi:floor-plan" : "mdi:tag-outline",
       color:options.palette?.base ?? tone.base,status:r.status,share:undefined,
-    }));
+    })));
+   const fold=(s:string)=>s.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
+   const key=fold(options.search?.trim()??"");
+   const metric = unit === "€" ? "cost" : "energy";
+   const filtered=rows.filter(r=>(!key || fold(r.name).includes(key)) &&
+     (options.availability==="known"?value(r.row,metric)!==null:
+      options.availability==="missing"?value(r.row,metric)===null:true));
   const actualRank = rank==="auto" ? (unit==="€"&&rows.some(r=>num(r.row?.energy)!==null)?"cost":"energy") : rank;
-  rows.sort((a,b) => (actualRank === "name" ? 0 : (value(b.row,actualRank) ?? -Infinity) -
+   filtered.sort((a,b) => (actualRank === "name" ? 0 : (value(b.row,actualRank) ?? -Infinity) -
     (value(a.row,actualRank) ?? -Infinity)) || a.name.localeCompare(b.name,l));
-  const visible = rows.slice(0,options.limit ?? rows.length);
-  const metric = unit === "€" ? "cost" : "energy";
+   const visible = filtered.slice(0,options.limit ?? filtered.length);
   const max = Math.max(0, ...visible.map(r => value(r.row,metric) ?? 0));
   // An annular chart of unrelated values would falsely suggest an additive
   // whole. Only render proven shares; otherwise keep the individual list.
@@ -283,7 +300,7 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
       <div class="device-meta">
          <b>${value(r.row,metric)===null?missing(l):precision(value(r.row,metric),unit,l,decimals)}</b>
         ${precision(unit === "€" ? r.row?.kwh : r.row?.energy,unit === "€" ? "kWh" : "€",l,decimals)}
-         ${r.status!=="complete" ? html`<small> · ${labelOf(r.status,l)}</small>` : nothing}
+         ${r.status&&r.status!=="complete" ? html`<small> · ${labelOf(r.status,l)}</small>` : nothing}
          ${!options.compact&&r.row?.expected_days?html`<small> · ${r.row.complete_days??0}/${r.row.expected_days}
            ${tr(l,"jours avec coût complet","days with complete cost")}</small>`:nothing}
         ${num(r.share) !== null ? html`<br>${fmt(r.share,"%",l,2)} ${tr(l,"du logement","of home use")}` : nothing}</div>
@@ -291,7 +308,7 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
         html`<span class="meter" aria-hidden="true"><i style=${styleMap({width:`${value(r.row,metric)!/max*100}%`,background:r.color})}></i></span>` : nothing}
     </div>`;
   const inline=options.compact&&view!=="ring"?4:visible.length;
-  if (!visible.length) return html`<p class="quiet">${tr(l,"Aucun équipement dans cette sélection.","No devices in this selection.")}</p>`;
+  if (!visible.length) return html`<p class="quiet" role="status">${tr(l,"Aucun équipement dans cette sélection.","No devices in this selection.")}</p>`;
   return html`
     ${unit==="€"&&rank==="auto"&&actualRank==="energy"?html`<p class="quiet">${
       tr(l,"Coûts indisponibles : classement par consommation","Costs unavailable: ranked by consumption")}</p>`:nothing}
@@ -334,4 +351,9 @@ export function comparisonTable(days: ReliabilityDay[], context: Context, l: str
       <td>${fmt(r.absolute_kwh,"kWh",l,3)}</td><td>${fmt(r.relative_percent,"%",l,2)}</td>
       <td>${labelOf(r.concordance,l)}${r.persistent ? ` · ${tr(l,"persistante","persistent")}` : ""}</td></tr>`)}</tbody></table></div>` :
     html`<p class="quiet">${tr(l,"Pas de paire de sources suffisamment couverte sur des jours équivalents.","No equally covered source pairs on comparable days.")}</p>`;
+}
+export function unlinkedPayments(l:string) {
+  return html`<p class="callout" role="status">${tr(l,
+    "Estimation suspendue. Dans Configurer → Mes paiements, vérifiez les dates et confirmez que les prélèvements appartiennent à cette période facturée.",
+    "Estimate paused. In Configure → My payments, check the dates and confirm that the payments belong to this billing period.")}</p>`;
 }

@@ -8,6 +8,23 @@ from .sources import reading
 MAX_STATES = 25_000  # per source per civil day; discard the whole overflowing snapshot
 
 
+def recent_period_states(hass, entity, since, now):
+    """At most one day of significant changes, for editable suggestions only."""
+    from homeassistant.components.recorder.history import get_significant_states
+
+    start = max(since, now - 24 * HOUR)
+    if start >= now:
+        return ()
+    rows = get_significant_states(
+        hass, instant(start), instant(now), [entity], include_start_time_state=False,
+        significant_changes_only=True,
+    ).get(entity, ())
+    if len(rows) > MAX_STATES:
+        return ()
+    return tuple(dict.fromkeys(row.state for row in reversed(rows)
+                               if not row.attributes.get("restored")))[:64]
+
+
 def power_samples(hass, source, start, end, gap, max_kw):
     """Observed active power only, within the current Recorder run and identity fence.
 

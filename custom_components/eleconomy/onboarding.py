@@ -15,7 +15,7 @@ from .engine.gateways import Credentials
 from .engine.model import REGIMES, Source, day_at, stamp
 from .engine.remote_sync import GATEWAYS
 from .engine.tariffs import windows
-from .finance_fields import hour_selector, hour_string, money, season_selector, seasonal_rows, transition_minute
+from .finance_fields import annual_last_day, hour_selector, hour_string, money, season_selector, seasonal_rows, transition_minute
 from .finance_flow import finance_input
 from .history import history_preview, history_request, history_schema
 from .incarnations import incarnations
@@ -341,7 +341,7 @@ class Onboarding:
                 self._draft["period_map"] = mapping
                 self._replace_affirmed(sources, ("tariff:", "period"))
                 return await self._after_tariff_sources()
-        return self._period_form(regime, self._draft["period"], self._draft.get("period_map"), user_input, errors)
+        return await self._period_form(regime, self._draft["period"], self._draft.get("period_map"), user_input, errors)
 
     async def async_step_period_confirm(self, user_input=None):
         if not await self._authorize():
@@ -469,10 +469,15 @@ class Onboarding:
             vol.Optional("cycle_start"): selector.DateSelector(),
             vol.Optional("cycle_end"): selector.DateSelector(),
             vol.Optional("confirm_ttc"): selector.BooleanSelector(),
+            vol.Optional("preview_annual"): selector.BooleanSelector(),
         }
         errors = {}
         if user_input is not None:
             try:
+                if user_input.get("preview_annual"):
+                    preview = {**user_input, "preview_annual": False,
+                               "cycle_end": annual_last_day(user_input.get("cycle_start"))}
+                    return self._guide_form(f"initial_prices_{regime}", schema, preview)
                 form = {key: val for key, val in user_input.items() if val not in ("", None, False, [])}
                 self._finance_changes(form, self._active_draft(), uuid4().hex)
             except (ValueError, KeyError, TypeError, OverflowError):

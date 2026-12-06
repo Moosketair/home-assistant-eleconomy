@@ -163,7 +163,7 @@ export class Bars extends LitElement {
     .scroll-tools button{cursor:pointer;background:var(--card-background-color);color:inherit;border:1px solid var(--divider-color);border-radius:6px;min-width:30px;min-height:28px}
     .stack.provisional{outline:2px dashed var(--primary-text-color);outline-offset:-2px;opacity:.82}
     .provisional-key{display:block;margin-top:3px}
-    .plot{position:relative;display:grid;grid-template-columns:repeat(var(--count),minmax(0,1fr));height:clamp(90px,18vw,var(--econ-chart-max,146px));
+    .plot{position:relative;display:grid;grid-template-columns:repeat(var(--count),minmax(0,1fr));height:clamp(var(--econ-chart-min,90px),18vw,var(--econ-chart-max,146px));
       border-block:1px solid var(--divider-color,#aaa);background:linear-gradient(transparent calc(50% - .5px),var(--divider-color,#aaa) 50%,transparent calc(50% + .5px))}
     .column{display:block;position:relative;min-width:0;margin:0;padding:0;border:0;cursor:pointer;background:transparent;color:inherit;font:inherit}
     .column.selected,.column:focus-visible{background:color-mix(in srgb,var(--econ-accent,#14b8a6) 13%,transparent)}

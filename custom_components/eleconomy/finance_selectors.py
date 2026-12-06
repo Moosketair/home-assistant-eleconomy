@@ -3,7 +3,7 @@
 import json
 
 from homeassistant.helpers import selector
-from .engine.forecast import plan_settings
+from .engine.forecast import PLAN_METADATA, plan_settings, update_payment_plan
 from .engine.tariffs import ONE_DAY, date_value
 
 from .finance_fields import (hour_string, money, object_selector as _object, season_selector, seasonal_rows,
@@ -18,7 +18,9 @@ def payments_fields():
     return {
         "monthly": text, "billing_start": date, "billing_last_day": date,
         "clear_billing": selector.BooleanSelector(),
+        "preview_annual": selector.BooleanSelector(),
         "confirm_billing_link": selector.BooleanSelector(),
+        "clear_schedule": selector.BooleanSelector(),
         "schedule": _object("instalment_schedule", {
             "first": date, "day": selector.NumberSelector({"min": 1, "max": 31, "mode": "box", "step": 1}),
             "count": selector.NumberSelector({"min": 1, "max": 24, "mode": "box", "step": 1}),
@@ -33,7 +35,7 @@ def payments_fields():
 
 def payment_suggestions(settings):
     stored = payment_plan_field(settings.get("finance_plan_form", {}).get("payment_plan"))
-    out = {k: v for k, v in stored.items() if k not in ("start", "end", "billing_link")}
+    out = {k: v for k, v in stored.items() if k not in ({"start", "end"} | PLAN_METADATA)}
     if "start" in stored:
         out["billing_start"] = stored["start"]
     if "end" in stored:
@@ -43,12 +45,8 @@ def payment_suggestions(settings):
 
 def payment_changes(user_input, settings, today):
     old_form = settings.get("finance_plan_form", {})
-    raw = payment_plan_field(old_form.get("payment_plan"))
-    # Legacy itemized payments were validated against their old billing dates.
-    # Preserve that association if an edit changes or removes those dates.
-    legacy_dates = _legacy_billing_link(raw)
-    if legacy_dates:
-        raw["billing_link"] = legacy_dates
+    previous = payment_plan_field(old_form.get("payment_plan"))
+    raw = dict(previous)
     if "monthly" in user_input:
         monthly = user_input["monthly"]
         if monthly in (None, ""):
@@ -63,19 +61,14 @@ def payment_changes(user_input, settings, today):
             if value := user_input.get(form_key):
                 day = date_value(value)
                 raw[key] = (day + ONE_DAY if key == "end" else day).isoformat()
-    if schedule := user_input.get("schedule"):
-        previous = raw.get("schedule") or {}
+    if user_input.get("clear_schedule"):
+        raw.pop("schedule", None)
+    elif schedule := user_input.get("schedule"):
         replacement = {**schedule, "amount": money(schedule["amount"])}
         for field in ("day", "count"):
             if not float(schedule[field]).is_integer():
                 raise ValueError("Expected whole days and counts")
             replacement[field] = int(schedule[field])
-        # A confirmation concerns this schedule and this billing period.
-        # Keep it when updating an amount or acknowledging individual debits,
-        # not when the schedule covers a different set of expected dates.
-        if any((previous.get(key) or None) != (replacement.get(key) or None)
-               for key in ("first", "day", "count", "balance_date")):
-            raw.pop("billing_link", None)
         raw["schedule"] = replacement
     if "payments" in user_input:
         raw["payments"] = []
@@ -84,21 +77,11 @@ def payment_changes(user_input, settings, today):
             if row["status"] == "paid" and date_value(row["date"]) > today:
                 raise ValueError("Future instalment cannot be marked paid")
             raw["payments"].append({**row, "amount": money(value) if value not in (None, "") else None})
-    if user_input.get("confirm_billing_link"):
-        if not raw.get("start") or not raw.get("end") or not ("schedule" in raw or "payments" in raw):
-            raise ValueError("An existing payment plan and both billing dates are required")
-        raw["billing_link"] = [raw["start"], raw["end"]]
+    raw = update_payment_plan(previous, raw, confirm=user_input.get("confirm_billing_link", False))
     return {
         "finance_plan": plan_settings({**raw, "budget": old_form.get("budget")}),
         "finance_plan_form": {**old_form, "payment_plan": encode_payment_plan(raw)},
     }
-
-
-def _legacy_billing_link(raw):
-    if ("payments" in raw and "schedule" not in raw and "billing_link" not in raw
-            and raw.get("start") and raw.get("end")):
-        return [raw["start"], raw["end"]]
-    return None
 
 
 def finance_selectors():
@@ -109,7 +92,7 @@ def finance_selectors():
         "payment_plan": _object("payment_plan", {
             "start": date, "end": date, "monthly": text,
             "payments": _object("payments", {
-                "date": date, "status": choices(("paid", "planned"), "payment_status"),
+                "date": date, "status": choices(("paid", "planned", "skipped"), "payment_status"),
                 "amount": text, "keep": boolean,
             }, multiple=True, label="date"),
         }),
@@ -162,7 +145,7 @@ def to_legacy_form(form, settings):
         old = settings.get("finance_plan_form", {}).get("payment_plan")
         previous = payment_plan_field(old)
         raw = dict(data["payment_plan"])
-        visible_previous = {k: v for k, v in previous.items() if k != "billing_link"}
+        visible_previous = {k: v for k, v in previous.items() if k not in PLAN_METADATA}
         if old and visible_previous == raw:
             data["payment_plan"] = old
         else:
@@ -175,9 +158,7 @@ def to_legacy_form(form, settings):
                     if row.get("amount") not in (None, "", amounts.get(row["date"])) else row
                     for row in raw["payments"]
                 ]
-            if binding := previous.get("billing_link") or _legacy_billing_link(previous):
-                raw["billing_link"] = binding
-            data["payment_plan"] = encode_payment_plan(raw)
+            data["payment_plan"] = encode_payment_plan(update_payment_plan(previous, raw))
     return data
 
 
@@ -185,7 +166,7 @@ def saved_fields(settings):
     suggested = dict(settings.get("finance_plan_form", {}))
     if "payment_plan" in suggested:
         suggested["payment_plan"] = {
-            k: v for k, v in payment_plan_field(suggested["payment_plan"]).items() if k != "billing_link"
+            k: v for k, v in payment_plan_field(suggested["payment_plan"]).items() if k not in PLAN_METADATA
         }
     if stored := settings.get("equipment_graph_form"):
         graph = object_field(stored)

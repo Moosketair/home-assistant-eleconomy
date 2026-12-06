@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 import voluptuous as vol
 
 from homeassistant import config_entries
-from homeassistant.helpers import selector
+from homeassistant.helpers import entity_registry as er, selector
 from homeassistant.util import dt as dt_util
 
 from .energy_port import energy_preferences
@@ -18,17 +18,18 @@ from .engine.forecast import plan_settings
 from .engine.gateways import Credentials
 from .engine.model import REGIMES, day_at, stamp
 from .engine.remote_sync import GATEWAYS, RemoteLedger
-from .engine.tariffs import effective_at
+from .engine.tariffs import amount, effective_at
 from .finance_flow import finance_input, payment_plan_field
-from .finance_fields import contract_at, hour_selector, money, object_selector
+from .finance_fields import annual_last_day, contract_at, hour_selector, money, object_selector
 from .finance_selectors import finance_selectors, payment_changes, payment_suggestions, payments_fields, saved_fields, to_legacy_form
 from .gateway_secrets import remove_gateway, store_gateway
 from .history import history_preview, history_request, repair_bindings, repair_candidates, repair_request, repair_schema
 from .incarnations import incarnations
 from .onboarding import GATEWAY_LINKS, MODES, Onboarding, choices, entities
+from .recorder_port import recent_period_states
 from .review import _name, _safe
 from .sources import DOMAIN, registry_identity, source_config, tic_indexes
-from .tariff_states import fields, serialize, suggestions
+from .tariff_states import advertised, fields, serialize, suggestions
 
 
 def quantity(low, high, step=1):
@@ -424,8 +425,29 @@ class _Steps:
                 {**self._previous, **getattr(self, "_tariffs", {})}),
         )
 
-    def _period_form(self, regime, period, saved, user_input, errors):
-        proposed = fields(regime, saved) if saved else suggestions(self.hass.states.get(period), regime)
+    async def _period_form(self, regime, period, saved, user_input, errors):
+        state = self.hass.states.get(period)
+        detected = ()
+        if user_input is None and not saved and "recorder" in self.hass.config.components:
+            from homeassistant.components.recorder import get_instance
+
+            registry = er.async_get(self.hass)
+            record = registry.async_get(period)
+            recorder = get_instance(self.hass)
+            if record and recorder.is_alive():
+                since = stamp(max(record.created_at, record.modified_at))
+                try:
+                    async with asyncio.timeout(2):
+                        detected = await recorder.async_add_executor_job(
+                            recent_period_states, self.hass, period, since, stamp(dt_util.utcnow()))
+                except (KeyError, TimeoutError, ValueError, sqlite3.Error):
+                    pass
+                if registry.async_get(period) != record:
+                    detected = ()
+        proposed = fields(regime, saved) if saved else suggestions(state, regime, detected)
+        matched = {alias for aliases in proposed.values() for alias in aliases.split("\n") if alias}
+        live_states = set(advertised(state))
+        suggested_states = ", ".join(_safe(alias) for alias in detected if alias in matched and alias not in live_states) or "—"
         values = user_input if user_input is not None else proposed
         wide = (not hasattr(self, "_draft") or getattr(self, "_alias_editor", False)
                 or any("\n" in val or "\r" in val for key, val in {**proposed, **values}.items()
@@ -435,10 +457,10 @@ class _Steps:
         schema[vol.Optional("change_period_source")] = selector.BooleanSelector()
         if not wide:
             schema[vol.Optional("edit_aliases")] = selector.BooleanSelector()
-        state = self.hass.states.get(period)
         return self.async_show_form(
             step_id="period_states", errors=errors, description_placeholders={
-                "period": _name(self.hass, period), "observed": _safe(state.state) if state else "—"},
+                "period": _name(self.hass, period), "observed": _safe(state.state) if state else "—",
+                "recorded": suggested_states},
             data_schema=self.add_suggested_values_to_schema(
                 vol.Schema(schema), values),
         )
@@ -451,8 +473,8 @@ class _Steps:
         if hasattr(self, "_draft"):
             if user_input and user_input.get("edit_aliases"):
                 self._alias_editor = True
-                return self._period_form(self._draft["regime"], self._draft["period"], self._draft.get("period_map"),
-                                         user_input, {})
+                return await self._period_form(self._draft["regime"], self._draft["period"], self._draft.get("period_map"),
+                                               user_input, {})
             return await self._guided_period(user_input)
         regime = self._selected["regime"]
         period = self._tariffs["period"]
@@ -474,7 +496,7 @@ class _Steps:
                     return await self._finish_scoped(sources, self._tariffs)
                 self._remember(sources, tariff=True)
                 return await self.async_step_advanced()
-        return self._period_form(regime, period, saved, user_input, errors)
+        return await self._period_form(regime, period, saved, user_input, errors)
 
     async def async_step_advanced(self, user_input=None):
         if not await self._authorize():
@@ -741,7 +763,8 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
             return self.async_abort(reason="not_admin")
         options = [
             "meter_only", "sources", "equipment_only", "equipment_names", "tariff_sources",
-            "finance_only", "payments_only", "extras_only", "history_only", "maintenance", "advanced_only",
+            "finance_only", "payments_only", "budget_only", "temperature_only", "comparisons_only",
+            "history_only", "maintenance", "advanced_only",
         ]
         if self._can_connect():
             options.insert(1, "connect_existing")
@@ -792,15 +815,13 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
                         return self.async_abort(reason="configuration_changed")
                     return self._finish({**self._previous, "history_request": request})
         preview, _ = await history_preview(self.hass, tuple(runtime.sources.values()))
-        status = runtime.history_status
         self._history_bindings = bindings
         return self.async_show_form(
             step_id="history_only", errors=errors, last_step=True,
             data_schema=self.add_suggested_values_to_schema(
                 vol.Schema(repair_schema(choices, list(candidates))), user_input or {},
             ),
-            description_placeholders={**preview, **{key: str(status.get(key, 0))
-                                                    for key in ("done", "total", "covered", "missing", "unsupported")}},
+            description_placeholders=preview,
         )
 
     async def async_step_sources(self, user_input=None):
@@ -911,6 +932,69 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
             }), user_input if user_input is not None else {k: v for k, v in suggested.items() if v is not None}),
         )
 
+    async def async_step_temperature_only(self, user_input=None):
+        return await self._single_extra("temperature", ("temperature",), user_input)
+
+    async def async_step_comparisons_only(self, user_input=None):
+        return await self._single_extra("comparisons", ("comparison:",), user_input)
+
+    async def _single_extra(self, key, roles, user_input):
+        if not await self._authorize():
+            return self.async_abort(reason="not_admin")
+        if user_input is None:
+            self._begin_scoped(roles, (key,))
+        if self._form_stale():
+            return self.async_abort(reason="configuration_changed")
+        errors = {}
+        if user_input is not None:
+            try:
+                sources = source_config(self.hass, {**self._selected, **user_input})
+            except ValueError as err:
+                errors["base"] = str(err)
+            else:
+                return await self._finish_scoped(sources, user_input)
+        return self.async_show_form(
+            step_id=f"{key}_only", errors=errors, last_step=True,
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema({marker: field for marker, field in SOURCES.items() if marker.schema == key}),
+                user_input if user_input is not None else self._previous),
+        )
+
+    async def async_step_budget_only(self, user_input=None):
+        if not await self._authorize():
+            return self.async_abort(reason="not_admin")
+        if user_input is None:
+            self._open_existing()
+        runtime = self._runtime()
+        if runtime is None or self._form_stale():
+            return self.async_abort(reason="configuration_changed")
+        errors = {}
+        if user_input is not None:
+            try:
+                form = dict(self._previous.get("finance_plan_form", {}))
+                plan = dict(runtime.finance_plan)
+                if user_input.get("budget") not in (None, ""):
+                    form["budget"] = plan["budget"] = str(amount(money(user_input["budget"])))
+                else:
+                    form.pop("budget", None)
+                    plan.pop("budget", None)
+            except (TypeError, ValueError):
+                errors["base"] = "invalid_extras"
+            else:
+                async with self.config_entry.setup_lock:
+                    if self._form_stale() or runtime is not self._runtime() or runtime.stopping.is_set():
+                        return self.async_abort(reason="configuration_changed")
+                    self.hass.config_entries.async_update_entry(
+                        self.config_entry, options={**self._previous, "finance_plan_form": form, "finance_plan": plan})
+                    runtime.finance_plan = plan
+                    return self.async_create_entry(title="", data=None)
+        return self.async_show_form(
+            step_id="budget_only", errors=errors, last_step=True,
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema({vol.Optional("budget"): selector.TextSelector()}),
+                user_input if user_input is not None else runtime.finance_plan),
+        )
+
     async def async_step_maintenance(self, user_input=None):
         if not await self._authorize():
             return self.async_abort(reason="not_admin")
@@ -929,6 +1013,11 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
             return self.async_abort(reason="configuration_changed")
         if user_input is not None:
             try:
+                if user_input.get("preview_annual"):
+                    user_input = {**payment_suggestions(self._previous), **user_input}
+                    user_input.update(billing_last_day=annual_last_day(user_input.get("billing_start")),
+                                      clear_billing=False, confirm_billing_link=False, preview_annual=False)
+                    return self._payments_form(user_input, {})
                 changes = payment_changes(user_input, self._previous, day_at(runtime.now(), runtime.store.zone))
             except (TypeError, KeyError, ValueError, OverflowError):
                 errors["base"] = "invalid_finance"
@@ -941,11 +1030,14 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
                     )
                     runtime.finance_plan = changes["finance_plan"]
                     return self.async_create_entry(title="", data=None)
+        return self._payments_form(user_input if user_input is not None else payment_suggestions(self._previous), errors)
+
+    def _payments_form(self, suggested, errors):
         return self.async_show_form(
             step_id="payments_only", errors=errors, last_step=True,
             data_schema=self.add_suggested_values_to_schema(
                 vol.Schema({vol.Optional(key): field for key, field in payments_fields().items()}),
-                user_input if user_input is not None else payment_suggestions(self._previous),
+                suggested,
             ),
         )
 

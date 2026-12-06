@@ -11,8 +11,78 @@ from .model import REGIMES, bounds
 from .tariffs import ONE_DAY, amount, date_value
 
 
+PLAN_METADATA = frozenset({"billing_link", "billing_binding"})
+MAX_PAYMENT_ROWS = 366
+MAX_GENERATED_ROWS = 24
+
+
+def _billing_terms(plan):
+    """Canonical terms of the *effective* calendar, never of the form inputs."""
+    if "payments" not in plan or not plan.get("start") or not plan.get("end"):
+        return None
+    return {
+        "cycle": [plan["start"], plan["end"]],
+        "balance": (plan.get("schedule") or {}).get("balance_date"),
+        "dates": sorted(row["date"] for row in plan["payments"] if row["status"] != "skipped"),
+    }
+
+
+def _read_binding(binding):
+    if binding is None:
+        return None
+    if not isinstance(binding, dict) or binding.keys() != {"cycle", "balance", "dates"}:
+        raise ValueError("Invalid billing plan association")
+    cycle, balance, dates = binding["cycle"], binding["balance"], binding["dates"]
+    if (not isinstance(cycle, list) or len(cycle) != 2
+            or not 0 < (date_value(cycle[1]) - date_value(cycle[0])).days <= 366
+            or not isinstance(dates, list) or len(dates) > MAX_PAYMENT_ROWS + MAX_GENERATED_ROWS):
+        raise ValueError("Invalid billing plan association")
+    canonical = sorted(date_value(value).isoformat() for value in dates)
+    if len(canonical) != len(set(canonical)):
+        raise ValueError("Duplicate confirmed instalment date")
+    return {"cycle": [date_value(value).isoformat() for value in cycle],
+            "balance": date_value(balance).isoformat() if balance is not None else None, "dates": canonical}
+
+
+def _confirmed_terms(plan):
+    if "billing_binding" in plan:
+        return plan["billing_binding"]
+    if "schedule" in plan or "billing_link" in plan:
+        # A previous beta.4 link attested only the two bounds, not the dates.
+        return None
+    # beta.3 itemized plans were only accepted with all dates inside the cycle.
+    terms = _billing_terms(plan)
+    if terms and all(terms["cycle"][0] <= day < terms["cycle"][1] for day in terms["dates"]):
+        return terms
+    return None
+
+
+def _covers(binding, terms):
+    return bool(binding and terms and binding["cycle"] == terms["cycle"]
+                and binding["balance"] == terms["balance"]
+                and set(terms["dates"]).issubset(binding["dates"]))
+
+
+def update_payment_plan(previous, proposed, *, confirm=False):
+    """Save an edit against the previous proof; never infer proof from the edit."""
+    draft = {k: v for k, v in proposed.items() if k not in PLAN_METADATA}
+    draft["billing_binding"] = None
+    normalized = plan_settings(draft)
+    terms = _billing_terms(normalized)
+    if confirm:
+        if terms is None:
+            raise ValueError("A payment plan and both billing dates are required")
+        draft["billing_binding"] = terms
+    else:
+        binding = _confirmed_terms(plan_settings(previous))
+        if _covers(binding, terms):
+            draft["billing_binding"] = binding
+    return draft
+
+
 def plan_settings(raw):
-    if not isinstance(raw, dict) or raw.keys() - {"start", "end", "monthly", "payments", "budget", "schedule", "billing_link"}:
+    if (not isinstance(raw, dict)
+            or raw.keys() - ({"start", "end", "monthly", "payments", "budget", "schedule"} | PLAN_METADATA)):
         raise ValueError("Invalid payment/budget fields")
     schedule = raw.get("schedule")
     result = {}
@@ -26,13 +96,13 @@ def plan_settings(raw):
         result.update(start=start.isoformat(), end=end.isoformat())
     if raw.get("monthly") not in (None, ""):
         result["monthly"] = str(amount(raw["monthly"]))
-    linked_start, linked_end = start, end
+    if "billing_binding" in raw:
+        result["billing_binding"] = _read_binding(raw["billing_binding"])
     if "billing_link" in raw:
         link = raw["billing_link"]
         if (not isinstance(link, list) or len(link) != 2
                 or not 0 < (date_value(link[1]) - date_value(link[0])).days <= 366):
             raise ValueError("Invalid billing plan association")
-        linked_start, linked_end = date_value(link[0]), date_value(link[1])
         result["billing_link"] = link.copy()
     generated = {}
     if schedule is not None:
@@ -40,7 +110,8 @@ def plan_settings(raw):
             raise ValueError("Invalid instalment schedule")
         first = date_value(schedule.get("first"))
         debit_day, count = schedule.get("day"), schedule.get("count")
-        if type(debit_day) is not int or type(count) is not int or not (1 <= debit_day <= 31 and 1 <= count <= 24):
+        if (type(debit_day) is not int or type(count) is not int
+                or not (1 <= debit_day <= 31 and 1 <= count <= MAX_GENERATED_ROWS)):
             raise ValueError("Invalid debit day or number of instalments")
         fixed = str(amount(schedule.get("amount")))
         balance_date = date_value(schedule["balance_date"]) if schedule.get("balance_date") else None
@@ -55,10 +126,8 @@ def plan_settings(raw):
                       scheduled_fixed_total=str(amount(fixed)*count))
     if schedule is None and "payments" not in raw:
         return result  # no supplied list is not proof of an empty payment plan
-    if schedule is None and linked_start is None:
-        raise ValueError("Missing billing cycle for legacy payments")
     payments = raw.get("payments", [])
-    if not isinstance(payments, list) or len(payments) > 366:
+    if not isinstance(payments, list) or len(payments) > MAX_PAYMENT_ROWS:
         raise ValueError("Invalid payment list")
     seen = set()
     records = dict(generated)
@@ -67,18 +136,21 @@ def plan_settings(raw):
             raise ValueError("Invalid payment entry")
         at, status, value = date_value(row.get("date")), row.get("status"), row.get("amount")
         keep = row.get("keep", False)
-        in_range = ((first <= at and (balance_date is None or at < balance_date)) if schedule is not None
-                    else linked_start <= at < linked_end)
-        if (at in seen or not in_range or status not in (("paid", "planned", "skipped") if schedule is not None
-                                                       else ("paid", "planned"))
-                or (status == "skipped" and (at not in generated or keep or value is not None))
+        # Dates outside consumption, or outside the generated calendar, may be
+        # legitimate. They cannot affect settlement without attestation.
+        if (at in seen or status not in ("paid", "planned", "skipped")
+                or (status == "skipped" and (keep or value is not None))
                 or type(keep) is not bool or (keep and status == "paid") or (value is None and status == "paid")):
             raise ValueError("Duplicate or incompatible payment")
         seen.add(at)
         records[at] = {"date": at.isoformat(), "status": status, "keep": keep,
                        "amount": str(amount(value)) if value is not None else
                        generated.get(at, {}).get("amount") if status == "planned" else None}
-    result["payments"] = [records[day] for day in sorted(records)] if schedule is not None else list(records.values())
+        if schedule is not None and status != "skipped" and (
+            at not in generated or keep or Fraction(records[at]["amount"]) != Fraction(fixed)
+        ):
+            records[at]["modified"] = True
+    result["payments"] = [records[day] for day in sorted(records)]
     return result
 
 
@@ -112,15 +184,12 @@ def settlement(total, plan, as_of):
             planned += Fraction(value)
             if row["keep"]:
                 kept += Fraction(value)
-    requires_link = "schedule" in plan or "billing_link" in plan
-    if requires_link:
-        out.update(confirmed_paid=paid if any(row["status"] == "paid" and date.fromisoformat(row["date"]) <= as_of
-                                              for row in plan["payments"]) else None,
-                   future_planned=planned if plan_known else None,
-                   unresolved_past=not paid_known)
-        link = plan.get("billing_link")
-        if not link or link != [plan.get("start"), plan.get("end")]:
-            return {**out, "cycle_not_linked": True}
+    out.update(confirmed_paid=paid if any(row["status"] == "paid" and date.fromisoformat(row["date"]) <= as_of
+                                          for row in plan["payments"]) else None,
+               future_planned=planned if plan_known else None,
+               unresolved_past=not paid_known)
+    if not _covers(_confirmed_terms(plan), _billing_terms(plan)):
+        return {**out, "cycle_not_linked": True}
     if not paid_known:
         return out
     out.update(paid=paid, planned=planned if plan_known else None, remaining_installments=count)

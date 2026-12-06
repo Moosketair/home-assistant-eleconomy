@@ -76,12 +76,34 @@ async def _browser_capture(hass, url, proof):
     assert proc.returncode == 0, out.decode()
 
 
-async def _meter(hass, monkeypatch, change="name"):
+async def _fixture_cards(hass, url, cards, *, create=False):
+    from aiohttp import ClientSession
+    from homeassistant.auth.const import GROUP_ID_ADMIN
+    from tests.test_ha import command
+    from tests.test_ui import browser_tokens
+
+    dashboard = {"views": [{"path": "preuve", "title": "Recette synthétique", "cards": cards}]}
+    path = "eleconomy-r1-preuve"
+    admin = await browser_tokens(hass, url, "Vérification des cartes synthétiques", GROUP_ID_ADMIN)
+    async with ClientSession() as session:
+        async def send(payload):
+            return await command(session, url, admin["access_token"], payload)
+        if create:
+            promoted = await send({"type": "http/config/promote"})
+            assert promoted["success"] or promoted.get("error", {}).get("message") == "No pending HTTP config to promote"
+            assert (await send({"type": "lovelace/dashboards/create", "url_path": path,
+                                "title": "Recette synthétique", "show_in_sidebar": False, "require_admin": True}))["success"]
+            assert (await send({"type": "lovelace/config/save", "url_path": path, "config": dashboard}))["success"]
+        loaded = await send({"type": "lovelace/config", "url_path": path})
+        assert loaded["success"] and loaded["result"] == dashboard
+
+
+async def _meter(hass, monkeypatch, change="name", unique_id="cumulative"):
     first = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=92)
     registry = er.async_get(hass)
     with monkeypatch.context() as patch:
         patch.setattr(er, "utcnow", lambda: first - timedelta(days=2))
-        record = registry.async_get_or_create("sensor", "fixture", "cumulative")
+        record = registry.async_get_or_create("sensor", "fixture", unique_id)
     entity = record.entity_id
     hass.states.async_set(entity, "5000", ENERGY)
     async_import_statistics(hass, {
@@ -160,8 +182,8 @@ async def _repair(hass, entry, entity, day, **params):
     form = await options.async_configure(ident, {"next_step_id": "history_only"})
     assert form["step_id"] == "history_only"
     return await options.async_configure(ident, {
-        "history_range": "all", "history_sources": [entity], "history_continuity": [entity],
-        "history_continuity_start": str(day), **params,
+        "history_range": "all", "history_sources": [entity], "history_identity": "same",
+        "history_identity_start": str(day), **params,
     })
 
 
@@ -193,6 +215,29 @@ async def test_repair_finished_request_preserves_epoch_and_is_idempotent(setup_h
         assert report["identity_proof"] == "administrator"
         detail = await hass.async_add_executor_job(runtime.store.detail, day, "grid_import")
         assert detail["historical_corrections"] == []
+
+
+async def test_declared_replacement_only_tightens_recorder_fence(setup_ha, monkeypatch):
+    hass, _ = await setup_ha(recorder=True)
+    entity, day = await _meter(hass, monkeypatch)
+    entry = await _install(hass, {"energy": entity})
+    repaired = await _repair(hass, entry, entity, day+timedelta(days=7), history_identity="replaced")
+    assert repaired["type"] == "create_entry"
+    await hass.async_block_till_done()
+    runtime = entry.runtime_data
+    await _history_done(hass, runtime)
+    assert runtime.history_status["covered"] == 0
+    assert "continuity" not in runtime.history_request and runtime.history_request["replacement_since"] > 0
+    # That source is already more strictly fenced by the register. A recent
+    # replacement tightens even that fence; it never becomes a reopening proof.
+    recent = dt_util.utcnow().date()-timedelta(days=2)
+    repaired = await _repair(hass, entry, entity, recent, history_identity="replaced")
+    assert repaired["type"] == "create_entry"
+    await hass.async_block_till_done()
+    runtime = entry.runtime_data
+    await _history_done(hass, runtime)
+    row = next(iter(runtime.history_status["sources"].values()))
+    assert row["identity_since"] >= runtime.history_request["replacement_since"]
 
 
 async def test_beta3_tariff_becomes_unavailable_without_a_new_report(setup_ha):
@@ -301,6 +346,47 @@ async def test_tempo_reports_do_not_cross_06_or_22_or_a_core_restart(setup_ha, m
     hass.states.async_set(period, "BLEU NUIT", timestamp=clock[0]/1_000_000)
     await hass.async_block_till_done()
     assert runtime.active_period(clock[0]) == "blue_hc"
+
+
+async def test_active_tariff_reports_provenance_without_treating_calendar_as_meter(setup_ha, monkeypatch):
+    from custom_components.eleconomy.runtime import Runtime
+    from custom_components.eleconomy.ui_api import _live
+
+    start = stamp(dt_util.parse_datetime("2026-12-06T14:00:00+01:00"))
+    clock = [start]
+    monkeypatch.setattr(Runtime, "now", staticmethod(lambda: clock[0]))
+    hass, url = await setup_ha(zone="Europe/Paris", browser=bool(os.environ.get("ELECONOMY_PROOF_BROWSER")))
+    meter = "sensor.r1_meter"
+    period = er.async_get(hass).async_get_or_create("sensor", "fixture", "r1_period").entity_id
+    hass.states.async_set(meter, "100", ENERGY)
+    hass.states.async_set(period, "unknown", timestamp=start/1_000_000)
+    entry = await _install(hass, {"energy": meter, "regime": "hphc"}, tariffs={
+        "period": period, "state_hp": "HEURE PLEINE", "state_hc": "HEURE CREUSE",
+    }, prices={"effective": "2026-01-01", "supplier": "Contrat synthétique", "confirm_ttc": True,
+               "eur_hp": "0.24", "eur_hc": "0.15", "monthly_subscription": "12",
+               "hc": [{"start": "22:00", "end": "06:00"}]})
+    runtime = entry.runtime_data
+
+    async def terms():
+        return await hass.async_add_executor_job(_live, runtime, clock[0], None, runtime.active_period_status(clock[0]))
+
+    assert (await terms())["category_origin"] == "manual_schedule"
+    if os.environ.get("ELECONOMY_PROOF_BROWSER"):
+        await _fixture_cards(hass, url, [{"type": "custom:eleconomy-card", "preset": "tariff"}], create=True)
+    hass.states.async_set(period, "HEURE CREUSE", timestamp=clock[0]/1_000_000)
+    await hass.async_block_till_done()
+    value = await terms()
+    assert (value["category"], value["category_origin"], value["period_status"]) == ("hc", "sensor", "reported")
+    assert value["category_conflict"]
+    await _browser_capture(hass, url, "tariff-reported")
+    clock[0] += HOUR
+    value = await terms()
+    assert value["period_status"] == "persistent" and value["category_conflict"] and value["category"] is None
+    hass.states.async_set(period, "unavailable", timestamp=clock[0]/1_000_000)
+    await hass.async_block_till_done()
+    value = await terms()
+    assert (value["category"], value["category_origin"], value["period_status"]) == ("hp", "manual_schedule", "unavailable")
+    await _browser_capture(hass, url, "tariff-calendar")
 
 
 async def test_eleven_instalments_and_equipment_name_do_not_reload_or_change_sources(setup_ha):
@@ -437,25 +523,29 @@ async def test_statistics_rejected_by_storage_are_not_counted_as_retained(tmp_pa
 
 
 async def test_exact_package_replacement_then_repair(setup_ha, monkeypatch):
-    """Run in two separate processes, first on the public tree, then here."""
+    """Run separate Core processes: public package, replacement, cold restore."""
     phase = os.environ.get("ELECONOMY_UPGRADE_PHASE")
-    if phase not in ("before", "after"):
+    if phase not in ("before", "after", "restore"):
         pytest.skip("Run the documented two-process package qualification")
     directory = Path(os.environ["ELECONOMY_UPGRADE_LAB"])
-    fixture = directory / "ha"
+    fixture = directory / ("restored-ha" if phase == "restore" else "ha")
     hass, url = await setup_ha(recorder=True, browser=True, fixture_dir=fixture)
+    cards = [{"type": "custom:eleconomy-card", "preset": "history", "title": "Historique synthétique",
+              "unit": "kWh", "period": "week", "third_party_extension": {"marker": "retained"}}]
     if phase == "before":
         from homeassistant.loader import async_get_integration
 
         assert str((await async_get_integration(hass, "eleconomy")).version) == "0.1.0-beta.3"
-        entity, day = await _meter(hass, monkeypatch)
-        entry = await _install(hass, {"energy": entity}, prices={
+        entity, day = await _meter(hass, monkeypatch, change="rename")
+        device, _ = await _meter(hass, monkeypatch, unique_id="synthetic_device")
+        entry = await _install(hass, {"energy": entity, "equipment": [device]}, prices={
             "effective": str(day), "supplier": "Fixture", "confirm_ttc": True,
             "eur_base": "0.135828", "subscription_amount": "12", "supplier_monthly": "123",
         }, history={"history_range": "all"})
         runtime = entry.runtime_data
         await _history_done(hass, runtime)
         assert runtime.history_status["covered"] == 0
+        await _fixture_cards(hass, url, cards, create=True)
         await _browser_capture(hass, url, "before")
         hass.states.async_set(entity, "5001", ENERGY)
         hass.states.async_set(entity, "5001.000000001", ENERGY)
@@ -469,8 +559,8 @@ async def test_exact_package_replacement_then_repair(setup_ha, monkeypatch):
         observed = await hass.async_add_executor_job(proof)
         assert observed["profiles"] and observed["contracts"]
         (directory / "baseline.json").write_text(json.dumps({
-            "entry": entry.entry_id, "entity": entity, "day": str(day), "epochs": runtime.epochs,
-            "data": entry.data.copy(), "database": observed,
+            "entry": entry.entry_id, "entity": entity, "device": device, "day": str(day), "epochs": runtime.epochs,
+            "data": entry.data.copy(), "options": entry.options.copy(), "database": observed,
         }))
         return
 
@@ -480,15 +570,7 @@ async def test_exact_package_replacement_then_repair(setup_ha, monkeypatch):
     await _history_done(hass, runtime)
     assert entry.entry_id == baseline["entry"] and entry.data == baseline["data"] and runtime.epochs == baseline["epochs"]
     assert runtime.history_status["covered"] == 0  # beta.3 cursor is still valid, no destructive retry
-    assert (await _repair(hass, entry, baseline["entity"], baseline["day"]))["type"] == "create_entry"
-    await hass.async_block_till_done()
-    assert entry.runtime_data.epochs == baseline["epochs"]
-    runtime = entry.runtime_data
-    await _history_done(hass, runtime)
-    day = date.fromisoformat(baseline["day"]) + timedelta(days=1)
-    row = await hass.async_add_executor_job(runtime.store.day, day, "grid_import")
-    assert Decimal(row["total"]["value"]) == 24 and row["total"]["origin"] == "statistics"
-    await _browser_capture(hass, url, "after")
+    await _fixture_cards(hass, url, cards)
 
     def verify():
         with runtime.store.transaction(write=False) as db:
@@ -498,4 +580,51 @@ async def test_exact_package_replacement_then_repair(setup_ha, monkeypatch):
                                        ("contract_revisions", "", "contracts")):
                 assert all(tuple(row) in db.execute(f"SELECT * FROM {table}{clause}").fetchall()
                            for row in baseline["database"][key])
+
+    if phase == "restore":
+        from homeassistant.loader import async_get_integration
+
+        assert str((await async_get_integration(hass, "eleconomy")).version) == "0.1.0-beta.3"
+        assert entry.options == baseline["options"] and runtime.finance_plan["monthly"] == "123"
+        await hass.async_add_executor_job(verify)
+        def direct():
+            with runtime.store.transaction(write=False) as db:
+                return db.execute("SELECT payload FROM profiles WHERE origin='live' AND grain='day'").fetchall()
+        previous = await hass.async_add_executor_job(direct)
+        entity = baseline["entity"]
+        hass.states.async_set(entity, "5001.000000001", ENERGY)
+        await hass.async_block_till_done()
+        hass.states.async_set(entity, "5001.000000002", ENERGY)
+        await hass.async_block_till_done()
+        assert await runtime.stop()
+        assert previous and previous != await hass.async_add_executor_job(direct)
+        return
+
+    if os.environ.get("ELECONOMY_PROOF_BROWSER"):
+        await _browser_capture(hass, url, "repair-form")
+    assert (await _repair(hass, entry, baseline["entity"], baseline["day"],
+                          history_sources=[baseline["entity"], baseline["device"]]))["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert entry.runtime_data.epochs == baseline["epochs"]
+    runtime = entry.runtime_data
+    await _history_done(hass, runtime)
+    day = date.fromisoformat(baseline["day"]) + timedelta(days=1)
+    row = await hass.async_add_executor_job(runtime.store.day, day, "grid_import")
+    assert Decimal(row["total"]["value"]) == 24 and row["total"]["origin"] == "statistics"
+    history = await hass.async_add_executor_job(runtime.finance.history, "grid_import", day, day+timedelta(days=1))
+    assert history["days"][0]["energy"] == Fraction("3.259872")
+    assert history["days"][0]["total"] is None
+    device = runtime.sources[baseline["device"]].scope
+    eq = await hass.async_add_executor_job(runtime.store.day, day, device)
+    assert Decimal(eq["total"]["value"]) == 24
+    await _browser_capture(hass, url, "after")
     await hass.async_add_executor_job(verify)
+    options = hass.config_entries.options
+    ident = (await options.async_init(entry.entry_id))["flow_id"]
+    await options.async_configure(ident, {"next_step_id": "payments_only"})
+    assert (await options.async_configure(ident, {
+        "billing_start": "2026-03-01", "billing_last_day": "2027-02-28",
+        "schedule": {"first": "2026-03-05", "day": 5, "count": 11, "amount": "150"},
+        "confirm_billing_link": True,
+    }))["type"] == "create_entry"
+    assert entry.runtime_data.finance_plan["billing_binding"]["dates"][-1] == "2027-01-05"

@@ -217,6 +217,12 @@ try {
   await appearance.fill("Étiquette démo");
   await appearance.blur();
   await panel.getByRole("button",{name:"Étiquette démo",exact:true}).waitFor();
+  const search=panel.getByRole("searchbox",{name:"Rechercher par nom"});
+  await search.fill("Etiquette demo");
+  assert.equal(await panel.locator(".device").count(),1);
+  assert.match(await panel.locator(".device").innerText(),/Étiquette démo/);
+  await screenshot(page,"r1-recherche-equipements");
+  await search.fill("");
   await panel.locator("input[type=color]").fill("#ba7622");
   const colored=panel.locator(".device").filter({hasText:"Étiquette démo"}).locator(".meter i");
   assert.equal(await colored.evaluate(el=>getComputedStyle(el).backgroundColor),"rgb(186, 118, 34)");
@@ -408,6 +414,18 @@ try {
     await styled.locator(".card-body").waitFor();
   }
   await screenshot(page,"25-lovelace-quatre-styles");
+  await page.goto(`${url}/eleconomy-recette/densite`);
+  const sizes=[];
+  for(const name of ["Version standard","Version compacte"]){
+    const example=page.locator("eleconomy-card").filter({has:page.getByRole("heading",{name,exact:true})});
+    await example.locator(".amount").nth(1).waitFor();
+    sizes.push(await example.locator("ha-card").boundingBox());
+  }
+  assert.ok(Math.abs(sizes[0].width-sizes[1].width)<1);
+  assert.ok(sizes[0].height-sizes[1].height>=24,"Compact materially reduces height");
+  metrics.r1StandardHeight=sizes[0].height;
+  metrics.r1CompactHeight=sizes[1].height;
+  await screenshot(page,"r1-lovelace-densite");
   await page.goto(`${url}/eleconomy-recette/recette?edit=1`);
   await page.locator("hui-root").waitFor();
   let edit=page.locator("hui-card-edit-mode").first();
@@ -433,9 +451,10 @@ try {
   const editor=dialog.locator("eleconomy-card-editor");
   await editor.evaluate(el=>el.addEventListener("config-changed",e=>el._lastEditedConfig=e.detail.config));
   assert.equal(await editor.evaluate(el=>el.raw.third_party_extension.marker),"keep this setting");
-  await editor.getByRole("button",{name:/^Apparence et couleurs|^Appearance and colors/}).click();
-  await editor.locator('input[type="color"]').waitFor();
-  assert.equal(await editor.evaluate(el=>el._lastEditedConfig),undefined);
+   await editor.getByRole("button",{name:/^Apparence et couleurs|^Appearance and colors/}).click();
+   await editor.locator('input[type="color"]').waitFor();
+   assert.equal(await editor.evaluate(el=>el._lastEditedConfig),undefined);
+   await screenshot(page,"r1-editeur-couleurs");
   await editor.getByRole("button",{name:/Accueil|Home/}).click();
   const title=dialog.locator("eleconomy-card-editor ha-form").getByRole("textbox",{name:/Titre|Title/});
   await title.fill("Recette : puissance");

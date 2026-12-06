@@ -54,8 +54,8 @@ def repair_schema(choices, entities):
         sources = selector.EntitySelector(selector.EntitySelectorConfig(include_entities=entities, multiple=True))
         schema.update({
             vol.Optional("history_sources"): sources,
-            vol.Optional("history_continuity"): sources,
-            vol.Optional("history_continuity_start"): selector.DateSelector(),
+            vol.Optional("history_identity", default="unknown"): choices(("unknown", "same", "replaced"), "history_identity"),
+            vol.Optional("history_identity_start"): selector.DateSelector(),
         })
     return schema
 
@@ -105,19 +105,28 @@ async def repair_bindings(runtime, candidates):
 
 def repair_request(request, data, runtime, rendered, current, candidates):
     selection = data.get("history_sources", [])
-    attest = data.get("history_continuity", [])
     selected = set(selection) if selection else set(candidates)
-    if not selected <= candidates.keys() or not set(attest) <= selected:
+    identity = data.get("history_identity", "unknown")
+    if (identity not in ("unknown", "same", "replaced") or not selected <= candidates.keys()
+            or (identity != "unknown" and not selection)):
         raise ValueError("Invalid history selection")
     if selection:
         request["roles"] = sorted(runtime.sources[entity].role for entity in selected)
-    if attest:
-        since = date_value(data.get("history_continuity_start"))
+    if identity == "replaced":
+        replacement = date_value(data.get("history_identity_start"))
+        first_full_day = replacement + timedelta(days=1)
+        if first_full_day >= date_value(request["end"]):
+            raise ValueError("No closed day since replacement")
+        # A civil date does not prove which device produced any hour on that
+        # day. Only tighten the normal fence, never attest earlier statistics.
+        request["replacement_since"] = bounds(first_full_day, runtime.store.zone)[0]
+    if identity == "same":
+        since = date_value(data.get("history_identity_start"))
         start = bounds(since, runtime.store.zone)[0]
         if since >= date_value(request["end"]):
             raise ValueError("Continuity requires a closed day")
         proof = request["continuity"] = {}
-        for entity in attest:
+        for entity in selected:
             if entity not in current or current[entity] != rendered.get(entity):
                 raise ValueError("Source or Recorder series changed")
             source = candidates[entity]
@@ -295,7 +304,7 @@ async def _replay(runtime, request):
             reports[key] = {"role": source.role, "reason": "identity_changed"}
             job["unsupported"] += 1
             continue
-        fence = await run(store.history_fence, epoch, attested or since)
+        fence = await run(store.history_fence, epoch, max(attested or since, request.get("replacement_since", 0)))
         if fence is None:
             reports[key] = {"role": source.role, "reason": "identity_limit"}
             job["unsupported"] += 1

@@ -75,7 +75,7 @@ export interface Dashboard {
   today: Row; month: Forecast; year: Forecast; billing: Forecast|null; settlement: Settlement;
   budget: {goal: Decimal; actual: Decimal; remaining: Decimal; projected_overrun: Decimal;
     dated_goal:Decimal; dated_level:string; monthly_exceeded:boolean; projected_level:string};
-  plan: Partial<Range> & {monthly?: string; payments?: {date: string; status: string; amount: Decimal; keep: boolean}[];
+  plan: Partial<Range> & {monthly?: string; payments?: {date: string; status: string; amount: Decimal; keep: boolean; modified?:boolean}[];
     schedule?:{amount:string;first:string;day:number;count:number;balance_date:string|null};scheduled_fixed_total?:string};
 }
 export interface Equipment {

@@ -76,8 +76,8 @@ def recognized(state, regime):
     return None
 
 
-def suggestions(state, regime):
-    if state is None or regime == "base":
+def suggestions(state, regime, observed=()):
+    if regime == "base":
         return {}
 
     def normalized(raw):
@@ -86,7 +86,9 @@ def suggestions(state, regime):
             if not unicodedata.combining(c))).strip()
 
     mapping = {}
-    for raw in advertised(state):
+    for raw in dict.fromkeys((*advertised(state), *observed)):
+        if not isinstance(raw, str) or not 0 < len(raw) <= 255 or "\n" in raw or "\r" in raw:
+            continue
         label = normalized(raw)
         for period, labels in _PERIODS.items():
             if regime == "hphc" and (label in labels or label == {"hp": "hp..", "hc": "hc.."}[period]):
@@ -97,4 +99,4 @@ def suggestions(state, regime):
                     if (label == _TEMPO_TIC[cat]
                             or any(label in (f"{p} {c}", f"{c} {p}") for p in labels for c in colors)):
                         mapping[raw] = cat
-    return fields(regime, json.dumps(mapping))
+    return fields(regime, json.dumps(dict(list(mapping.items())[:64])))
