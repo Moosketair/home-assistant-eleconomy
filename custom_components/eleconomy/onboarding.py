@@ -2,7 +2,7 @@
 
 from uuid import uuid4
 from zoneinfo import ZoneInfo
-from datetime import date
+from datetime import date, timedelta
 import json
 
 import voluptuous as vol
@@ -195,6 +195,9 @@ class Onboarding:
         candidates = dict(sorted(preview.candidates, key=lambda row: (row[1].casefold(), row[0]))) if preview else {}
         rendered = self._candidate_terms(candidates)
         if user_input is not None:
+            if user_input.get("back_to_meter"):
+                return await (self.async_step_connection() if self._draft["mode"] == "enedis"
+                              else self.async_step_general())
             imported = tuple(user_input.get("from_energy", ()))
             if user_input.get("clear_all"):
                 imported, manual = (), []
@@ -222,7 +225,8 @@ class Onboarding:
         saved = self._draft.get("equipment", ())
         shown = ({"from_energy": [e for e in saved if e in candidates],
                   "equipment": [e for e in saved if e not in candidates]} if user_input is None else user_input)
-        return self._guide_form("equipment", self._equipment_schema(candidates), shown, errors=errors,
+        return self._guide_form("equipment", {vol.Optional("back_to_meter"): selector.BooleanSelector(),
+                                              **self._equipment_schema(candidates)}, shown, errors=errors,
                                 detected=preview.count if preview else 0, compatible=len(candidates))
 
     def _candidate_terms(self, candidates):
@@ -239,13 +243,15 @@ class Onboarding:
         if not candidates:
             return schema
         return {
+            vol.Optional("select_all", default=False): selector.BooleanSelector(),
+            vol.Optional("clear_all", default=False): selector.BooleanSelector(),
             vol.Optional("from_energy"): selector.SelectSelector({
                 "multiple": True, "mode": "list",
-                "options": [{"value": entity, "label": f"{label} ({entity})"}
+                "options": [{"value": entity, "label": f"{label} ({entity})" if
+                             sum(name == label for name in candidates.values()) > 1 else label}
                             for entity, label in candidates.items()],
             }),
-            vol.Optional("select_all", default=False): selector.BooleanSelector(),
-            vol.Optional("clear_all", default=False): selector.BooleanSelector(), **schema,
+            **schema,
         }
 
     def _main(self):
@@ -497,6 +503,8 @@ class Onboarding:
         fields = {"start": "cycle_start", "end": "cycle_end", "monthly": "supplier_monthly"}
         plan = {key: form.pop(field) for key, field in fields.items() if field in form}
         if plan:
+            if "end" in plan:
+                plan["end"] = (date.fromisoformat(plan["end"]) + timedelta(days=1)).isoformat()
             if "monthly" in plan:
                 plan["monthly"] = money(plan["monthly"])
             form["payment_plan"] = json.dumps(plan)
@@ -539,7 +547,12 @@ class Onboarding:
                       for part in ("outdoor", "outside", "exterieur", "extérieure"))][:6]
         peers = source_hints(self.hass, (), (self._draft.get("energy"), self._draft.get("power")))
         def display(entities):
-            return "; ".join(f"{_name(self.hass, e)} ({e})" for e in entities) or "—"
+            names = []
+            for e in list(entities)[:4]:
+                state = self.hass.states.get(e)
+                unit = state.attributes.get("unit_of_measurement")
+                names.append(f"{_name(self.hass, e)} ({_safe(state.state)} {_safe(unit or '')})")
+            return "; ".join(names) or "—"
         used = set(self._draft.get("equipment", ())) | {self._draft.get(key) for key in
                     ("period", *REGIMES[self._draft["regime"]].categories)}
         return self._guide_form("extras", schema, user_input, errors=errors,
@@ -648,18 +661,24 @@ class Onboarding:
         mapped = json.loads(self._draft.get("period_map", "{}"))
         rates = REGIMES[self._draft["regime"]].categories
         return {
-            "devices": "; ".join(_name(self.hass, e) for e in self._draft.get("equipment", ())) or "—",
+            "devices": self._device_preview(),
             "tariff_sources": "; ".join(f"{cat.upper()}: {_name(self.hass, self._draft[cat])}"
                                         for cat in rates if cat in self._draft) or "—",
             "period_sensor": _name(self.hass, self._draft.get("period")) or "—",
             "period_mapping": "; ".join(f"{_exact_state(k)} → {v.upper()}" for k, v in mapped.items()) or "—",
             "schedule": "; ".join(schedule) or "—",
-            "history_selected": (f"{self._history_request['first'] or '…'} → {self._history_request['end']}"
+            "history_selected": (f"{self._history_request['first'] or '…'} → "
+                                 f"{date.fromisoformat(self._history_request['end']) - timedelta(days=1)}"
                                  if self._history_request else "—"),
             "history_available": self._history_preview["available"],
             "gateway": {"myelectricaldata": "MyElectricalData", "conso_api": "Conso API"}.get(
                 getattr(self, "_connection", {}).get("gateway"), "—") if self._draft["mode"] != "local" else "—",
         }
+
+    def _device_preview(self):
+        equipment = self._draft.get("equipment", ())
+        names = "; ".join(_name(self.hass, entity) for entity in equipment[:5])
+        return (names + (f" (+{len(equipment)-5})" if len(equipment) > 5 else "")) or "—"
 
 
 for _mode in MODES:

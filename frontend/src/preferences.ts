@@ -14,7 +14,7 @@ export interface Preferences {
   indicators: IndicatorMode;
 }
 const defaults: Preferences = {period:"week", unit:"€", fixed:true, labels:"auto", orientation:"auto", power:60,
-  devices:"bars", group:"device", rank:"cost", summary:[...blocks], appearance:{},
+  devices:"bars", group:"device", rank:"auto", summary:[...blocks], appearance:{},
   equipmentPeriod:"month", reliabilityPeriod:"week", indicators:"arrows"};
 function oneOf<T>(value: unknown, values: readonly T[], fallback: T): T {
   return values.includes(value as T) ? value as T : fallback;
@@ -38,7 +38,7 @@ export function sanitizePrefs(value: unknown): Preferences {
     equipmentPeriod: oneOf(p.equipmentPeriod,["day","week","month"],defaults.equipmentPeriod),
     reliabilityPeriod: oneOf(p.reliabilityPeriod,["week","month"],defaults.reliabilityPeriod),
     group: oneOf(p.group,["device","room","category"],defaults.group),
-    rank: oneOf(p.rank,["cost","energy","name"],defaults.rank),
+    rank: oneOf(p.rank,["auto","cost","energy","name"],defaults.rank),
     indicators: oneOf(p.indicators,["amounts","arrows","neutral"],defaults.indicators),
     summary: arrange(blocks,Array.isArray(p.summary) ? p.summary : undefined), appearance,
     custom: p.custom && validRange(p.custom) ? {start:p.custom.start,end:p.custom.end} : undefined,

@@ -187,7 +187,7 @@
         }
       },
       "general": {
-        "title": "Main consumption",
+        "title": "Measurement sources · Main meter",
         "description": "**Electricity bought from the grid** is what your utility meter measures, and is recommended for bill tracking. **Total household consumption** includes electricity generated and used at home. A cumulative meter (kWh) is preferred. If none is available, active power (W) can estimate energy use. If you choose both, they must cover the same scope.",
         "data": {
           "scope": "Electricity measured",
@@ -200,7 +200,7 @@
         }
       },
       "general_suggested": {
-        "title": "Main consumption",
+        "title": "Measurement sources · Main meter",
         "description": "**Electricity bought from the grid** is what your utility meter measures, and is recommended for bill tracking. **Total household consumption** includes electricity generated and used at home. A cumulative meter (kWh) is preferred. If none is available, active power (W) can estimate energy use. If you choose both, they must cover the same scope.\n\n- **Cumulative indexes**: {suggested_energy_en}\n- **Active power**: {suggested_power_en}\n\nThese candidates match the listed function, but their measurement scope still needs confirmation.\n\n<!-- {suggested_energy_fr} {suggested_power_fr} -->",
         "data": {
           "scope": "Electricity measured",
@@ -213,9 +213,10 @@
         }
       },
       "equipment": {
-        "title": "Equipment (optional)",
+        "title": "Measurement sources · Equipment (optional)",
         "description": "Energy: **{detected}** detected, **{compatible}** selectable. Check the devices you want or add their sensors manually. Select-all and clear-all apply when you submit this page.",
         "data": {
+          "back_to_meter": "Go to the previous step (without saving this page)",
           "from_energy": "Equipment already set up in Energy",
           "select_all": "Select all eligible equipment",
           "equipment": "Choose equipment manually",
@@ -223,7 +224,7 @@
         }
       },
       "contract": {
-        "title": "Electricity contract",
+        "title": "Rates and contract · Tariff type",
         "description": "Choose your contract's rate plan. You can add prices later.",
         "data": {
           "regime": "Rate plan"
@@ -248,38 +249,38 @@
       },
       "initial_prices_base": {
         "title": "Rates and subscription: Single rate — Base",
-        "description": "All fields are optional. To add rates, enter the supplier, date and tax-inclusive amounts. The standing charge is the fixed part of the contract. The monthly debit is the supplier’s payment, not your personal budget. Missing rates leave costs unknown. Without a monthly debit, a debit-based calculation is unavailable. The first day of the next cycle is not part of this cycle.",
+        "description": "All fields are optional. Your bill gives the tax-inclusive rates and billed consumption dates; your payment schedule gives the debits. Missing prices leave costs unknown.",
         "data": {
           "effective": "Effective date",
           "supplier": "Supplier",
           "confirm_ttc": "I confirm prices include all taxes and apply from the effective date",
           "eur_base": "Price per kWh: Base, incl. tax (€)",
-          "supplier_monthly": "Actual monthly debit by your supplier (€)",
-          "cycle_start": "Billing cycle starts",
-          "cycle_end": "First day of the next cycle",
-          "subscription_period": "Standing charge period",
+          "supplier_monthly": "Amount I pay each month (€)",
+          "cycle_start": "First day of my billing period",
+          "cycle_end": "Last day of my billing period",
+          "subscription_period": "Standing charge is quoted monthly or annually",
           "subscription_amount": "Fixed standing charge incl. tax (€)"
         }
       },
       "initial_prices_hphc": {
         "title": "Rates and subscription: Peak / off-peak",
-        "description": "All fields are optional. To add rates, enter the supplier, date and tax-inclusive amounts. The standing charge is the fixed part of the contract. The monthly debit is the supplier’s payment, not your personal budget. Missing rates leave costs unknown. Without a monthly debit, a debit-based calculation is unavailable. The first day of the next cycle is not part of this cycle.",
+        "description": "All fields are optional. Your bill gives the tax-inclusive rates and billed consumption dates; your payment schedule gives the debits. Missing prices leave costs unknown.",
         "data": {
           "effective": "Effective date",
           "supplier": "Supplier",
           "confirm_ttc": "I confirm prices include all taxes and apply from the effective date",
           "eur_hp": "Price per kWh: peak hours, incl. tax (€)",
           "eur_hc": "Price per kWh: off-peak hours, incl. tax (€)",
-          "supplier_monthly": "Actual monthly debit by your supplier (€)",
-          "cycle_start": "Billing cycle starts",
-          "cycle_end": "First day of the next cycle",
-          "subscription_period": "Standing charge period",
+          "supplier_monthly": "Amount I pay each month (€)",
+          "cycle_start": "First day of my billing period",
+          "cycle_end": "Last day of my billing period",
+          "subscription_period": "Standing charge is quoted monthly or annually",
           "subscription_amount": "Fixed standing charge incl. tax (€)"
         }
       },
       "initial_prices_tempo": {
         "title": "Rates and subscription: Tempo",
-        "description": "All fields are optional. To add rates, enter the supplier, date and tax-inclusive amounts. The standing charge is the fixed part of the contract. The monthly debit is the supplier’s payment, not your personal budget. Missing rates leave costs unknown. Without a monthly debit, a debit-based calculation is unavailable. The first day of the next cycle is not part of this cycle.",
+        "description": "All fields are optional. Your bill gives the tax-inclusive rates and billed consumption dates; your payment schedule gives the debits. Missing prices leave costs unknown.",
         "data": {
           "effective": "Effective date",
           "supplier": "Supplier",
@@ -290,20 +291,20 @@
           "eur_white_hc": "Price per kWh: White, off-peak, incl. tax (€)",
           "eur_red_hp": "Price per kWh: Red, peak, incl. tax (€)",
           "eur_red_hc": "Price per kWh: Red, off-peak, incl. tax (€)",
-          "supplier_monthly": "Actual monthly debit by your supplier (€)",
-          "cycle_start": "Billing cycle starts",
-          "cycle_end": "First day of the next cycle",
-          "subscription_period": "Standing charge period",
+          "supplier_monthly": "Amount I pay each month (€)",
+          "cycle_start": "First day of my billing period",
+          "cycle_end": "Last day of my billing period",
+          "subscription_period": "Standing charge is quoted monthly or annually",
           "subscription_amount": "Fixed standing charge incl. tax (€)"
         }
       },
       "extras": {
         "title": "Additional information",
-        "description": "The budget is your personal spending goal. Outdoor temperature helps compare weather periods. Comparison meters must cover the same scope as the main meter and are never added to its total. Everything is optional.\n\nCheck these suggestions: outdoor temperature {outdoor}; comparison meters {comparisons_suggested}. Without a budget, no personal spending target is tracked.",
+        "description": "Everything is optional. Comparison meters cover the same scope as the main meter without adding to its total.\n\n- **Outdoor temperature**: {outdoor}\n- **Comparisons**: {comparisons_suggested}",
         "data": {
           "temperature": "Outdoor temperature",
           "comparisons": "Other measurements for comparison",
-          "budget": "Monthly budget (EUR)"
+          "budget": "Monthly spending goal (€)"
         }
       },
       "review_local_grid_import_base": {
@@ -494,10 +495,15 @@
       "init": {
         "title": "Eleconomy options",
         "menu_options": {
-          "sources": "Mode and electrical sources",
+          "sources": "Mode and Enedis connection (full setup)",
+          "meter_only": "Electricity meter",
+          "equipment_names": "My device names",
+          "extras_only": "Budget and additional information",
+          "maintenance": "Diagnostics and maintenance",
           "equipment_only": "Equipment",
           "tariff_sources": "Tariff sources",
-          "finance_only": "Contract, rates and budget",
+          "finance_only": "My electricity contract",
+          "payments_only": "My payments",
           "advanced_only": "Advanced settings",
           "history_only": "Home Assistant historical recovery",
           "connect_existing": "Add Enedis to this installation"
@@ -706,12 +712,53 @@
           "change_period_source": "Go back to source selection"
         }
       },
+      "meter_only": {
+        "title": "Electricity meter",
+        "description": "Select the meter and active power for the measurement scope already configured. Use full setup to change the scope or mode. A replacement opens a new measurement epoch.",
+        "data": {
+          "energy": "Cumulative energy meter",
+          "power": "Active power sensor (W / kW)",
+          "confirm": "I confirm the measurements and their scope"
+        }
+      },
+      "equipment_names": {
+        "title": "My device names",
+        "description": "These names are used only in Eleconomy. Remove a row or empty its name to restore the Home Assistant name. Measurements and identities do not change.",
+        "data": { "aliases": "Custom device names" }
+      },
+      "extras_only": {
+        "title": "Budget and additional information",
+        "data": {
+          "temperature": "Outdoor temperature",
+          "comparisons": "Comparison measurements",
+          "budget": "Monthly spending goal (€)"
+        }
+      },
+      "maintenance": {
+        "title": "Diagnostics and maintenance",
+        "description": "In Devices & services → Eleconomy, open the entry menu (⋮) and choose Download diagnostics. The file is anonymized and is never sent automatically."
+      },
+      "payments_only": {
+        "title": "My payments",
+        "description": "Look up amounts and dates on the supplier’s payment schedule. Do not count the settlement as a fixed instalment. Mark an instalment paid only after it has been debited. Find the billed consumption period on your bill, not on the payment schedule.",
+        "data": {
+          "monthly": "Amount I pay each month (€)",
+          "billing_start": "First day of my billing period",
+          "billing_last_day": "Last day of my billing period",
+          "clear_billing": "Clear billing period dates",
+          "schedule": "Fixed instalment schedule",
+          "payments": "Actual payments and exceptions"
+        }
+      },
       "history_only": {
-        "title": "Recover Home Assistant history",
-        "description": "Latest statistic detected per source: **{available}**. Not detected or incompatible: **{unavailable}**. The first measurement and continuity are not established. The eligible import period also depends on sensor identity.\n\nLast request: **{done}/{total}** source-days scanned; **{covered}** with intervals, **{missing}** without intervals, **{unsupported}** unsupported sources/segments. Refresh in Reliability.",
+        "title": "Import or repair Home Assistant history",
+        "description": "Latest statistics detected (preview): **{available}**. Not detected or unsupported: **{unavailable}**. A detected date does not establish identity or continuity.\n\nLeave the selection empty to reread all eligible sources. Only attest continuity if the older statistics from the date entered belong to the same physical device and measurement scope, for example after a display name change. If in doubt, leave this field empty.\n\nLast request: {done}/{total} source-days scanned, {covered} with intervals, {missing} without intervals, {unsupported} unsupported sources or segments. See details in Reliability.",
         "data": {
           "history_range": "Range to import",
-          "history_start": "Custom start date"
+          "history_start": "Custom start date",
+          "history_sources": "Sources to reread (empty: all)",
+          "history_continuity": "Sources whose historical continuity I can attest to",
+          "history_continuity_start": "Earliest date I can attest to"
         }
       }
     },
@@ -738,7 +785,10 @@
       "scope_changed": "This mode tracks grid import. Select grid meters again; household load sensors were not carried over.",
       "offpeak_source": "Select a sensor for automatic methods or remove it for methods without a sensor.",
       "invalid_calendar": "Add valid non-overlapping windows. Start dates must differ and cannot be February 29.",
-      "invalid_history_range": "For a custom range, choose a date before today."
+      "invalid_history_range": "For a custom range, choose a date before today.",
+      "invalid_history_repair": "Check the selected sources and dates. To attest continuity, select a source to reread and a date before its registry boundary.",
+      "invalid_aliases": "Select each device at most once and keep names to 100 characters or fewer.",
+      "invalid_extras": "Check the comparison and temperature sensors and the spending goal."
     },
     "abort": {
       "not_admin": "Administrator access is required.",
@@ -785,6 +835,21 @@
         "tariff_sources": "Tariff sources",
         "calendar": "Off-peak schedule",
         "history": "Historical recovery"
+      }
+    },
+    "equipment_aliases": {
+      "fields": {
+        "entity": { "name": "Device" },
+        "name": { "name": "Name in Eleconomy" }
+      }
+    },
+    "instalment_schedule": {
+      "fields": {
+        "first": { "name": "First debit date" },
+        "day": { "name": "Day for later debits", "description": "Use the last day of the month when the month is shorter." },
+        "count": { "name": "Number of fixed instalments" },
+        "amount": { "name": "Scheduled amount per debit (€)" },
+        "balance_date": { "name": "Expected settlement date" }
       }
     },
     "payment_plan": {
@@ -872,7 +937,8 @@
     "payment_status": {
       "options": {
         "paid": "Paid",
-        "planned": "Planned"
+        "planned": "Planned",
+        "skipped": "Cancelled"
       }
     },
     "tempo_color": {

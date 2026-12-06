@@ -243,8 +243,9 @@ export class Curve extends LitElement {
     :host{display:block;min-width:0}.curve{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;margin-top:8px}
     .axis,.time{color:var(--secondary-text-color);font-size:.68rem;display:flex;justify-content:space-between}.axis{flex-direction:column;text-align:right}
     svg{width:100%;height:var(--econ-power-height,78px);overflow:visible;touch-action:pan-y}
-    .line{fill:none;stroke:var(--econ-accent,#14b8a6);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
-    .area{fill:var(--econ-accent,#14b8a6);opacity:.10}.point{fill:var(--econ-accent,#14b8a6)}
+    .line{fill:none;stroke:var(--econ-power-color,var(--econ-accent,#14b8a6));stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+    .area{fill:var(--econ-power-color,var(--econ-accent,#14b8a6));opacity:.10}
+    .point{fill:var(--econ-power-color,var(--econ-accent,#14b8a6))}
     .grid,.cursor{stroke:var(--divider-color,#b0b0b0);stroke-width:1}.cursor{stroke:var(--secondary-text-color);stroke-dasharray:3 2}
     .picker{color:var(--secondary-text-color);font-size:.75rem;display:flex;align-items:center;gap:6px;margin-top:7px}
     select{font:inherit;background:var(--card-background-color);color:var(--primary-text-color);max-width:100%;min-width:0;border:1px solid var(--divider-color);border-radius:6px;padding:4px}

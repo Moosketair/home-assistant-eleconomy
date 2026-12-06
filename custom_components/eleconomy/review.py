@@ -25,10 +25,13 @@ def _escape_text(value):
 
 
 def _exact_state(value):
-    # JSON notation makes otherwise indistinguishable states visible, without
-    # truncation or Markdown whitespace collapsing.
-    quoted = json.dumps(value, ensure_ascii=True).replace(" ", r"\u0020")
-    return _escape_text(quoted)
+    # Keep ordinary internal spaces readable; show any spaces which the HTML
+    # renderer would collapse. JSON also distinguishes literal backslashes,
+    # control characters, non-ASCII whitespace, and bidirectional marks.
+    special = {i for run in re.finditer(r"^ +| +$| {2,}", value) for i in range(*run.span())}
+    encoded = "".join(r"\u0020" if i in special else json.dumps(char, ensure_ascii=True)[1:-1]
+                      for i, char in enumerate(value))
+    return _escape_text(f'"{encoded}"')
 
 
 def _name(hass, entity):
@@ -74,10 +77,10 @@ def review_values(hass, draft, financial):
         optional = f"{missing} ({'facultatif' if fr else 'optional'})"
         later = "À compléter ultérieurement" if fr else "Can be added later"
         decimal, monthly = (",", "€/mois") if fr else (".", "€/month")
-        date_label = missing
-        if day:
+        def display_date(day):
             month = months[day.month - 1]
-            date_label = f"{day.day} {month} {day.year}" if fr else f"{month} {day.day}, {day.year}"
+            return f"{day.day} {month} {day.year}" if fr else f"{month} {day.day}, {day.year}"
+        date_label = display_date(day) if day else missing
         hours = (ranges.replace(":", " h ").replace("-", " – ").replace(",", " ; ") if fr
                  else ranges.replace("-", "–").replace(",", "; "))
         localized = {"energy": energy or missing, "power": power or missing, "temperature": temperature or optional,
@@ -87,8 +90,9 @@ def review_values(hass, draft, financial):
                       "annual": _amount(financial.get("annual_subscription"), 2, decimal,
                                         "€/an" if fr else "€/year", optional),
                       "payment": _amount(financial.get("supplier_monthly"), 2, decimal, monthly, optional),
-                      "billing": (f"{financial['cycle_start']} → {financial['cycle_end']}"
-                                  if financial.get("cycle_start") and financial.get("cycle_end") else optional),
+                       "billing": (f"{display_date(date.fromisoformat(financial['cycle_start']))} → "
+                                   f"{display_date(date.fromisoformat(financial['cycle_end']))}"
+                                   if financial.get("cycle_start") and financial.get("cycle_end") else optional),
                       "comparison_names": "; ".join(_name(hass, e) for e in draft.get("comparisons", ())) or optional,
                       "budget": _amount(draft.get("budget"), 2, decimal, monthly, optional)}
         localized.update({f"price_{key}": _amount(financial.get(f"eur_{key}"), 4, decimal, "€/kWh", later)
@@ -119,7 +123,7 @@ def review_summary(draft, financial, values):
                                       "hybrid": tr("Hybride", "Hybrid")}[mode]),
                 (tr("Périmètre", "Scope"),
                  tr("Consommation du logement", "Household consumption") if draft["scope"] == "site_load"
-                 else tr("Soutirage réseau", "Grid import"))]
+                  else tr("Électricité achetée au réseau", "Electricity bought from the grid"))]
         if mode != "enedis":
             rows.extend([(tr("Compteur général", "Main meter"), localized("energy")),
                          (tr("Puissance instantanée", "Instantaneous power"), localized("power"))])
@@ -180,7 +184,7 @@ def review_summary(draft, financial, values):
         section(tr("Récupération historique", "Historical recovery"), [
             (tr("Import Home Assistant", "Home Assistant import"),
              tr("Demandé", "Requested") if requested else tr("Non demandé", "Not requested")),
-            *([(tr("Période demandée (fin exclue)", "Requested period (end excluded)"), values["history_selected"])]
+            *([(tr("Période demandée (dernier jour inclus)", "Requested period (last day included)"), values["history_selected"])]
               if requested else []),
             (tr("Sources détectées (dernière statistique)", "Detected sources (latest statistic)"), values["history_available"]),
             (tr("Limite", "Limit"), tr("Première mesure et continuité non établies.",

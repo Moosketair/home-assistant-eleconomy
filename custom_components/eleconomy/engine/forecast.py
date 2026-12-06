@@ -12,41 +12,65 @@ from .tariffs import ONE_DAY, amount, date_value
 
 
 def plan_settings(raw):
-    if not isinstance(raw, dict) or raw.keys() - {"start", "end", "monthly", "payments", "budget"}:
+    if not isinstance(raw, dict) or raw.keys() - {"start", "end", "monthly", "payments", "budget", "schedule"}:
         raise ValueError("Invalid payment/budget fields")
+    schedule = raw.get("schedule")
     result = {}
     if raw.get("budget") not in (None, ""):
         result["budget"] = str(amount(raw["budget"]))
-    if not raw.get("start") and not raw.get("end"):
-        if "payments" in raw:
-            raise ValueError("Missing billing cycle")
-        if raw.get("monthly") not in (None, ""):
-            result["monthly"] = str(amount(raw["monthly"]))
-        return result
-    start, end = date_value(raw.get("start")), date_value(raw.get("end"))
-    if not 0 < (end - start).days <= 366:
-        raise ValueError("Invalid cycle length")
-    result.update(start=start.isoformat(), end=end.isoformat())
+    start = end = None
+    if raw.get("start") or raw.get("end"):
+        start, end = date_value(raw.get("start")), date_value(raw.get("end"))
+        if not 0 < (end - start).days <= 366:
+            raise ValueError("Invalid cycle length")
+        result.update(start=start.isoformat(), end=end.isoformat())
     if raw.get("monthly") not in (None, ""):
         result["monthly"] = str(amount(raw["monthly"]))
-    if "payments" not in raw:
+    generated = {}
+    if schedule is not None:
+        if not isinstance(schedule, dict) or set(schedule) - {"amount", "first", "day", "count", "balance_date"}:
+            raise ValueError("Invalid instalment schedule")
+        first = date_value(schedule.get("first"))
+        debit_day, count = schedule.get("day"), schedule.get("count")
+        if type(debit_day) is not int or type(count) is not int or not (1 <= debit_day <= 31 and 1 <= count <= 24):
+            raise ValueError("Invalid debit day or number of instalments")
+        fixed = str(amount(schedule.get("amount")))
+        balance_date = date_value(schedule["balance_date"]) if schedule.get("balance_date") else None
+        for i in range(count):
+            y, m = divmod((first.year * 12 + first.month - 1) + i, 12)
+            at = first if not i else date(y, m+1, min(debit_day, monthrange(y, m+1)[1]))
+            generated[at] = {"date": at.isoformat(), "status": "planned", "keep": False, "amount": fixed}
+        if balance_date is not None and balance_date <= max(generated):
+            raise ValueError("Settlement date cannot be a fixed instalment")
+        result.update(schedule={"amount": fixed, "first": first.isoformat(), "day": debit_day, "count": count,
+                                "balance_date": balance_date.isoformat() if balance_date else None},
+                      scheduled_fixed_total=str(amount(fixed)*count))
+    if schedule is None and "payments" not in raw:
         return result  # no supplied list is not proof of an empty payment plan
-    payments = raw["payments"]
+    if schedule is None and start is None:
+        raise ValueError("Missing billing cycle for legacy payments")
+    payments = raw.get("payments", [])
     if not isinstance(payments, list) or len(payments) > 366:
         raise ValueError("Invalid payment list")
     seen = set()
-    result["payments"] = []
+    records = dict(generated)
     for row in payments:
         if not isinstance(row, dict) or row.keys() - {"date", "status", "amount", "keep"}:
             raise ValueError("Invalid payment entry")
         at, status, value = date_value(row.get("date")), row.get("status"), row.get("amount")
         keep = row.get("keep", False)
-        if (at in seen or not start <= at < end or status not in ("paid", "planned")
+        in_range = ((first <= at and (balance_date is None or at < balance_date)) if schedule is not None
+                    else start <= at < end)
+        if (at in seen or not in_range or status not in (("paid", "planned", "skipped") if schedule is not None
+                                                       else ("paid", "planned"))
+                or (status == "skipped" and (at not in generated or keep or value is not None))
                 or type(keep) is not bool or (keep and status == "paid") or (value is None and status == "paid")):
             raise ValueError("Duplicate or incompatible payment")
         seen.add(at)
-        result["payments"].append({"date": at.isoformat(), "status": status, "keep": keep,
-                                   "amount": str(amount(value)) if value is not None else None})
+        records[at] = {"date": at.isoformat(), "status": status, "keep": keep,
+                       "amount": str(amount(value)) if value is not None else
+                       generated.get(at, {}).get("amount") if status == "planned" else None}
+    result["payments"] = [records[day] for day in sorted(records)] if schedule is not None else list(records.values())
     return result
 
 
@@ -60,6 +84,8 @@ def settlement(total, plan, as_of):
     plan_known = kept_known = paid_known = True
     for row in plan["payments"]:
         at = date.fromisoformat(row["date"])
+        if row["status"] == "skipped":
+            continue
         if row["status"] == "paid":
             if at > as_of:
                 paid_known = False
@@ -78,6 +104,11 @@ def settlement(total, plan, as_of):
             planned += Fraction(value)
             if row["keep"]:
                 kept += Fraction(value)
+    if "schedule" in plan:
+        out.update(confirmed_paid=paid if any(row["status"] == "paid" and date.fromisoformat(row["date"]) <= as_of
+                                              for row in plan["payments"]) else None,
+                   future_planned=planned if plan_known else None,
+                   unresolved_past=not paid_known)
     if not paid_known:
         return out
     out.update(paid=paid, planned=planned if plan_known else None, remaining_installments=count)

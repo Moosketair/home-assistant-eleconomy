@@ -76,8 +76,9 @@ export const icon = (value: string) => html`<ha-icon .icon=${value} aria-hidden=
 export const link = (tab: Tab, label: string) => html`<a class="button" href=${tabPath(tab)}>${label}</a>`;
 export const manageLink = (l: string, title?: string) =>
   html`<a class="button action" href="/config/integrations/integration/eleconomy">${title ?? tr(l,"Configurer dans Home Assistant","Configure in Home Assistant")}</a>`;
-export function tile(title: string, ico: string, body: unknown, accent = "", extra = nothing as unknown) {
-  return html`<section class="tile ${accent}"><header class="tile-heading"><h3>${icon(ico)}${title}</h3>${extra}</header>${body}</section>`;
+export function tile(title: string, ico: string, body: unknown, accent = "", extra = nothing as unknown, heading = true) {
+  return html`<section class="tile ${accent}" aria-label=${title}>${heading
+    ?html`<header class="tile-heading"><h3>${icon(ico)}${title}</h3>${extra}</header>`:nothing}${body}</section>`;
 }
 export const definitions = (items: [string, unknown][]) =>
   html`<dl>${items.map(([a,b]) => html`<dt>${a}</dt><dd>${b}</dd>`)}</dl>`;
@@ -97,12 +98,14 @@ export function observedBill(row: Row, l: string, zone: string, monthly = false,
   const total = fixed && row.total != null;
   const cost = total ? row.total : row.energy;
   const provisional = row.status === "provisional";
-  return html`<div class="amount">${precision(cost,"€",l,decimals)}</div>
-    <p class="secondary-value">${fmt(row.kwh,"kWh",l,decimals??2)}</p>
+  return html`<div class="amount">${cost==null?missing(l):precision(cost,"€",l,decimals)}</div>
+    ${row.kwh!=null?html`<p class="secondary-value">${fmt(row.kwh,"kWh",l,decimals??2)} ·
+      ${tr(l,"Consommation","Consumption")}${row.kwh_status==="partial"?html` (${labelOf("partial",l)})`:nothing}</p>`:
+      html`<p class="quiet">${tr(l,"Consommation indisponible","Consumption unavailable")}</p>`}
     <p class="quiet">${total ? tr(l,"Abonnement inclus","Subscription included") :
       cost != null ? tr(l,"Énergie seule","Energy only") : tr(l,"Total indisponible","Total unavailable")}
       ${provisional ? html`· ${monthly ? tr(l,"Aujourd’hui inclus · provisoire","Today included · provisional") :
-        tr(l,"En cours","In progress")}` : row.status !== "unavailable" ? html`· ${tr(l,"Données partielles","Incomplete data")}` : nothing}
+        tr(l,"En cours","In progress")}` : row.status === "partial" ? html`· ${tr(l,"Données partielles","Incomplete data")}` : nothing}
       ${row.estimated || row.quality?.startsWith("estimated") ? html`· ${tr(l,"Estimé","Estimated")}` : nothing}</p>
     ${row.through ? html`<small>${tr(l,"Relevés jusqu’à","Readings through")} ${clock(row.through,l,zone,true,true)}</small>` : nothing}
     <details><summary>${tr(l,"Détails","Details")}</summary>
@@ -156,16 +159,21 @@ export function tariff(live: Live, l: string, zone: string, decimals?: number, m
   const next = v.next_at ? Math.ceil((v.next_at - v.as_of) / 60_000_000) : 0;
   return html`<div class="chips">${v.regime ? chip(labelOf(v.regime,l)) : nothing}
       ${v.category && v.category !== v.regime ? chip(labelOf(v.category,l),tone[v.category]) : nothing}</div>
-    <div class=${`amount tariff-amount ${mode==="amounts"?v.price_level==="low"?"good":v.price_level==="high"?"bad":"":""}`}>${fmt(v.price_eur_per_kwh,"",l,decimals ?? 5)}${v.price_eur_per_kwh!=null ? html` <span class="nowrap">€/kWh</span>`:nothing}</div>
+    <div class=${`amount tariff-amount ${mode==="amounts"?v.price_level==="low"?"good":v.price_level==="high"?"bad":"":""}`}>${fmt(v.price_eur_per_kwh,"",l,decimals ?? 8)}${v.price_eur_per_kwh!=null ? html` <span class="nowrap">€/kWh</span>`:nothing}</div>
     <p class="quiet">${tr(l,"Prix TTC","Price incl. tax")}
       ${v.price_level==="low"?html`· <b class=${mode==="arrows"?"good":""}>↓ ${tr(l,"minimum du contrat","contract minimum")}</b>`:
         v.price_level==="high"?html`· <b class=${mode==="arrows"?"bad":""}>↑ ${tr(l,"maximum du contrat","contract maximum")}</b>`:nothing}</p>
+    ${v.category_origin === "sensor" ? html`<p class="quiet">${v.period_status === "persistent"
+      ? tr(l,"État conservé par Home Assistant, sans rapport récent","State retained by Home Assistant, no recent report")
+      : tr(l,"Capteur de tarif actif","Active tariff sensor")}</p>` : nothing}
+    ${v.category_origin === "manual_schedule" ? html`<p class="quiet">${tr(l,"Selon les horaires saisis, sans confirmation du capteur","From configured hours, not confirmed by the sensor")}</p>` : nothing}
+    ${v.category_conflict ? html`<p role="status">${tr(l,"Le capteur et le calendrier ne concordent pas.","The sensor and schedule disagree.")}</p>` : nothing}
     ${v.regime === "tempo" ? html`<div class="lines">
       <span>${tr(l,"Jour tarifaire","Tariff day")} ${civilDate(v.tempo_day,l)} · ${v.tempo_today ? chip(labelOf(v.tempo_today,l),tone[`${v.tempo_today}_hp`]) : missing(l)}</span>
       ${v.tempo_tomorrow ? html`<span>${tr(l,"Demain","Tomorrow")} · ${chip(labelOf(v.tempo_tomorrow,l),tone[`${v.tempo_tomorrow}_hp`])}</span>` : nothing}
       ${v.tempo_remaining?html`<span>${tr(l,"Jours restants","Days remaining")} · ${Object.entries(v.tempo_remaining)
         .map(([col,n])=>`${labelOf(col,l)} ${n}`).join(" · ")}</span>`:nothing}</div>` : nothing}
-    ${v.next_at && next > 0 ? html`<p class="secondary-value">${labelOf(v.next_category,l)} · ${clock(v.next_at,l,v.tariff_zone || zone)}
+    ${v.next_at && next > 0 ? html`<p class="secondary-value">${tr(l,"Prévu au calendrier","Scheduled")} · ${labelOf(v.next_category,l)} · ${clock(v.next_at,l,v.tariff_zone || zone)}
       ${v.regime==="tempo"?html`<small>Europe/Paris</small>`:nothing}
       <span class="quiet">(${Math.floor(next / 60)} h ${next % 60} min)</span></p>` : nothing}`;
 }
@@ -195,6 +203,8 @@ export function forecast(data: Forecast | null, l: string, decimals?: number) {
 }
 export function budget(data: Dashboard, l: string, decimals?: number, mode = "arrows", zone = "UTC") {
   const b = data.budget;
+  if(b.goal==null) return html`<p class="quiet">${tr(l,"Aucun objectif de dépenses mensuelles configuré.",
+    "No monthly spending goal configured.")}</p>`;
   const actual = data.observed.month;
   const tagged=(value:Row["total"], status:string, exceeded:string)=>{
     const color=status==="over"?"bad":status==="near"?"near":status==="under"?"good":"";
@@ -228,7 +238,7 @@ export function budget(data: Dashboard, l: string, decimals?: number, mode = "ar
 
 export type Display = "bars" | "list" | "ring";
 export type Group = "device" | "room" | "category";
-export type Rank = "cost" | "energy" | "name";
+export type Rank = "auto" | "cost" | "energy" | "name";
 export type Appearance = {name?: string; icon?: string; color?: string; hidden?: boolean};
 export const sourceName = (source: Source | undefined, l: string) => source?.name || tr(l,"Source historique","Historical source");
 const deviceColors = ["#14B8A6","#5288DB","#A78BFA","#3E9F9F","#7B8FDB"];
@@ -236,7 +246,7 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
   unit: Unit; view: Display; group?: Group; rank?: Rank; decimals?: number; limit?: number; filter?: string[];
   appearance?: Record<string, Appearance>; pick?: (id: string) => void; palette?: Record<string,string>; compact?:boolean;
 }) {
-  const {unit, view, decimals, group="device", rank="cost", filter = [], appearance = {}} = options;
+  const {unit, view, decimals, group="device", rank="auto", filter = [], appearance = {}} = options;
   const assetSources = new Map(context.sources.filter(s => s.role.startsWith("equipment:")).map(s => [s.scope,s]));
   const value = (row: Row | null, by: Rank) => num(by === "energy" ? row?.kwh : row?.energy);
   const rows = group === "device" ? Object.entries(data.devices).filter(([id]) => !appearance[id]?.hidden &&
@@ -251,7 +261,9 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
       id,row:r.summary,name:id,ico:group==="room" ? "mdi:floor-plan" : "mdi:tag-outline",
       color:options.palette?.base ?? tone.base,status:r.status,share:undefined,
     }));
-  rows.sort((a,b) => (rank === "name" ? 0 : (value(b.row,rank) ?? -Infinity) - (value(a.row,rank) ?? -Infinity)) || a.name.localeCompare(b.name,l));
+  const actualRank = rank==="auto" ? (unit==="€"&&rows.some(r=>num(r.row?.energy)!==null)?"cost":"energy") : rank;
+  rows.sort((a,b) => (actualRank === "name" ? 0 : (value(b.row,actualRank) ?? -Infinity) -
+    (value(a.row,actualRank) ?? -Infinity)) || a.name.localeCompare(b.name,l));
   const visible = rows.slice(0,options.limit ?? rows.length);
   const metric = unit === "€" ? "cost" : "energy";
   const max = Math.max(0, ...visible.map(r => value(r.row,metric) ?? 0));
@@ -269,9 +281,11 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
       ${options.pick && group === "device" ? html`<button @click=${() => options.pick!(r.id)}>${icon(r.ico)}${r.name}</button>` :
         html`<span class="wrap">${icon(r.ico)} ${r.name}</span>`}
       <div class="device-meta">
-        <b>${precision(value(r.row,metric),unit,l,decimals)}</b>
+         <b>${value(r.row,metric)===null?missing(l):precision(value(r.row,metric),unit,l,decimals)}</b>
         ${precision(unit === "€" ? r.row?.kwh : r.row?.energy,unit === "€" ? "kWh" : "€",l,decimals)}
-        ${r.status!=="complete" ? html`<small> · ${labelOf(r.status,l)}</small>` : nothing}
+         ${r.status!=="complete" ? html`<small> · ${labelOf(r.status,l)}</small>` : nothing}
+         ${!options.compact&&r.row?.expected_days?html`<small> · ${r.row.complete_days??0}/${r.row.expected_days}
+           ${tr(l,"jours avec coût complet","days with complete cost")}</small>`:nothing}
         ${num(r.share) !== null ? html`<br>${fmt(r.share,"%",l,2)} ${tr(l,"du logement","of home use")}` : nothing}</div>
       ${view === "bars" && max > 0 && value(r.row,metric) !== null ?
         html`<span class="meter" aria-hidden="true"><i style=${styleMap({width:`${value(r.row,metric)!/max*100}%`,background:r.color})}></i></span>` : nothing}
@@ -279,6 +293,8 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
   const inline=options.compact&&view!=="ring"?4:visible.length;
   if (!visible.length) return html`<p class="quiet">${tr(l,"Aucun équipement dans cette sélection.","No devices in this selection.")}</p>`;
   return html`
+    ${unit==="€"&&rank==="auto"&&actualRank==="energy"?html`<p class="quiet">${
+      tr(l,"Coûts indisponibles : classement par consommation","Costs unavailable: ranked by consumption")}</p>`:nothing}
     ${view === "ring" ? donut ? html`<div class="donut" style=${styleMap({background:donut})} aria-hidden="true"></div>
       <p class="quiet">${tr(l,"Anneau des parts de consommation attestées (gris : reste).","Verified consumption shares (grey: remaining share).")}</p>` :
       html`<p class="quiet">${tr(l,"Anneau indisponible : parts disjointes non démontrées.","Ring unavailable: disjoint shares not established.")}</p>` : nothing}
@@ -287,14 +303,25 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
       ${visible.slice(inline).map(device)}</details>`:nothing}`;
 }
 
-export function sourceList(context: Context, l: string, limit = 100) {
+export function sourceList(context: Context, l: string, limit = 100, includeMode = true) {
+  const validity: Record<string,string> = {
+    persistent: tr(l,"État persistant, pas de rapport récent","Persistent state, no recent report"),
+    reported: tr(l,"Rapport récent","Recent report"),
+    awaiting_report: tr(l,"En attente d’un rapport non restauré","Waiting for a non-restored report"),
+    expired: tr(l,"État trop ancien ou transition attendue","Expired state or expected transition"),
+    unmapped: tr(l,"État non associé","Unmapped state"),
+    unknown: tr(l,"État inconnu dans Home Assistant","Unknown state in Home Assistant"),
+    unavailable: tr(l,"Indisponible dans Home Assistant","Unavailable in Home Assistant"),
+    identity_changed: tr(l,"Identité à vérifier","Check source identity"),
+  };
   return html`${context.sources.slice(0,limit).map(s => html`<div class="source-line"><b>${sourceName(s,l)}</b>
-    ${chip(labelOf(s.status,l))}
-    ${s.last_report != null ? html`<small>${clock(s.last_report,l,context.zone,true)}</small>` : nothing}</div>`)}
+    ${chip(labelOf(s.status,l),s.status==="available"?"good":"bad")}
+    ${s.period_status ? html`<small>${validity[s.period_status]}</small>` : nothing}
+    ${s.last_report != null ? html`<small>${tr(l,"Dernier rapport","Last report")} · ${clock(s.last_report,l,context.zone,true)}</small>` : nothing}</div>`)}
     ${context.sources.length > limit ? html`<p class="quiet">+${context.sources.length-limit}</p>` : nothing}
-     <p class="quiet">${context.mode==="enedis"?tr(l,"Enedis · collecte locale en pause","Enedis · local collection paused"):
-       context.mode==="hybrid"?tr(l,"Hybride · voir l’état de la passerelle dans Fiabilité","Hybrid · see gateway status in Reliability"):
-       tr(l,"Local · Enedis non connecté","Local · Enedis not connected")}</p>`;
+     ${includeMode?html`<p class="quiet">${context.mode==="enedis"?tr(l,"Enedis · collecte locale en pause","Enedis · local collection paused"):
+        context.mode==="hybrid"?tr(l,"Hybride · voir l’état de la passerelle dans Fiabilité","Hybrid · see gateway status in Reliability"):
+        tr(l,"Local · Enedis non connecté","Local · Enedis not connected")}</p>`:nothing}`;
 }
 export function comparisonTable(days: ReliabilityDay[], context: Context, l: string) {
   const name = (epoch: number) => sourceName(context.sources.find(s => s.epoch === epoch),l);

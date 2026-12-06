@@ -187,7 +187,7 @@
         }
       },
       "general": {
-        "title": "Consommation générale",
+        "title": "Sources de mesure · Compteur général",
         "description": "**Électricité achetée au réseau** : celle que mesure le compteur électrique (Linky, par exemple). C’est le choix conseillé pour suivre les factures. **Consommation totale du logement** : elle inclut l’électricité produite et consommée sur place. Choisissez de préférence un compteur cumulé (kWh). À défaut, une puissance active (W) permet d’estimer l’énergie. Si vous choisissez les deux, ils doivent mesurer le même périmètre.",
         "data": {
           "scope": "Électricité mesurée",
@@ -200,7 +200,7 @@
         }
       },
       "general_suggested": {
-        "title": "Consommation générale",
+        "title": "Sources de mesure · Compteur général",
         "description": "**Électricité achetée au réseau** : celle que mesure le compteur électrique (Linky, par exemple). C’est le choix conseillé pour suivre les factures. **Consommation totale du logement** : elle inclut l’électricité produite et consommée sur place. Choisissez de préférence un compteur cumulé (kWh). À défaut, une puissance active (W) permet d’estimer l’énergie. Si vous choisissez les deux, ils doivent mesurer le même périmètre.\n\n- **Index cumulés** : {suggested_energy_fr}\n- **Puissance active** : {suggested_power_fr}\n\nCes candidats sont compatibles avec la fonction indiquée, mais leur périmètre reste à vérifier.\n\n<!-- {suggested_energy_en} {suggested_power_en} -->",
         "data": {
           "scope": "Électricité mesurée",
@@ -213,9 +213,10 @@
         }
       },
       "equipment": {
-        "title": "Équipements (facultatif)",
+        "title": "Sources de mesure · Équipements (facultatif)",
         "description": "Énergie : **{detected}** détectés, **{compatible}** sélectionnables. Cochez les équipements voulus ou ajoutez leurs capteurs manuellement. Les actions « tout » s’appliquent en validant cette page.",
         "data": {
+          "back_to_meter": "Revenir à l’étape précédente (sans valider cette page)",
           "from_energy": "Équipements déjà configurés dans Énergie",
           "select_all": "Sélectionner tous les équipements compatibles",
           "equipment": "Choisir des équipements manuellement",
@@ -223,7 +224,7 @@
         }
       },
       "contract": {
-        "title": "Contrat électrique",
+        "title": "Tarifs et contrat · Type de tarif",
         "description": "Choisissez le régime de votre contrat. Les prix peuvent être ajoutés plus tard.",
         "data": {
           "regime": "Régime tarifaire"
@@ -248,38 +249,38 @@
       },
       "initial_prices_base": {
         "title": "Tarifs et abonnement : Tarif unique — Base",
-        "description": "Tout est facultatif. Pour un barème, renseignez fournisseur, date et montants TTC. L’abonnement est la part fixe du contrat. La mensualité est le prélèvement du fournisseur, pas votre budget personnel. Sans prix, le coût des périodes concernées reste inconnu. Sans mensualité, le calcul basé sur les prélèvements est indisponible. Le premier jour du cycle suivant n’appartient pas au cycle saisi.",
+        "description": "Tout est facultatif. La facture indique les prix TTC et les dates de consommation facturée ; l’échéancier indique les prélèvements. Sans prix, le coût reste inconnu.",
         "data": {
           "effective": "Date d’effet",
           "supplier": "Fournisseur",
           "confirm_ttc": "Je confirme que les montants sont TTC et applicables à cette date",
           "eur_base": "Prix du kWh en Base TTC (€)",
-          "supplier_monthly": "Mensualité prélevée par le fournisseur (€)",
-          "cycle_start": "Début du cycle facturé",
-          "cycle_end": "Premier jour du cycle suivant",
-          "subscription_period": "Périodicité du fixe",
+          "supplier_monthly": "Montant que je paie chaque mois (€)",
+          "cycle_start": "Début de ma période de facturation",
+          "cycle_end": "Dernier jour de ma période de facturation",
+          "subscription_period": "Le prix de l’abonnement est indiqué par mois ou par an",
           "subscription_amount": "Prix fixe de l’abonnement TTC (€)"
         }
       },
       "initial_prices_hphc": {
         "title": "Tarifs et abonnement : Heures pleines / heures creuses",
-        "description": "Tout est facultatif. Pour un barème, renseignez fournisseur, date et montants TTC. L’abonnement est la part fixe du contrat. La mensualité est le prélèvement du fournisseur, pas votre budget personnel. Sans prix, le coût des périodes concernées reste inconnu. Sans mensualité, le calcul basé sur les prélèvements est indisponible. Le premier jour du cycle suivant n’appartient pas au cycle saisi.",
+        "description": "Tout est facultatif. La facture indique les prix TTC et les dates de consommation facturée ; l’échéancier indique les prélèvements. Sans prix, le coût reste inconnu.",
         "data": {
           "effective": "Date d’effet",
           "supplier": "Fournisseur",
           "confirm_ttc": "Je confirme les montants TTC et la date d’effet",
           "eur_hp": "Prix du kWh en heures pleines TTC (€)",
           "eur_hc": "Prix du kWh en heures creuses TTC (€)",
-          "supplier_monthly": "Mensualité prélevée par le fournisseur (€)",
-          "cycle_start": "Début du cycle facturé",
-          "cycle_end": "Premier jour du cycle suivant",
-          "subscription_period": "Périodicité du fixe",
+          "supplier_monthly": "Montant que je paie chaque mois (€)",
+          "cycle_start": "Début de ma période de facturation",
+          "cycle_end": "Dernier jour de ma période de facturation",
+          "subscription_period": "Le prix de l’abonnement est indiqué par mois ou par an",
           "subscription_amount": "Prix fixe de l’abonnement TTC (€)"
         }
       },
       "initial_prices_tempo": {
         "title": "Tarifs et abonnement : Tempo",
-        "description": "Tout est facultatif. Pour un barème, renseignez fournisseur, date et montants TTC. L’abonnement est la part fixe du contrat. La mensualité est le prélèvement du fournisseur, pas votre budget personnel. Sans prix, le coût des périodes concernées reste inconnu. Sans mensualité, le calcul basé sur les prélèvements est indisponible. Le premier jour du cycle suivant n’appartient pas au cycle saisi.",
+        "description": "Tout est facultatif. La facture indique les prix TTC et les dates de consommation facturée ; l’échéancier indique les prélèvements. Sans prix, le coût reste inconnu.",
         "data": {
           "effective": "Date d’effet",
           "supplier": "Fournisseur",
@@ -290,20 +291,20 @@
           "eur_white_hc": "Prix du kWh en Blanc, heures creuses TTC (€)",
           "eur_red_hp": "Prix du kWh en Rouge, heures pleines TTC (€)",
           "eur_red_hc": "Prix du kWh en Rouge, heures creuses TTC (€)",
-          "supplier_monthly": "Mensualité prélevée par le fournisseur (€)",
-          "cycle_start": "Début du cycle facturé",
-          "cycle_end": "Premier jour du cycle suivant",
-          "subscription_period": "Périodicité du fixe",
+          "supplier_monthly": "Montant que je paie chaque mois (€)",
+          "cycle_start": "Début de ma période de facturation",
+          "cycle_end": "Dernier jour de ma période de facturation",
+          "subscription_period": "Le prix de l’abonnement est indiqué par mois ou par an",
           "subscription_amount": "Prix fixe de l’abonnement TTC (€)"
         }
       },
       "extras": {
         "title": "Informations complémentaires",
-        "description": "Le budget est votre objectif personnel de dépenses. Une température extérieure sert à comparer les périodes météo. Les capteurs de comparaison mesurent le même périmètre que le compteur général et ne s’ajoutent jamais à son total. Tout est facultatif.\n\nÀ vérifier : température extérieure {outdoor} ; comparaisons {comparisons_suggested}. Sans budget, aucun objectif personnel n’est suivi.",
+        "description": "Tout est facultatif. Les capteurs de comparaison couvrent le même périmètre que le compteur général, sans s’ajouter à son total.\n\n- **Température extérieure** : {outdoor}\n- **Comparaisons** : {comparisons_suggested}",
         "data": {
           "temperature": "Température extérieure",
           "comparisons": "Autres mesures pour comparaison",
-          "budget": "Budget mensuel (EUR)"
+          "budget": "Objectif de dépenses mensuelles (€)"
         }
       },
       "review_local_grid_import_base": {
@@ -494,10 +495,15 @@
       "init": {
         "title": "Options Eleconomy",
         "menu_options": {
-          "sources": "Mode et sources électriques",
+          "sources": "Mode et connexion Enedis (parcours complet)",
+          "meter_only": "Compteur électrique",
+          "equipment_names": "Noms de mes équipements",
+          "extras_only": "Budget et informations complémentaires",
+          "maintenance": "Diagnostic et maintenance",
           "equipment_only": "Équipements",
           "tariff_sources": "Sources tarifaires",
-          "finance_only": "Contrat, tarifs et budget",
+          "finance_only": "Mon contrat d’électricité",
+          "payments_only": "Mes paiements",
           "advanced_only": "Réglages avancés",
           "history_only": "Récupération historique Home Assistant",
           "connect_existing": "Ajouter Enedis à cette installation"
@@ -706,12 +712,53 @@
           "change_period_source": "Revenir au choix de la source"
         }
       },
+      "meter_only": {
+        "title": "Compteur électrique",
+        "description": "Sélectionnez le compteur et la puissance active de votre périmètre actuel. Pour changer le périmètre ou le mode, utilisez le parcours complet. Remplacer un appareil ouvre une nouvelle époque de mesure.",
+        "data": {
+          "energy": "Compteur d’énergie cumulée",
+          "power": "Capteur de puissance active (W / kW)",
+          "confirm": "Je confirme les mesures et leur périmètre"
+        }
+      },
+      "equipment_names": {
+        "title": "Noms de mes équipements",
+        "description": "Ces noms sont propres à Eleconomy. Supprimez une ligne ou effacez son nom pour rétablir le nom Home Assistant. Les mesures et identités ne changent pas.",
+        "data": { "aliases": "Noms personnalisés" }
+      },
+      "extras_only": {
+        "title": "Budget et informations complémentaires",
+        "data": {
+          "temperature": "Température extérieure",
+          "comparisons": "Mesures de comparaison",
+          "budget": "Objectif de dépenses mensuelles (€)"
+        }
+      },
+      "maintenance": {
+        "title": "Diagnostic et maintenance",
+        "description": "Dans Appareils et services → Eleconomy, ouvrez le menu de l’entrée (⋮), puis choisissez Télécharger les diagnostics. Le fichier est anonymisé et aucun envoi n’est automatique."
+      },
+      "payments_only": {
+        "title": "Mes paiements",
+        "description": "Relevez le montant et les dates sur l’échéancier du fournisseur. Ne comptez pas la régularisation dans les prélèvements fixes. Indiquez une échéance comme réglée uniquement après débit. La période de consommation facturée figure sur la facture ; elle ne se déduit pas de l’échéancier.",
+        "data": {
+          "monthly": "Montant que je paie chaque mois (€)",
+          "billing_start": "Début de ma période de facturation",
+          "billing_last_day": "Dernier jour de ma période de facturation",
+          "clear_billing": "Retirer les dates de facturation",
+          "schedule": "Échéancier de prélèvements fixes",
+          "payments": "Versements effectués et exceptions"
+        }
+      },
       "history_only": {
-        "title": "Récupérer l’historique Home Assistant",
-        "description": "Dernière statistique détectée par source : **{available}**. Non détectées ou incompatibles : **{unavailable}**. La première mesure et la continuité ne sont pas établies. La période réellement importable dépend aussi de l’identité du capteur.\n\nDernière demande : **{done}/{total}** jours-source parcourus ; **{covered}** avec des intervalles, **{missing}** sans intervalle, **{unsupported}** sources/segments non exploitables. Actualisez dans Fiabilité.",
+        "title": "Importer ou réparer l’historique Home Assistant",
+        "description": "Dernières statistiques détectées (aperçu) : **{available}**. Non détectées ou non prises en charge : **{unavailable}**. Une date détectée n’est pas une preuve d’identité ni de continuité.\n\nSans sélection, toutes les sources admissibles sont relues. Ne confirmez une continuité que si les anciennes statistiques depuis la date indiquée appartiennent bien au même appareil et au même périmètre, par exemple après un simple changement de nom. En cas de doute, laissez ce champ vide.\n\nDernière demande : {done}/{total} jours-source parcourus, {covered} avec des intervalles, {missing} sans intervalle, {unsupported} sources ou segments non exploitables. Consultez le détail dans Fiabilité.",
         "data": {
           "history_range": "Étendue à importer",
-          "history_start": "Date personnalisée"
+          "history_start": "Date personnalisée",
+          "history_sources": "Sources à relire (vide : toutes)",
+          "history_continuity": "Sources dont je confirme la continuité historique",
+          "history_continuity_start": "Date de début dont je peux attester"
         }
       }
     },
@@ -738,7 +785,10 @@
       "scope_changed": "Le nouveau mode suit le réseau. Resélectionnez les capteurs de soutirage : ceux du logement n’ont pas été repris.",
       "offpeak_source": "Choisissez un capteur pour les méthodes automatiques, ou retirez-le pour les méthodes sans capteur.",
       "invalid_calendar": "Ajoutez des plages valides sans recouvrement. Les dates de début doivent être distinctes, hors 29 février.",
-      "invalid_history_range": "Choisissez une date antérieure à aujourd’hui pour la période personnalisée."
+      "invalid_history_range": "Choisissez une date antérieure à aujourd’hui pour la période personnalisée.",
+      "invalid_history_repair": "Vérifiez les dates et les sources sélectionnées. Pour confirmer une continuité, choisissez une source à relire et une date antérieure à la borne du registre.",
+      "invalid_aliases": "Sélectionnez chaque équipement au plus une fois et utilisez un nom de 100 caractères au maximum.",
+      "invalid_extras": "Vérifiez les sources de comparaison, la température et le montant de l’objectif."
     },
     "abort": {
       "not_admin": "Un accès administrateur est nécessaire.",
@@ -785,6 +835,21 @@
         "tariff_sources": "Sources tarifaires",
         "calendar": "Calendrier heures creuses",
         "history": "Récupération historique"
+      }
+    },
+    "equipment_aliases": {
+      "fields": {
+        "entity": { "name": "Équipement" },
+        "name": { "name": "Nom dans Eleconomy" }
+      }
+    },
+    "instalment_schedule": {
+      "fields": {
+        "first": { "name": "Date du premier prélèvement" },
+        "day": { "name": "Jour des prélèvements suivants", "description": "Si le mois est trop court, dernier jour du mois." },
+        "count": { "name": "Nombre de prélèvements fixes" },
+        "amount": { "name": "Montant annoncé par prélèvement (€)" },
+        "balance_date": { "name": "Date prévisionnelle de régularisation" }
       }
     },
     "payment_plan": {
@@ -872,7 +937,8 @@
     "payment_status": {
       "options": {
         "paid": "Réglée",
-        "planned": "Prévue"
+        "planned": "Prévue",
+        "skipped": "Annulée"
       }
     },
     "tempo_color": {

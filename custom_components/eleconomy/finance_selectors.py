@@ -3,11 +3,77 @@
 import json
 
 from homeassistant.helpers import selector
+from .engine.forecast import plan_settings
+from .engine.tariffs import ONE_DAY, date_value
 
 from .finance_fields import (hour_string, money, object_selector as _object, season_selector, seasonal_rows,
                              transition_minute)
 from .finance_flow import object_field
 from .onboarding import choices, entities
+
+
+def payments_fields():
+    text = selector.TextSelector()
+    date = selector.DateSelector()
+    return {
+        "monthly": text, "billing_start": date, "billing_last_day": date,
+        "clear_billing": selector.BooleanSelector(),
+        "schedule": _object("instalment_schedule", {
+            "first": date, "day": selector.NumberSelector({"min": 1, "max": 31, "mode": "box", "step": 1}),
+            "count": selector.NumberSelector({"min": 1, "max": 24, "mode": "box", "step": 1}),
+            "amount": text, "balance_date": date,
+        }, required=("first", "day", "count", "amount")),
+        "payments": _object("payments", {
+            "date": date, "status": choices(("paid", "planned", "skipped"), "payment_status"),
+            "amount": text, "keep": selector.BooleanSelector(),
+        }, multiple=True, label="date", required=("status",)),
+    }
+
+
+def payment_suggestions(settings):
+    stored = object_field(settings.get("finance_plan_form", {}).get("payment_plan"))
+    out = {k: v for k, v in stored.items() if k not in ("start", "end")}
+    if "start" in stored:
+        out["billing_start"] = stored["start"]
+    if "end" in stored:
+        out["billing_last_day"] = (date_value(stored["end"]) - ONE_DAY).isoformat()
+    return out
+
+
+def payment_changes(user_input, settings, today):
+    old_form = settings.get("finance_plan_form", {})
+    raw = object_field(old_form.get("payment_plan"))
+    if "monthly" in user_input:
+        monthly = user_input["monthly"]
+        if monthly in (None, ""):
+            raw.pop("monthly", None)
+        else:
+            raw["monthly"] = money(monthly)
+    if user_input.get("clear_billing"):
+        raw.pop("start", None)
+        raw.pop("end", None)
+    else:
+        for form_key, key in (("billing_start", "start"), ("billing_last_day", "end")):
+            if value := user_input.get(form_key):
+                day = date_value(value)
+                raw[key] = (day + ONE_DAY if key == "end" else day).isoformat()
+    if schedule := user_input.get("schedule"):
+        raw["schedule"] = {**schedule, "amount": money(schedule["amount"])}
+        for field in ("day", "count"):
+            if not float(schedule[field]).is_integer():
+                raise ValueError("Expected whole days and counts")
+            raw["schedule"][field] = int(schedule[field])
+    if "payments" in user_input:
+        raw["payments"] = []
+        for row in user_input["payments"]:
+            value = row.get("amount")
+            if row["status"] == "paid" and date_value(row["date"]) > today:
+                raise ValueError("Future instalment cannot be marked paid")
+            raw["payments"].append({**row, "amount": money(value) if value not in (None, "") else None})
+    return {
+        "finance_plan": plan_settings({**raw, "budget": old_form.get("budget")}),
+        "finance_plan_form": {**old_form, "payment_plan": json.dumps(raw)},
+    }
 
 
 def finance_selectors():

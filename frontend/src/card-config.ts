@@ -17,6 +17,7 @@ export const presets: Record<Model,{blocks:CardBlock[];tab:Tab;icon:string}> = {
   reliability:{blocks:["sources","comparison"],tab:"fiabilite",icon:"mdi:shield-check-outline"},
 };
 export type CardPeriod = "day" | "week" | "month" | "year";
+export const cardStyles = ["legacy","classic","premium","minimal","technical"] as const;
 export interface CardConfig {
   preset: Model; blocks: CardBlock[]; title: string; icon: string; period: CardPeriod; period_offset: number; summary_period: number;
   devices: string[]; device_view: Display; unit: Unit; subscription: boolean; graph: boolean;
@@ -24,11 +25,13 @@ export interface CardConfig {
   decimals: number | undefined; text_size: number; padding: number; gap: number; transparent: boolean;
   action: "none"|"navigate"; tab: Tab; refresh: number;
   indicators: IndicatorMode;
+  style: typeof cardStyles[number];
+  show_header: boolean; show_titles: boolean; show_secondary: boolean; compact: boolean;
 }
 const allowed = <T>(v: unknown, values: readonly T[], fallback: T): T => values.includes(v as T) ? v as T : fallback;
 const number = (v:unknown,min:number,max:number,fallback:number) =>
   typeof v === "number" && Number.isFinite(v) ? Math.min(max,Math.max(min,Math.round(v))) : fallback;
-export const paletteKeys = ["base","hp","hc","blue_hp","blue_hc","white_hp","white_hc","red_hp","red_hc","subscription","energy","kwh"];
+export const paletteKeys = ["base","hp","hc","blue_hp","blue_hc","white_hp","white_hc","red_hp","red_hc","subscription","energy","kwh","power"];
 export function configOf(raw:Record<string,unknown>):CardConfig {
   const preset = allowed(raw.preset,models,"consumption");
   const t = presets[preset];
@@ -52,5 +55,8 @@ export function configOf(raw:Record<string,unknown>):CardConfig {
     transparent:raw.transparent===true,action:allowed(raw.action,["none","navigate"],"none"),tab:allowed(raw.tab,tabs,t.tab),
     refresh:allowed(raw.refresh,[0,15,30,60,120,300],30),
     indicators:allowed(raw.indicators,["arrows","amounts","neutral"],"arrows"),
+    style:allowed(raw.style,cardStyles,"legacy"),
+    show_header:raw.show_header!==false,show_titles:raw.show_titles!==false,
+    show_secondary:raw.show_secondary!==false,compact:raw.compact===true,
   };
 }

@@ -18,12 +18,14 @@ export interface Row {
 export interface Source {
   role: string; scope: string; entity: string; kind: string; epoch: number;
   name: string; status: string; last_report: number | null;
+  period_status?: string; last_change?: number | null;
 }
 export interface Context {
   entry_id: string; today: string; zone: string; scope: string; sources: Source[];
   billing: Partial<Range>; retention_days: number; recorder_ok: boolean;
   mode?: "local"|"hybrid"|"enedis";
   rate_status?: "manual"|"available"|"unavailable"|"refused";
+  history_status?: string | null; history_attention?: number;
   thresholds: {absolute: Decimal; relative: Decimal; minimum: Decimal; consecutive: number};
 }
 export interface Curve {
@@ -53,6 +55,8 @@ export interface Live {
     season_day?: {start:number;end:number;category:string|null}[];
     price_level?: "low"|"high"|"neutral";
     tempo_remaining?: Record<string,number>;
+    category_origin?: "contract"|"sensor"|"tempo_calendar"|"manual_schedule"|null;
+    category_conflict?: boolean; period_status?: string;
   };
 }
 export interface Forecast {
@@ -63,6 +67,7 @@ export interface Forecast {
 export interface Settlement {
   status: string; settlement: Decimal; paid: Decimal; planned: Decimal; replacement: Decimal;
   rounding_balance: Decimal; remaining_installments: number|null;
+  confirmed_paid?:Decimal; future_planned?:Decimal; unresolved_past?:boolean;
 }
 export interface Dashboard {
   simulation_basis: string;
@@ -70,7 +75,8 @@ export interface Dashboard {
   today: Row; month: Forecast; year: Forecast; billing: Forecast|null; settlement: Settlement;
   budget: {goal: Decimal; actual: Decimal; remaining: Decimal; projected_overrun: Decimal;
     dated_goal:Decimal; dated_level:string; monthly_exceeded:boolean; projected_level:string};
-  plan: Partial<Range> & {monthly?: string; payments?: {date: string; status: string; amount: Decimal; keep: boolean}[]};
+  plan: Partial<Range> & {monthly?: string; payments?: {date: string; status: string; amount: Decimal; keep: boolean}[];
+    schedule?:{amount:string;first:string;day:number;count:number;balance_date:string|null};scheduled_fixed_total?:string};
 }
 export interface Equipment {
   devices: Record<string, Row>; metadata: Record<string, {room: string; category: string; parent: string|null; include: boolean}>;

@@ -2,10 +2,10 @@ import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { styleMap } from "lit/directives/style-map.js";
 import { Reads, Polls, ui } from "./client.ts";
-import { addDays, civilLabel, closedRange, labelOf, langOf, observedRange, rangeFor, resolutionFor, tabPath, tabs, tr } from "./model.ts";
+import { addDays, civilLabel, closedRange, labelOf, langOf, observedRange, rangeFor, resolutionFor, tabPath, tabs, tone, tr } from "./model.ts";
 import type { Context, Dashboard, Equipment, Hass, Live, Range, ReliabilityDay, Sample, Timeline } from "./model.ts";
 import { minuteOptions } from "./preferences.ts";
-import { cardBlocks, configOf, models, paletteKeys, presets } from "./card-config.ts";
+import { cardBlocks, cardStyles, configOf, models, paletteKeys, presets } from "./card-config.ts";
 import type { CardBlock, CardConfig, Model } from "./card-config.ts";
 import { analysisStyles, backgroundView, comparisonView } from "./analysis-view.ts";
 import type { Background, Comparison } from "./analysis-view.ts";
@@ -135,10 +135,10 @@ export class Card extends LitElement {
         <p class="quiet">${labelOf(data.settlement.status,l)} · ${tr(l,"À mensualité inchangée","With unchanged payments")}</p>`;
     };
     const body=key==="power"?wait(this.reads.read<Live>("live"),l,x=>power(x,this.reads.read<{samples:Sample[]}>("power").data?.samples??[],l,ctx.zone,c.summary_period,c.graph)):
-      key==="tariff"?wait(this.reads.read<Live>("live"),l,x=>tariff(x,l,ctx.zone,c.decimals,c.indicators)):
+      key==="tariff"?wait(this.reads.read<Live>("live"),l,x=>tariff(x,l,ctx.zone,c.decimals??(c.style==="legacy"?5:undefined),c.indicators)):
       key==="devices"?wait(this.reads.read<Equipment>("equipment"),l,x=>{
         const span=deviceRange(ctx.today,c);
-        return html`<p class="quiet">${civilLabel(span,l)}</p>
+         return html`${c.show_secondary?html`<p class="quiet">${civilLabel(span,l)}</p>`:nothing}
         ${devices(x,ctx,this.hass,l,{unit:c.unit,
           view:c.graph?c.device_view:"list",decimals:c.decimals,filter:c.devices,palette:c.palette,compact:true})}`;}):
       key==="history"?wait(this.reads.read<Timeline>("history"),l,x=>html`
@@ -149,7 +149,7 @@ export class Card extends LitElement {
       key==="historical_delta"?wait(this.reads.read<Comparison>("historical_delta"),l,x=>comparisonView(x,l,ctx.zone,c.indicators)):
       key==="background"?wait(this.reads.read<Background>("background"),l,x=>backgroundView(x,l)):
       wait(this.reads.read<Dashboard>("dashboard"),l,money);
-    return tile(tr(l,fr,en),ico,body,key==="forecast"?"forecast":"");
+    return tile(tr(l,fr,en),ico,body,key==="forecast"?"forecast":"",nothing,c.show_titles);
   }
   protected render() {
     const c=this.config,l=this.l;
@@ -157,14 +157,15 @@ export class Card extends LitElement {
     const result = this.hass?.user?.is_admin && this.hass.panels && !this.hass.panels.eleconomy
       ? {state:"not_found" as const} : this.reads.read<Context>("context");
     const clickable=c.action==="navigate"&&!this.preview&&result.state==="ready";
-    return html`<ha-card class=${c.transparent?"transparent":""} style=${styleMap({
+    return html`<ha-card class=${`${c.transparent?"transparent":""} ${c.style} ${c.compact?"compact":""}`} style=${styleMap({
       "--card-padding":`${c.padding}px`,"--card-gap":`${c.gap}px`,"--card-font":`${c.text_size}%`,
+      "--econ-power-color":c.palette.power,
     })} @click=${(e:MouseEvent)=>{
       if(!clickable||e.button!==0||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey||e.defaultPrevented)return;
       if(e.composedPath().some(x=>x instanceof Element&&x.matches("a,button,input,select,details,svg")))return;
       location.assign(tabPath(c.tab));
     }}>
-      <header class="card-title">${icon(c.icon)}<h2>${c.title || tr(l,...modelNames[c.preset])}</h2></header>
+       ${c.show_header?html`<header class="card-title">${icon(c.icon)}<h2>${c.title || tr(l,...modelNames[c.preset])}</h2></header>`:nothing}
       ${wait(result,l,ctx=>html`<div class=${`card-body ${c.columns}`}>${repeat(c.blocks,b=>b,b=>this.show(b,ctx,c))}</div>
         ${clickable?link(c.tab,`${tr(l,"Ouvrir Eleconomy","Open Eleconomy")} · ${tabsText(tabs.indexOf(c.tab),l)}`):nothing}`)}
     </ha-card>`;
@@ -175,12 +176,23 @@ export class Card extends LitElement {
       padding:var(--card-padding);font-size:var(--card-font);container-type:inline-size}
     ha-card.transparent{--ha-card-background:transparent;--ha-card-box-shadow:none;background:transparent}
     .card-title{display:flex;gap:7px;align-items:center;margin-bottom:5px;overflow-wrap:anywhere}
-    .card-title h2{margin:0;font-size:1.15em}.card-body{display:grid;min-width:0;gap:var(--card-gap)}
+     .card-title h2{margin:0;font-size:1.15em}.card-body{display:grid;min-width:0;gap:var(--card-gap)}
     .card-body.grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
     .tile{padding:4px 0;min-width:0;box-shadow:none;background:transparent;border:0;border-radius:0}
     .tile+.tile{border-top:1px solid var(--divider-color)}.tile-heading{margin-bottom:4px}.tile-heading h3{font-size:.95em}
     .amount{font-size:1.52em}.button{margin-top:4px}.secondary-value{margin-top:2px}
-    .quiet{line-height:1.35}.source-line,.device{margin-block:4px}.tile dl{margin-block:5px;gap:3px 8px}
+     .quiet{line-height:1.35}.source-line,.device{margin-block:4px}.tile dl{margin-block:5px;gap:3px 8px}
+     .classic .tile-heading h3{font-weight:500}
+     .premium .card-title{padding:7px 10px;border-inline-start:4px solid var(--econ-accent);
+       background:color-mix(in srgb,var(--econ-accent) 15%,transparent);border-radius:8px}
+     .premium .tile{padding:8px;background:color-mix(in srgb,var(--primary-text-color) 4%,transparent);border-radius:8px}
+     .minimal .card-title{font-size:.92em}.minimal .tile-heading h3{font-weight:500}
+     .minimal .chip{box-shadow:inset 2px 0 var(--econ-accent);background:var(--secondary-background-color,transparent)}
+     .minimal .card-body,.compact .card-body{gap:min(var(--card-gap),6px)}
+     .compact .tile{padding-block:2px}.compact .source-line,.compact .device{margin-block:2px}
+     .technical .amount,.technical dd{font-variant-numeric:tabular-nums}
+     .technical .tile{border:1px solid var(--divider-color);border-radius:4px;padding:6px}
+     .technical .chip{border:1px solid var(--divider-color);border-radius:4px}
     details{margin-top:4px}summary{min-height:24px;padding-block:3px}
     @container(max-width:205px){.tile-heading h3{gap:4px}.amount{font-size:1.30em}}
     @container(max-width:180px){dl{grid-template-columns:1fr;gap:2px}dd{text-align:start;margin-bottom:4px}
@@ -191,9 +203,10 @@ export class Card extends LitElement {
 
 type Field = {name:string;selector:object};
 export class CardEditor extends LitElement {
-  static properties = {hass:{},raw:{state:true}};
+  static properties = {hass:{},raw:{state:true},page:{state:true}};
   hass?:Hass;
   private raw:Record<string,unknown> = {};
+  private page="home";
   setConfig(config:Record<string,unknown>) {this.raw=config??{};}
   private get l(){return langOf(this.hass);}
   private emit(values:Record<string,unknown>) {
@@ -204,45 +217,70 @@ export class CardEditor extends LitElement {
     return {name:key,selector:{select:{mode:"dropdown",options:choices.map(([value,label])=>({value,label}))}}};
   }
   private form(fields: Field[],cfg:CardConfig,labels:Record<string,string>,data:Record<string,unknown>) {
-    return html`<ha-form .hass=${this.hass} .schema=${fields} .data=${data}
+    if (!fields.length) return nothing;
+    const shown=Object.fromEntries(fields.filter(x=>data[x.name]!==undefined).map(x=>[x.name,data[x.name]]));
+    return html`<ha-form .hass=${this.hass} .schema=${fields} .data=${shown}
       .computeLabel=${(field:Field)=>labels[field.name]??field.name} @value-changed=${(e:CustomEvent)=>{
         e.stopPropagation();
-        const values={...e.detail.value};
+         const values:Record<string,unknown>={};
+         for(const {name} of fields) if (JSON.stringify(shown[name])!==JSON.stringify(e.detail.value[name]))
+           values[name]=e.detail.value[name];
         if (values.preset && values.preset!==cfg.preset) {
           const next=configOf({preset:values.preset});
           Object.assign(values,{blocks:next.blocks,tab:next.tab,icon:next.icon});
         }
         for(const key of ["summary_period","refresh"]) if(typeof values[key]==="string")values[key]=Number(values[key]);
-        this.emit(values);
+         if (Object.keys(values).length) this.emit(values);
       }}></ha-form>`;
   }
   protected render() {
     const cfg=configOf(this.raw),l=this.l,t=(fr:string,en:string)=>tr(l,fr,en);
     const picker=(name:string,keys:string[],names:string[])=>this.options(name,keys.map((k,i)=>[k,names[i]]));
-    const basic:Field[]=[
+    const bool=(name:string):Field=>({name,selector:{boolean:{}}});
+    const home:Field[]=[
       picker("preset",[...models],models.map(m=>tr(l,...modelNames[m]))),
-      {name:"title",selector:{text:{}}},{name:"icon",selector:{icon:{}}},
+      picker("style",[...cardStyles],[t("Présentation existante","Existing presentation"),t("Classique","Classic"),
+        "Premium",t("Minimaliste","Minimal"),t("Technique","Technical")]),
+      bool("show_header"),
+      ...(cfg.show_header?[{name:"title",selector:{text:{}}},{name:"icon",selector:{icon:{}}}]:[]),
+    ];
+    const dated=cfg.blocks.some(b=>["history","historical_delta","devices"].includes(b));
+    const hasChart=cfg.blocks.some(b=>["history","devices","power"].includes(b));
+    const visuals:Field[]=[
+      ...(dated?[
       picker("period",["day","week","month","year"],["day","week","month","year"].map(k=>labelOf(k,l))),
-      {name:"period_offset",selector:{number:{min:0,max:24,step:1,mode:"box"}}},
-      picker("unit",["€","kWh"],["€","kWh"]),picker("columns",["list","grid"],[t("Liste","List"),t("Grille","Grid")]),
+      {name:"period_offset",selector:{number:{min:0,max:24,step:1,mode:"box"}}}]:[]),
+      ...(cfg.blocks.some(b=>["history","devices"].includes(b))?[picker("unit",["€","kWh"],["€","kWh"])]:[]),
+      ...(cfg.blocks.includes("devices")?[
       picker("device_view",["bars","ring","list"],[t("Barres horizontales","Horizontal bars"),t("Anneau","Ring"),t("Liste","List")]),
       {name:"devices",selector:{entity:{multiple:true,filter:[{domain:"sensor",device_class:["energy","power"]}]}}},
-      {name:"graph",selector:{boolean:{}}},{name:"subscription",selector:{boolean:{}}},
+      ]:[]),
+      ...(hasChart?[bool("graph")]:[]),
+      ...(cfg.unit==="€"&&cfg.blocks.some(b=>["history","today","month"].includes(b))?[bool("subscription")]:[]),
+      ...(cfg.graph&&cfg.blocks.includes("power")?[picker("summary_period",minuteOptions.map(String),minuteOptions.map(n=>n<60?`${n} min`:`${n/60} h`))]:[]),
+      ...(cfg.graph&&cfg.blocks.includes("history")?[
+        picker("labels",["auto","always","never"],[t("Automatique","Automatic"),t("Toujours","Always"),t("Jamais","Never")]),
+        picker("orientation",["auto","horizontal","tilted"],[t("Adaptative","Adaptive"),t("Horizontale","Horizontal"),t("Inclinée","Tilted")]),
+      ]:[]),
+    ];
+    const layout:Field[]=[picker("columns",["list","grid"],[t("Liste","List"),t("Grille","Grid")]),
+      bool("compact"),bool("show_titles"),bool("show_secondary")];
+    const appearance:Field[]=[
+      picker("indicators",["arrows","amounts","neutral"],[t("Flèches et pourcentages","Arrows and percentages"),t("Montants","Amounts"),t("Neutre","Neutral")]),
+      ...[["text_size",75,150],["padding",0,32],["gap",0,24]].map(([name,min,max])=>({name:String(name),selector:{number:{min,max,step:1,mode:"box"}}})),
+      bool("transparent"),
     ];
     const advanced:Field[]=[
-      picker("summary_period",minuteOptions.map(String),minuteOptions.map(n=>n<60?`${n} min`:`${n/60} h`)),
-      picker("labels",["auto","always","never"],[t("Automatique","Automatic"),t("Toujours","Always"),t("Jamais","Never")]),
-      picker("indicators",["arrows","amounts","neutral"],[t("Flèches et pourcentages","Arrows and percentages"),t("Montants","Amounts"),t("Neutre","Neutral")]),
-      picker("orientation",["auto","horizontal","tilted"],[t("Adaptative","Adaptive"),t("Horizontale","Horizontal"),t("Inclinée","Tilted")]),
       {name:"decimals",selector:{number:{min:0,max:6,step:1,mode:"box"}}},
-      ...[["text_size",75,150],["padding",0,32],["gap",0,24]].map(([name,min,max])=>({name:String(name),selector:{number:{min,max,step:1,mode:"box"}}})),
-      {name:"transparent",selector:{boolean:{}}},
       picker("action",["none","navigate"],[t("Aucune","None"),t("Ouvrir un onglet","Open a tab")]),
-      picker("tab",[...tabs],tabs.map((_,i)=>tabsText(i,l))),
+      ...(cfg.action==="navigate"?[picker("tab",[...tabs],tabs.map((_,i)=>tabsText(i,l)))]:[]),
       picker("refresh",["0","15","30","60","120","300"],[t("Pas d’actualisation périodique","No periodic refresh"),"15 s","30 s","60 s","2 min","5 min"]),
     ];
-    const labels={preset:t("Modèle de départ","Starting model"), title:t("Titre","Title"),icon:t("Icône","Icon"),period:t("Période","Period"),
-      period_offset:t("Recul historique/équipements (0 = période par défaut)","History/device offset (0 = default period)"),
+    const labels={preset:t("Modèle de départ","Starting model"),style:t("Style d’affichage","Display style"),
+      show_header:t("Afficher l’en-tête","Show header"),show_titles:t("Afficher les titres des éléments","Show item titles"),
+      show_secondary:t("Afficher les informations secondaires","Show secondary information"),compact:t("Affichage compact","Compact display"),
+      title:t("Titre","Title"),icon:t("Icône","Icon"),period:t("Période","Period"),
+      period_offset:t("Nombre de périodes à remonter (0 = actuelle)","Periods back (0 = current)"),
       unit:t("Unité","Unit"),columns:t("Organisation interne","Internal layout"),device_view:t("Présentation des équipements","Device presentation"),
       devices:t("Filtrer les équipements configurés","Filter configured devices"),graph:t("Afficher les graphiques","Show charts"),
       subscription:t("Inclure l’abonnement","Include subscription"),summary_period:t("Fenêtre de puissance","Power window"),
@@ -252,8 +290,31 @@ export class CardEditor extends LitElement {
       gap:t("Espacement des blocs (px)","Block gap (px)"),transparent:t("Fond transparent","Transparent background"),
       action:t("Action au clic","Tap action"),tab:t("Onglet ouvert","Target tab"),refresh:t("Actualisation rapide","Live refresh")};
     const data={...cfg,summary_period:String(cfg.summary_period),refresh:String(cfg.refresh)};
-    return html`${this.form(basic,cfg,labels,data)}
-      <details><summary>${t("Contenu et ordre","Content and order")}</summary>
+    const pages = {layout:t("Disposition","Layout"),content:t("Contenu et ordre","Content and order"),
+      charts:t("Graphiques et périodes","Charts and periods"),appearance:t("Apparence et couleurs","Appearance and colors"),
+      advanced:t("Réglages avancés","Advanced settings")};
+    const title=pages[this.page as keyof typeof pages];
+    const go=(page:string)=>{ this.page=page; void this.updateComplete.then(()=>{
+      this.renderRoot.querySelector<HTMLElement>(page==="home"?"nav button":"h3")?.focus();
+    }); };
+    const series=paletteKeys.filter(key=>cfg.graph && (
+      (key==="power"&&cfg.blocks.includes("power")) || (key==="base"&&cfg.blocks.includes("devices")) ||
+      (cfg.blocks.includes("history")&&(key==="kwh"?cfg.unit==="kWh":key==="energy"?cfg.unit==="€":
+        key==="subscription"?cfg.unit==="€"&&cfg.subscription:key!=="power"))
+    ));
+    const editColor=(key:string,value?:string)=>{
+      const palette={...(this.raw.palette && typeof this.raw.palette==="object"?this.raw.palette:{})} as Record<string,unknown>;
+      if(value) palette[key]=value;else delete palette[key];
+      this.emit({palette});
+    };
+    return html`${!title?html`${this.form(home,cfg,labels,data)}
+      <nav aria-label=${t("Réglages détaillés","Detailed settings")}>
+        ${Object.entries(pages).map(([id,label])=>html`<button type="button" @click=${()=>go(id)}>${label} ›</button>`)}
+      </nav>`:html`<button type="button" @click=${()=>go("home")}>${t("← Accueil","← Home")}</button><h3 tabindex="-1">${title}</h3>`}
+      ${this.page==="layout"?this.form(layout,cfg,labels,data):nothing}
+      ${this.page==="charts"?this.form(visuals,cfg,labels,data):nothing}
+      ${this.page==="advanced"?this.form(advanced,cfg,labels,data):nothing}
+      ${this.page==="content"?html`
       ${repeat([...cfg.blocks,...cardBlocks.filter(b=>!cfg.blocks.includes(b))],b=>b,(b,i)=>{
         const block=tr(l,blockNames[b][0],blockNames[b][1]);
         const contains=cfg.blocks.includes(b);
@@ -263,17 +324,22 @@ export class CardEditor extends LitElement {
           ${contains?html`<button aria-label="${t("Monter","Move up")} ${block}" ?disabled=${i===0} @click=${()=>move(-1)}>↑</button>
             <button aria-label="${t("Descendre","Move down")} ${block}" ?disabled=${i===cfg.blocks.length-1} @click=${()=>move(1)}>↓</button>`:nothing}
         </div>`;
-      })}</details>
-      <details><summary>${t("Réglages avancés","Advanced settings")}</summary>${this.form(advanced,cfg,labels,data)}</details>
-      <details><summary>${t("Couleurs du graphique","Chart colors")}</summary>
-        ${paletteKeys.map(key=>html`<div class="editor-row"><label>${labelOf(key,l)} <input type="color" .value=${cfg.palette[key]??"#14b8a6"}
-          @change=${(e:Event)=>this.emit({palette:{...cfg.palette,[key]:(e.target as HTMLInputElement).value}})}></label>
-          ${cfg.palette[key]?html`<button @click=${()=>{const p={...cfg.palette};delete p[key];this.emit({palette:p});}}>${t("Réinitialiser","Reset")}</button>`:nothing}</div>`)}
-      </details>`;
+       })}`:nothing}
+      ${this.page==="appearance"?html`${this.form(appearance,cfg,labels,data)}
+        ${series.length?html`<fieldset><legend>${t("Couleurs du graphique","Chart colors")}</legend>
+          ${series.map(key=>html`<div class="editor-row"><label class="color">${key==="power"?t("Puissance","Power"):labelOf(key,l)}
+            <input type="color" .value=${cfg.palette[key]??tone[key]??"#14b8a6"}
+              @change=${(e:Event)=>editColor(key,(e.target as HTMLInputElement).value)}></label>
+            ${cfg.palette[key]?html`<button type="button" @click=${()=>editColor(key)}>${t("Par défaut","Default")}</button>`:nothing}</div>`)}
+        </fieldset>`:nothing}`:nothing}`;
   }
   static styles=[common,css`
     :host{display:block;min-width:0}ha-form{display:block;margin-block:8px}
-    details{border:1px solid var(--divider-color,#aaa);border-radius:8px;padding:8px}
-    .editor-row{display:flex;gap:5px;align-items:center;margin-block:4px}.editor-row label{flex:1}
+     details{border:1px solid var(--divider-color,#aaa);border-radius:8px;padding:8px}
+     .editor-row{display:flex;gap:5px;align-items:center;margin-block:4px}.editor-row label{flex:1}
+     nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:7px}
+     nav button{text-align:start;min-height:44px}
+     .color{display:grid;grid-template-columns:1fr 54px;gap:8px;align-items:center}
+     .color input{width:50px;height:36px}
   `];
 }
