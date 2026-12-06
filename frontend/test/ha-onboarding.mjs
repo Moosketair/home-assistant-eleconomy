@@ -98,9 +98,12 @@ try {
   const rejectedForm = await rejected.json();
   assert.equal(rejectedForm.step_id, "connection");
   assert.equal(rejectedForm.errors.base, "invalid_remote");
+  await dialog.getByText(fr ? /Aucun secret saisi n’est réaffiché/ : /Entered credentials are not shown again/).waitFor();
   await checkGatewayLinks(true);
-  for (const field of await passwordFields.all()) {
-    assert.equal(await field.locator("input").inputValue(), "");
+  const maskedInputs = passwordFields.locator('input[type="password"]');
+  assert.equal(await maskedInputs.count(), 2);
+  for (const input of await maskedInputs.all()) {
+    assert.equal(await input.inputValue(), "");
   }
   await cancelFlow(connection);
   await startSetup();
