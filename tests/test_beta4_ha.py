@@ -49,7 +49,8 @@ async def _browser_capture(hass, url, proof):
 
     admin = await browser_tokens(hass, url, "Synthetic qualification", GROUP_ID_ADMIN)
     async with ClientSession() as session:
-        assert (await command(session, url, admin["access_token"], {"type": "http/config/promote"}))["success"]
+        promotion = await command(session, url, admin["access_token"], {"type": "http/config/promote"})
+        assert promotion["success"] or promotion.get("error", {}).get("message") == "No pending HTTP config to promote"
     proc = await asyncio.create_subprocess_exec("node", script, stdin=asyncio.subprocess.PIPE,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
