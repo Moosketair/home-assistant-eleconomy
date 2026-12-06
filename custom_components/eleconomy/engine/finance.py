@@ -176,6 +176,7 @@ def _recorder_prefix_allocation(db, day, proof, slices):
         _allocate(slices, ((proof["ranges"][0][0], proof["ranges"][-1][1], quantity),)),
         _allocate(slices, ((a, b, Decimal(v)) for a, b, v in cells if inside(a,b))),
         _allocate(slices, owned_halves),
+        _allocate(slices, ((a, b, Decimal(v)) for a, b, v in native.get("prefix_pricing", ()) if inside(a,b))),
     ]
     return max((c for c in candidates if sum(c[2].values(), ZERO) <= quantity),
                key=lambda c: (c[1], sum(c[2].values(), ZERO), c[0] is not None))
@@ -198,14 +199,15 @@ def _rate_fingerprint(slices):
     ]).encode()).hexdigest()
 
 
-def freeze_local(db, catalog, day, views):
+def freeze_local(db, catalog, day, views, *, skip_current=False):
     """Keep enough evidence for the last published value, not new profile data."""
     start, end = bounds(day, catalog.zone)
     slices = catalog.slices(day)
     fingerprint = _rate_fingerprint(slices)
     for view in views.values():
         total = view.get("total")
-        if not total or "epoch" not in total:
+        if (not total or "epoch" not in total or view.get("invalidated")
+                or skip_current and (view.get("frozen_allocation") or [None])[0] == fingerprint):
             continue
         cost, priced, cats, detail = _local_allocation(db, day, total, start, end, slices)
         view["frozen_allocation"] = [fingerprint, cost, priced, cats, detail]
@@ -282,11 +284,12 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
                       statistical_coverage_us=total.get("statistical_coverage", sum(b-a for a, b in ranges)
                                                         if total["origin"] == "statistics" else 0))
         official = total["quality"] == "consolidated" or total.get("kind") == "curve"
-        frozen = _frozen_allocation(source_day, slices) if result["pending"] else None
+        proof_changed = result["pending"] and not source_day.get("_proof_current")
+        frozen = _frozen_allocation(source_day, slices) if proof_changed else None
         # Official/curve corrections always invalidate the publication in the
         # same transaction. While retained, the evidence is still coherent.
-        allow_finance = not result["pending"] or official or frozen is not None
-        if result["pending"] and not official:
+        allow_finance = not proof_changed or official or frozen is not None
+        if proof_changed and not official:
             allocated = frozen or (None, ZERO, {}, {})
         elif total.get("kind") == "curve":
             # Even the flat-rate shortcut uses the exact total after all
@@ -730,8 +733,10 @@ class Finance:
     def rows(self, db, catalog, scope, start, end):
         if not 0 < (end-start).days <= 3660:
             raise ValueError("Finance range out of bounds")
-        raw = {label: {**(json.loads(payload) if payload else {}), "pending": bool(pending)}
-               for label, payload, pending in db.execute("""SELECT work.day,payload,generation<>done
+        stable = self.store._stable_work(db)
+        raw = {label: {**(json.loads(payload) if payload else {}), "pending": generation != done,
+                       "_proof_current": stable.get(label) == generation}
+               for label, payload, generation, done in db.execute("""SELECT work.day,payload,generation,done
                    FROM work LEFT JOIN daily ON daily.day=work.day AND scope=?
                    WHERE work.day>=? AND work.day<?""", (scope, start.isoformat(), end.isoformat()))}
         return [day_cost(db, catalog, day, scope, equipment=scope.startswith("equipment:"),

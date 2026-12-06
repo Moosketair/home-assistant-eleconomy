@@ -167,6 +167,20 @@ async def test_beta5_publish_live_notifications_and_browser(setup_ha):
                 "type": "eleconomy/ui", "view": "live",
             }))["result"]
             assert Decimal(live["power"]["value"]) == 144
+            entry, = hass.config_entries.async_entries("eleconomy")
+            for step, change in (
+                ("budget_only", {"budget":"60"}), ("payments_only", {"monthly":"150"}),
+            ):
+                options = hass.config_entries.options
+                ident = (await options.async_init(entry.entry_id))["flow_id"]
+                await options.async_configure(ident, {"next_step_id":step})
+                assert (await options.async_configure(ident, change))["type"] == "create_entry"
+                async with asyncio.timeout(3):
+                    while True:
+                        update = await socket.receive_json()
+                        if update.get("event", {}).get("kind") == "plan":
+                            break
+                assert update["event"]["entry_id"] == entry.entry_id
         if not captures:
             return
         promotion = await command(session, url, admin["access_token"], {"type": "http/config/promote"})

@@ -141,7 +141,10 @@ export class Bars extends LitElement {
          ${pick.day_us ? html`
            ${pick.statistical_coverage_us ? html`<span>${t("Intervalles statistiques","Statistical intervals")} :
              ${fmt(pick.statistical_coverage_us/pick.day_us*100,"%",this.lang,1)} · ${t("non vérifiés","unverified")}</span>` : nothing}
-           ${pick.coverage_us != null ? html`<span>${t("Couverture mesurée","Measurement coverage")} :
+           ${pick.coverage_us != null ? html`<span>${(pick.qualities??[pick.quality]).some(
+             quality=>quality==="consolidated"||quality==="estimated_curve")?
+               t("Couverture du total consolidé","Consolidated total coverage"):
+               t("Couverture mesurée","Measurement coverage")} :
              ${fmt(pick.coverage_us/pick.day_us*100,"%",this.lang,1)}</span>` : nothing}
            ${pick.direct_coverage_us != null && pick.direct_coverage_us !== pick.coverage_us ? html`<span>
              ${t("Mesures directes","Direct measurements")} : ${fmt(pick.direct_coverage_us/pick.day_us*100,"%",this.lang,1)}</span>` : nothing}

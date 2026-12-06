@@ -133,6 +133,9 @@ def test_recorder_prefix_reprices_real_halves_when_its_block_is_too_coarse(tmp_p
             assert "recorder_cells" not in row and "prefix_cells" in row
     contract(fin, "2026-12-05T05:30", prices={"base": ".30"})
     assert read(fin, DAY)["energy"] == Fraction(".80")
+    store.purge(point(DAY+timedelta(days=91), "12:00"))
+    assert not store.detail(DAY, "grid")["half"]
+    assert read(fin, DAY)["energy"] == Fraction(".80")
 
 
 @pytest.mark.parametrize("day", [date(2026, 3, 29), date(2026, 10, 25)])
@@ -262,6 +265,47 @@ def test_ordinary_manual_recalculation_keeps_complete_published_cost(tmp_path):
     result = read(fin,DAY)
     assert result["pending"] and result["total"] == Fraction("2.65")
     assert fin.history("grid",DAY,DAY+timedelta(days=1))["summary"]["total"] == Fraction("2.65")
+
+
+def test_price_correction_then_recalculation_keeps_the_new_cost(tmp_path):
+    store, fin, ids = build(tmp_path)
+    contract(fin, monthly="31")
+    epoch = ids["energy"]
+    assert store.import_day(epoch, DAY, "recorder", [Span(*bounds(DAY, PARIS), D("8.25"))])
+    store.recalculate(str(DAY))
+    assert read(fin, DAY)["total"] == Fraction("2.65")
+    contract(fin, prices={"base": ".30"}, monthly="31", correct=True)
+    assert read(fin, DAY)["total"] == Fraction("3.475")
+    store.queue_recalculation(str(DAY),str(DAY+timedelta(days=1)),point(DAY,"22:30"))
+    result = read(fin, DAY)
+    assert result["pending"] and result["total"] == Fraction("3.475")
+    assert store.recalculate(str(DAY))
+    result = read(fin, DAY)
+    assert not result["pending"] and result["total"] == Fraction("3.475")
+
+
+def test_recorder_append_after_live_keeps_snapshot_at_corrected_rate(tmp_path):
+    store, fin, ids = build(tmp_path)
+    contract(fin)
+    epoch = ids["energy"]
+    previous = [
+        Span(point(DAY, "05:01"), point(DAY, "05:12"), D(2)),
+        Span(point(DAY, "07:10"), point(DAY, "07:30"), D(5)),
+    ]
+    assert store.import_day(epoch, DAY, "recorder", previous)
+    store.ingest([(epoch, Reading(point(DAY, "07:00"), D(100))),
+                  (epoch, Reading(point(DAY, "07:20"), D(101)))])
+    store.recalculate(str(DAY))
+    assert read(fin,DAY)["energy"] == Fraction(".60")
+    contract(fin, prices={"base": ".30"}, correct=True)
+    assert read(fin,DAY)["energy"] == Fraction(".90")
+    assert store.import_day(epoch, DAY, "recorder", [
+        *previous, Span(point(DAY, "07:30"), point(DAY, "07:50"), D(3)),
+    ])
+    pending = read(fin, DAY)
+    assert pending["pending"] and pending["kwh"] == 3 and pending["energy"] == Fraction(".90")
+    assert store.recalculate(str(DAY))
+    assert read(fin, DAY)["energy"] == Fraction(".90")
 
 
 def test_today_and_history_make_progress_together(tmp_path):

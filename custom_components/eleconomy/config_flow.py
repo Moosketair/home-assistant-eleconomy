@@ -1001,6 +1001,7 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
                     if self._form_stale() or runtime is not self._runtime() or runtime.stopping.is_set():
                         return self.async_abort(reason="configuration_changed")
                     self.hass.config_entries.async_update_entry(self.config_entry, options=settings)
+                    runtime.notify("plan")
                     return self.async_create_entry(title="", data=None)
         return self.async_show_form(
             step_id="budget_only", errors=errors, last_step=True,
@@ -1042,6 +1043,7 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
                     self.hass.config_entries.async_update_entry(
                         self.config_entry, options={**self._previous, **changes},
                     )
+                    runtime.notify("plan")
                     return self.async_create_entry(title="", data=None)
         return self._payments_form(user_input if user_input is not None else payment_suggestions(self._previous), errors)
 

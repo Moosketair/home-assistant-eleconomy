@@ -56,6 +56,7 @@ def publication(payload, pending):
     if row.get("invalidated"):
         row = {}
     row.pop("frozen_allocation", None)
+    row.pop("_proof_current", None)
     return {**row, "pending": bool(pending)}
 
 
@@ -511,6 +512,7 @@ class Store:
                         epoch, day_at(span.start, self.zone).isoformat(),
                         day_at(span.end - 1, self.zone).isoformat(), span.start, span.end, str(span.value),
                     ))
+            self._freeze_before_append(db, days - invalidated, catalog)
             db.executemany(
                 "INSERT OR REPLACE INTO profiles VALUES (?,?,?,?,?,?)",
                 (key + (encode(profile),) for key, profile in profiles.items()),
@@ -768,6 +770,15 @@ class Store:
                 db.execute("""INSERT INTO historical_changes(day,epoch,origin,previous,updated,grain)
                                VALUES (?,?,?,?,?,?)""",
                            (label, epoch, origin, encode(decode(old_day)), encode(decode(new_day)), main_grain))
+            before, after = json.loads(old_day or "{}"), json.loads(new_day or "{}")
+            add_only = not tariff and any(
+                old and len(new) > len(old) and new[:len(old)] == old
+                for key in ("cells", "recorder_cells")
+                if (old := before.get(key)) and (new := after.get(key))
+            )
+            preserves = old_day is None or add_only
+            if preserves:
+                self._freeze_before_append(db, (label,), catalog)
             if bootstrap and first is not None and first < opened:
                 db.execute("UPDATE epochs SET opened=? WHERE id=?", (first, epoch))
             db.execute(f"DELETE FROM profiles WHERE day=? AND epoch=? AND origin=? AND {grain_filter}",
@@ -780,10 +791,7 @@ class Store:
                 db.execute("DELETE FROM finance_evidence WHERE day=? AND epoch=? AND origin=?", key_fin[:3])
                 if evidence:
                     db.execute("INSERT INTO finance_evidence VALUES (?,?,?,?,?)", (*key_fin, pack(evidence)))
-            previous_cells = json.loads(old_day).get("cells", []) if old_day and cells else []
-            appended = (bool(previous_cells) and not tariff and not archived
-                        and json.loads(new_day)["cells"][:len(previous_cells)] == previous_cells)
-            self._dirty(db, (label,), preserve=old_day is None or appended)
+            self._dirty(db, (label,), preserve=preserves)
             return finish("written", retained_value)
 
     def apply_official(self, rows: Iterable[OfficialDay], *, cursor_key: str = "",
@@ -925,8 +933,11 @@ class Store:
             if job.get("status") == "running":
                 return job
             args = (start or "", end or "9999")
+            stable = dict(db.execute(
+                "SELECT day,generation+1 FROM work WHERE day>=? AND day<? AND done=generation", args,
+            ))
             asked = db.execute("UPDATE work SET generation=generation+1 WHERE day>=? AND day<?", args).rowcount
-            job = {"start": start, "end": end, "requested_at": at, "scheduled_days": asked}
+            job = {"start": start, "end": end, "requested_at": at, "scheduled_days": asked, "unchanged": stable}
             if not asked:
                 job["completed_at"] = at
             self._set(db, "maintenance_rebuild", dump(job))
@@ -934,6 +945,7 @@ class Store:
 
     def _maintenance_status(self, db):
         job = json.loads(self._setting(db, "maintenance_rebuild") or "{}")
+        job.pop("unchanged", None)
         global_pending = db.execute("SELECT count(*) FROM work WHERE done<generation").fetchone()[0]
         if job:
             job["remaining_days"] = 0 if job.get("completed_at") else db.execute(
@@ -947,6 +959,31 @@ class Store:
     def maintenance_status(self):
         with self.transaction(write=False) as db:
             return self._maintenance_status(db)
+
+    def _stable_work(self, db):
+        return json.loads(self._setting(db, "maintenance_rebuild") or "{}").get("unchanged", {})
+
+    def _freeze_before_append(self, db, labels, catalog):
+        """Publish the current price of unchanged proof before that proof grows."""
+        if not labels:
+            return
+        stable = self._stable_work(db)
+        for label in labels:
+            state = db.execute("SELECT generation,done FROM work WHERE day=?", (label,)).fetchone()
+            if state is None or (state[0] != state[1] and stable.get(label) != state[0]):
+                continue
+            if catalog is None:
+                catalog = catalog_from(db, self.zone)
+            if not catalog.contracts:
+                return
+            from .finance import freeze_local
+
+            rows = dict(db.execute("SELECT scope,payload FROM daily WHERE day=?", (label,)))
+            views = {scope: json.loads(value) for scope, value in rows.items()}
+            freeze_local(db, catalog, date.fromisoformat(label), views, skip_current=True)
+            db.executemany("UPDATE daily SET payload=? WHERE day=? AND scope=?",
+                           ((packed, label, scope) for scope, value in views.items()
+                            if (packed := dump(value)) != rows[scope]))
 
     @staticmethod
     def _calculate(day_bounds, raw, official, rules, mode, managed=False, remote_epochs=(),
@@ -1126,6 +1163,7 @@ class Store:
                     "SELECT 1 FROM work WHERE done<generation AND day>=? AND day<? LIMIT 1",
                     (job["start"] or "", job["end"] or "9999"),
                 ).fetchone():
+                    job.pop("unchanged", None)
                     self._set(db, "maintenance_rebuild", dump({**job, "completed_at": now}))
         if published is not None:
             published.extend(done)
@@ -1218,10 +1256,29 @@ class Store:
                         slices = catalog.slices(date.fromisoformat(key[0]))
                         if len(slices) == 1 and not slices[0][2].segment:
                             continue  # daily profile suffices, no duplicate monetary evidence
+                        prefix = []
+                        coarse = None
+                        if key[2] == "recorder":
+                            raw = db.execute("""SELECT bucket,payload FROM profiles WHERE day=? AND epoch=?
+                                                AND origin='recorder' AND grain='day'""", key[:2]).fetchone()
+                            if raw:
+                                coarse = json.loads(raw[1])
+                        prefix_ranges = (coarse or {}).get("prefix", {}).get("ranges", ())
                         for _, _, _, payload in rows:
                             profile = decode(payload)
                             if profile.covered and profile.amount > ZERO:
-                                add_evidence(group, slices, profile.ranges[0][0], profile.ranges[-1][1], profile.amount)
+                                left, right = profile.ranges[0][0], profile.ranges[-1][1]
+                                add_evidence(group, slices, left, right, profile.amount)
+                                if any(a <= left < right <= b for a,b in prefix_ranges):
+                                    prefix.append((left,right,profile.amount))
+                        if prefix:
+                            # The whole Recorder archive may include discarded
+                            # overlaps. Keep a second proof only for the actual
+                            # selected prefix, compacted at economic boundaries.
+                            coarse["prefix_pricing"] = compact(prefix, slices, ())
+                            db.execute("""UPDATE profiles SET payload=? WHERE day=? AND epoch=?
+                                          AND origin='recorder' AND grain='day' AND bucket=?""",
+                                       (dump(coarse), *key[:2], raw[0]))
                         if group and group != evidence_row(db, *key, "spans"):
                             yield (*key, "halves", pack(group))
 
@@ -1238,13 +1295,16 @@ class Store:
     def day(self, day: date, scope: str, *, db=None) -> dict | None:
         with self.transaction(write=False) if db is None else nullcontext(db) as db:
             row = db.execute(
-                """SELECT payload,generation<>done FROM work LEFT JOIN daily
+                   """SELECT payload,generation,done FROM work LEFT JOIN daily
                    ON daily.day=work.day AND daily.scope=? WHERE work.day=?""",
                 (scope, day.isoformat()),
             ).fetchone()
-            if row is None or (row[0] is None and not row[1]):
+            if row is None or (row[0] is None and row[1] == row[2]):
                 return None
-            return {**(json.loads(row[0]) if row[0] else {}), "pending": bool(row[1])}
+            published = {**(json.loads(row[0]) if row[0] else {}), "pending": row[1] != row[2]}
+            if published["pending"] and self._stable_work(db).get(day.isoformat()) == row[1]:
+                published["_proof_current"] = True
+            return published
 
     def history(self, scope: str, start: date, end: date) -> dict[str, dict]:
         if not 0 < (end - start).days <= 3660:

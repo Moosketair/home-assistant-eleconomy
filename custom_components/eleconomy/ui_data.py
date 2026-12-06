@@ -265,7 +265,7 @@ def _timeline_rows(rows, resolution):
         groups = {}
         for row in rows:
             groups.setdefault(row["day"][:7], []).append(row)
-            output = [chart_row({**_summary(group),
+        output = [chart_row({**_summary(group),
                              "coverage_us": sum(r["coverage_us"] for r in group),
                              "direct_coverage_us": sum(r["direct_coverage_us"] for r in group),
                              "statistical_coverage_us": sum(r["statistical_coverage_us"] for r in group),
