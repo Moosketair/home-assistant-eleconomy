@@ -183,7 +183,8 @@ export class Bars extends LitElement {
 }
 
 export class Curve extends LitElement {
-  static properties = {samples: {}, lang: {}, zone: {}, minutes: {}, end: {}, selected: {state: true}};
+  static properties = {samples: {}, lang: {}, zone: {}, minutes: {}, end: {}, selected: {state: true}, picker:{}};
+  picker = true;
   samples: Sample[] = [];
   minutes = 60;
   end?: number;
@@ -233,11 +234,11 @@ export class Curve extends LitElement {
         <circle class="point" cx=${x(current)} cy=${y(current)} r="3.5"/>`:nothing}
       </svg></div>
       <div class="time">${[right-span,right-span/2,right].map(at=>html`<span>${clock(at,this.lang,this.zone)}</span>`)}</div>
-      <label class="picker">${tr(this.lang,"Relevé", "Sample")}
+       ${this.picker?html`<label class="picker">${tr(this.lang,"Relevé", "Sample")}
         <select @change=${(e: Event) => this.selected = Number((e.target as HTMLSelectElement).value)} .value=${current?String(current.at):""}>
           <option value="" disabled .selected=${!current}>${tr(this.lang,"Aucun relevé ici","No reading here")}</option>
           ${repeat(samples, p => p.at, p => html`<option value=${p.at} .selected=${p === current}>${describe(p)}</option>`)}
-        </select></label>`;
+         </select></label>`:nothing}`;
   }
   static styles = css`
     :host{display:block;min-width:0}.curve{display:grid;grid-template-columns:auto minmax(0,1fr);gap:6px;margin-top:8px}

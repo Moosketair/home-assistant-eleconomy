@@ -19,7 +19,7 @@ function call<T>(hass: Hass, user: string, key: string, message: object): Promis
 
 /** Separate live/slow lanes. New keys or identities invalidate unfinished reads. */
 export class Reads {
-  private lanes = new Map<string, {key: string; result: Result<unknown>; busy?: boolean}>();
+  private lanes = new Map<string, {key: string; result: Result<unknown>; busy?: boolean; again?: boolean}>();
   private userKey = "";
   private connection?: object;
   private hass?: Hass;
@@ -50,8 +50,12 @@ export class Reads {
     if (!hass?.user?.is_admin || hass.connected === false) return;
     const key = JSON.stringify(message);
     const old = this.lanes.get(name);
-    if (old?.key === key && (old.busy || !refresh)) return old.result.data as T | undefined;
-    const lane = {key, result: old?.key === key && old.result.state === "ready" ? old.result : {state: "loading"} as Result<T>, busy: true};
+    if (old?.key === key && (old.busy || !refresh)) {
+      if (old.busy && refresh) old.again = true;
+      return old.result.data as T | undefined;
+    }
+    const lane = {key, result: old?.key === key && old.result.state === "ready" ? old.result : {state: "loading"} as Result<T>,
+      busy: true, again: false};
     this.lanes.set(name, lane);
     this.redraw();
     try {
@@ -69,21 +73,85 @@ export class Reads {
       }
     } finally {
       lane.busy = false;
-      if (this.lanes.get(name) === lane) this.redraw();
+      if (this.lanes.get(name) === lane) {
+        this.redraw();
+        if (lane.again && lane.result.state !== "denied" && lane.result.state !== "not_found")
+          void this.load(name,message,true);
+      }
     }
   }
 }
 
 export const ui = (view: string, props: object = {}) => ({type: "eleconomy/ui", view, ...props});
 
+export type Change = {entry_id:string; kind:"live"|"days"|"plan"; days?:string[]};
+type Listener = (change: Change)=>void;
+type Subscription = {listeners:Set<Listener>; stop?:()=>void};
+const signals = new WeakMap<object, Map<string,Subscription>>();
+
+function listen(hass: Hass, user: string, listener: Listener) {
+  const c = hass.connection;
+  if (!c.subscribeMessage) return ()=>{};
+  const list = signals.get(c) ?? new Map<string,Subscription>();
+  signals.set(c,list);
+  let state = list.get(user);
+  if (!state) {
+    const group:Subscription = {listeners:new Set()};
+    list.set(user,group);
+    state = group;
+    void c.subscribeMessage<Change>(event=>{
+      for (const f of group.listeners) f(event);
+    }, {type:"eleconomy/subscribe"}).then(stop=>{
+      if (!group.listeners.size) stop();
+      else group.stop=stop;
+    }).catch(()=>{ /* polling remains available with older HA/integration */ });
+  }
+  state.listeners.add(listener);
+  return ()=>{
+    state.listeners.delete(listener);
+    if (state.listeners.size) return;
+    list.delete(user);
+    state.stop?.();
+  };
+}
+
 export class Polls {
   private live?: number;
   private slow?: number;
-  start(livePeriod: number, slowPeriod: number, onLive: () => void, onSlow: () => void) {
-    this.stop();
+  private render?: number;
+  private onVisible = ()=>{};
+  private unlisten?:()=>void;
+  private key?:string;
+  private connection?:object;
+  private listener:Listener=()=>{};
+  private dispatch:Listener = change=>{ if (!document.hidden) this.listener(change); };
+  sync(hass?:Hass) {
+    const key=hass?.user?.is_admin && hass.connected!==false ? hass.user.id : undefined;
+    if (this.key===key && this.connection===hass?.connection) return;
+    this.unlisten?.();
+    this.key=key;
+    this.connection=hass?.connection;
+    this.unlisten=key && hass ? listen(hass,key,this.dispatch) : undefined;
+  }
+  start(livePeriod: number, slowPeriod: number, onLive: () => void, onSlow: () => void,
+        listener:Listener, redraw:()=>void) {
+    this.clearTimers();
+    this.listener=listener;
     const visible = (run: () => void) => () => { if (!document.hidden) run(); };
+    this.onVisible=visible(onSlow);
+    document.addEventListener("visibilitychange",this.onVisible);
     if (livePeriod) this.live = window.setInterval(visible(onLive), livePeriod * 1000);
     if (slowPeriod) this.slow = window.setInterval(visible(onSlow), slowPeriod * 1000);
+    this.render=window.setInterval(visible(redraw),15_000);
   }
-  stop() { window.clearInterval(this.live); window.clearInterval(this.slow); }
+  private clearTimers() {
+    window.clearInterval(this.live);
+    window.clearInterval(this.slow);
+    window.clearInterval(this.render);
+    document.removeEventListener("visibilitychange",this.onVisible);
+  }
+  stop() {
+    this.clearTimers();
+    this.sync();
+  }
 }

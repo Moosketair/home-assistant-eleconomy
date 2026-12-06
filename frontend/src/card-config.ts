@@ -27,6 +27,7 @@ export interface CardConfig {
   indicators: IndicatorMode;
   style: typeof cardStyles[number];
   show_header: boolean; show_titles: boolean; show_secondary: boolean; compact: boolean;
+  show_power_picker: boolean; font_size?:number; palette_theme:string[];
 }
 const allowed = <T>(v: unknown, values: readonly T[], fallback: T): T => values.includes(v as T) ? v as T : fallback;
 const number = (v:unknown,min:number,max:number,fallback:number) =>
@@ -58,5 +59,8 @@ export function configOf(raw:Record<string,unknown>):CardConfig {
     style:allowed(raw.style,cardStyles,"legacy"),
     show_header:raw.show_header!==false,show_titles:raw.show_titles!==false,
     show_secondary:raw.show_secondary!==false,compact:raw.compact===true,
+    show_power_picker:raw.show_power_picker!==false,
+    font_size:typeof raw.font_size==="number"?number(raw.font_size,10,28,14):undefined,
+    palette_theme:paletteKeys.filter(key=>Array.isArray(raw.palette_theme)&&raw.palette_theme.includes(key)),
   };
 }

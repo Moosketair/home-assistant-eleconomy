@@ -10,6 +10,8 @@ export interface Row {
   open?: boolean; through?: number|null; closed_total?: Decimal; includes_today?: boolean; estimated?: boolean;
   origin?: string; origins?: string[]; qualities?: string[]; pending?: boolean;
   coverage_us?: number; day_us?: number; expected_days?: number; complete_days?: number;
+  direct_coverage_us?:number; statistical_coverage_us?:number;
+  priced_kwh?:Decimal; unpriced_kwh?:Decimal; index_difference_kwh?:Decimal; index_status?:string;
   energy_complete_days?: number; subscription_complete_days?: number; subscription_complete?: boolean;
   tariff_conflict?: unknown; tariff_conflict_days?: number; pending_days?: number;
   categories_kwh?: Record<string, Decimal>; category_cost?: Record<string, Decimal>;
@@ -68,6 +70,7 @@ export interface Settlement {
   status: string; settlement: Decimal; paid: Decimal; planned: Decimal; replacement: Decimal;
   rounding_balance: Decimal; remaining_installments: number|null;
   confirmed_paid?:Decimal; future_planned?:Decimal; unresolved_past?:boolean; cycle_not_linked?:boolean;
+  presumed_paid?:Decimal; next_payment?:string|null; payment_states?:Record<string,string>;
 }
 export interface Dashboard {
   simulation_basis: string;
@@ -95,14 +98,15 @@ export interface ReliabilityDay {
     signed_kwh: Decimal; absolute_kwh: Decimal; relative_percent: Decimal; concordance: string; persistent: boolean}>;
 }
 export interface Evidence { role: string; epoch: number; origin: string; quality: string; value: Decimal; coverage: number;
-  statistic_intervals_us?: number|null; }
+  statistic_intervals_us?: number|null; direct_coverage?:number; }
 export interface Contracts {
   contracts: Contract[]; next_contract: [number,number] | null;
   colors: {day: string; color: string|null; revision: number; origin: string}[];
   next_color: [string,number] | null;
 }
 export interface Hass {
-  connection: object; connected?: boolean; language?: string; locale?: {language?: string};
+  connection: {subscribeMessage?: <T>(callback:(event:T)=>void, message:object)=>Promise<()=>void>};
+  connected?: boolean; language?: string; locale?: {language?: string};
   user?: {id: string; is_admin: boolean}; panels?: Record<string, unknown>;
   states?: Record<string, {attributes: {icon?: string; friendly_name?: string}}>;
   callWS<T>(message: object): Promise<T>;
@@ -232,7 +236,9 @@ const labels: Record<string, [string,string]> = {
   complete: ["Complet", "Complete"], estimated: ["Estimé", "Estimated"], partial: ["Partiel", "Partial"],
   unavailable: ["Indisponible", "Unavailable"], insufficient_data: ["Données insuffisantes", "Insufficient data"],
   available: ["Disponible", "Available"], reconfirm: ["À reconfirmer (sans registre)", "Reconfirm (no registry ID)"],
-  suspended: ["Suspendue", "Suspended"], conflict: ["Conflit", "Conflict"], pending: ["Recalcul en attente", "Pending recompute"],
+  suspended: ["Suspendue", "Suspended"], conflict: ["Conflit", "Conflict"], pending: ["Actualisation en cours", "Updating"],
+  unallocated:["Non attribué","Unassigned"], mixed:["Direct et Recorder","Direct and Recorder"],
+  mixed_unverified:["Provenances mixtes, non vérifiées","Mixed sources, unverified"],
   measured: ["Mesuré", "Measured"], live: ["Collecte locale", "Local collection"],
   recorder: ["Recorder · états HA", "Recorder · HA states"], statistics: ["Recorder · statistiques HA", "Recorder · HA statistics"],
   recorder_unverified: ["Couverture non vérifiée", "Unverified coverage"], estimated_power: ["Estimé par puissance", "Power estimate"],

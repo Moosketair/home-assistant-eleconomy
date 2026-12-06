@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { styleMap } from "lit/directives/style-map.js";
 import { Reads, Polls, ui } from "./client.ts";
-import { addDays, civilLabel, clock, closedRange, labelOf, langOf, metricFor, observedRange, rangeFor, resolutionFor, tabPath, tabs, tone, tr } from "./model.ts";
+import { addDays, civilLabel, clock, closedRange, labelOf, langOf, metricFor, observedRange, rangeFor, resolutionFor, safeColor, tabPath, tabs, tone, tr } from "./model.ts";
 import type { Context, Dashboard, Equipment, Hass, Live, Range, ReliabilityDay, Sample, Timeline } from "./model.ts";
 import { minuteOptions } from "./preferences.ts";
 import { cardBlocks, cardStyles, configOf, models, paletteKeys, presets } from "./card-config.ts";
@@ -30,6 +30,8 @@ function deviceRange(today: string, cfg: CardConfig): Range {
   return cfg.graph && cfg.device_view==="ring" ? closedRange(today,period,-cfg.period_offset)
     : observedRange(rangeFor(today,period,-cfg.period_offset),today);
 }
+const themeAccent="var(--accent-color,var(--primary-color,#14b8a6))";
+const appliedPalette=(cfg:CardConfig)=>({...cfg.palette,...Object.fromEntries(cfg.palette_theme.map(key=>[key,themeAccent]))});
 
 export class Card extends LitElement {
   static properties = {hass:{},preview:{type:Boolean}, config:{state:true}};
@@ -79,27 +81,33 @@ export class Card extends LitElement {
     if (this.hadPanel && !panel) this.reads.clear();
     const panelChanged = panel !== this.hadPanel;
     this.hadPanel = panel;
+    if (this.isConnected) this.poll.sync(this.hass);
     if (this.reads.update(this.hass) || panelChanged) void this.fetchAll();
   }
   private start() {
     const n=this.config?.refresh??30;
-    this.poll.start(n,n?Math.max(n*4,120):0,() => void this.fetchLive(true),() => void this.fetchAll(true));
+    this.poll.start(n || 45,Math.max(n*4,120),() => void this.fetchLive(true),() => void this.fetchAll(true), change=>{
+      if (this.reads.read<Context>("context").data?.entry_id !== change.entry_id || !this.usable()) return;
+      if (change.kind==="live") void this.fetchLive(true,false);
+      else void this.fetchAll(true,change.kind==="plan");
+    },()=>this.requestUpdate());
+    this.poll.sync(this.hass);
   }
   private usable() {
     return this.isConnected && this.viewport && this.hass?.user?.is_admin && this.hass.connected !== false &&
       (!this.hass.panels || Boolean(this.hass.panels.eleconomy));
   }
-  private async fetchLive(refresh = false) {
+  private async fetchLive(refresh = false, curve = true) {
     const cfg=this.config;
     if (!this.usable() || !cfg || !cfg.blocks.some(b=>b==="power"||b==="tariff")) return;
     const ctx=this.reads.read<Context>("context").data;
     if (!ctx) return;
     const props={entry_id:ctx.entry_id};
     void this.reads.load("live",ui("live",props),refresh);
-    if (cfg.blocks.includes("power")&&cfg.graph&&ctx.recorder_ok)
+    if (curve&&cfg.blocks.includes("power")&&cfg.graph&&ctx.recorder_ok)
       void this.reads.load("power",ui("power",{...props,minutes:cfg.summary_period}),refresh);
   }
-  private async fetchAll(refresh = false) {
+  private async fetchAll(refresh = false, live = true) {
     const cfg=this.config;
     if (!this.usable() || !cfg) return;
     const ctx=(await this.reads.load<Context>("context",ui("context"),refresh))??this.reads.read<Context>("context").data;
@@ -122,7 +130,7 @@ export class Card extends LitElement {
     }
     if (cfg.blocks.includes("comparison"))
       void this.reads.load("reliable",ui("reliability",{entry_id,start:addDays(today,-6),end:addDays(today,1)}),refresh);
-    void this.fetchLive(refresh);
+    if (live) void this.fetchLive(refresh);
   }
   private show(key:CardBlock,ctx:Context,c:CardConfig) {
     const l=this.l;
@@ -138,7 +146,7 @@ export class Card extends LitElement {
     const body=key==="power"?wait(this.reads.read<Live>("live"),l,x=>{
       const sampleRead=this.reads.read<{samples:Sample[]}>("power");
       const samples=sampleRead.data?.samples??[];
-      return html`${power(x,samples,l,ctx.zone,c.summary_period,c.graph)}
+      return html`${power(x,samples,l,ctx.zone,c.summary_period,c.graph,c.show_power_picker)}
         ${c.style==="technical"&&c.graph&&sampleRead.state==="ready"?html`<p class="technical-note">Recorder ·
           ${samples.length} ${tr(l,"points tracés","points plotted")} · ${c.summary_period} min
           ${samples.length>1?html` · ${samples.slice(1).filter(s=>s.break).length} ${tr(l,"coupures","gaps")}`:nothing}</p>`:nothing}`;}):
@@ -148,9 +156,9 @@ export class Card extends LitElement {
         const span=deviceRange(ctx.today,c);
          return html`${c.show_secondary?html`<p class="quiet">${civilLabel(span,l)}</p>`:nothing}
         ${devices(x,ctx,this.hass,l,{unit:c.unit,
-          view:c.graph?c.device_view:"list",decimals:c.decimals,filter:c.devices,palette:c.palette,compact:true})}`;}):
+           view:c.graph?c.device_view:"list",decimals:c.decimals,filter:c.devices,palette:appliedPalette(c),compact:true})}`;}):
       key==="history"?wait(this.reads.read<Timeline>("history"),l,x=>html`
-         ${c.graph?graph(x,l,c.unit,c.subscription,c.labels,c.orientation,c.decimals,c.palette):nothing}
+          ${c.graph?graph(x,l,c.unit,c.subscription,c.labels,c.orientation,c.decimals,appliedPalette(c)):nothing}
           ${splitBill(x.summary,l,c.decimals,c.subscription,ctx.zone,c.unit)}
           ${c.style==="technical"?html`<p class="technical-note">${x.bars.length} ${tr(l,"points affichés","displayed points")}
             · ${x.summary.origins?.map(o=>labelOf(o,l)).join(" / ")||tr(l,"Source non déterminée","Source not established")}
@@ -169,9 +177,10 @@ export class Card extends LitElement {
     const result = this.hass?.user?.is_admin && this.hass.panels && !this.hass.panels.eleconomy
       ? {state:"not_found" as const} : this.reads.read<Context>("context");
     const clickable=c.action==="navigate"&&!this.preview&&result.state==="ready";
-    return html`<ha-card class=${`${c.transparent?"transparent":""} ${c.style} ${c.compact?"compact":""}`} style=${styleMap({
-      "--card-padding":`${c.padding}px`,"--card-gap":`${c.gap}px`,"--card-font":`${c.text_size}%`,
-      "--econ-power-color":c.palette.power,
+    return html`<ha-card class=${`${c.transparent?"transparent":""} ${c.style} ${c.style==="legacy"&&c.compact?"compact":""}`} style=${styleMap({
+      "--card-padding":`${c.style==="legacy"?c.padding:12}px`,"--card-gap":`${c.style==="legacy"?c.gap:8}px`,
+      "--card-font":c.font_size==null?`${c.text_size}%`:`${c.font_size}px`,
+      "--econ-power-color":appliedPalette(c).power,
     })} @click=${(e:MouseEvent)=>{
       if(!clickable||e.button!==0||e.ctrlKey||e.shiftKey||e.metaKey||e.altKey||e.defaultPrevented)return;
       if(e.composedPath().some(x=>x instanceof Element&&x.matches("a,button,input,select,details,svg")))return;
@@ -183,8 +192,8 @@ export class Card extends LitElement {
     </ha-card>`;
   }
   static styles=[common,analysisStyles,css`
-    :host{display:block;min-width:0;max-width:100%;--econ-chart-max:98px;--econ-power-height:66px}
-    ha-card{box-sizing:border-box;min-width:0;max-width:100%;
+     :host{display:block;min-width:0;min-height:0;max-width:100%;height:100%;--econ-chart-max:98px;--econ-power-height:66px}
+     ha-card{box-sizing:border-box;min-width:0;min-height:0;max-width:100%;height:100%;overflow:auto;
       padding:var(--card-padding);font-size:var(--card-font);container-type:inline-size}
     ha-card.transparent{--ha-card-background:transparent;--ha-card-box-shadow:none;background:transparent}
     .card-title{display:flex;gap:7px;align-items:center;margin-bottom:5px;overflow-wrap:anywhere}
@@ -228,6 +237,7 @@ export class CardEditor extends LitElement {
   hass?:Hass;
   private raw:Record<string,unknown> = {};
   private page="home";
+  private dragged?:CardBlock;
   private readonly reads=new Reads(()=>this.requestUpdate());
   setConfig(config:Record<string,unknown>) {this.raw=config??{};}
   disconnectedCallback(){this.reads.update();super.disconnectedCallback();}
@@ -295,24 +305,24 @@ export class CardEditor extends LitElement {
       ]:[]),
       ...(hasChart?[bool("graph")]:[]),
       ...(cfg.unit==="€"&&cfg.blocks.some(b=>["history","today","month"].includes(b))?[bool("subscription")]:[]),
-      ...(cfg.graph&&cfg.blocks.includes("power")?[picker("summary_period",minuteOptions.map(String),minuteOptions.map(n=>n<60?`${n} min`:`${n/60} h`))]:[]),
+      ...(cfg.graph&&cfg.blocks.includes("power")?[picker("summary_period",minuteOptions.map(String),minuteOptions.map(n=>n<60?`${n} min`:`${n/60} h`)),
+        bool("show_power_picker")]:[]),
       ...(cfg.graph&&cfg.blocks.includes("history")?[
         picker("labels",["auto","always","never"],[t("Automatique","Automatic"),t("Toujours","Always"),t("Jamais","Never")]),
         picker("orientation",["auto","horizontal","tilted"],[t("Adaptative","Adaptive"),t("Horizontale","Horizontal"),t("Inclinée","Tilted")]),
       ]:[]),
     ];
     const layout:Field[]=[picker("columns",["list","grid"],[t("Liste","List"),t("Grille","Grid")]),
-      bool("compact"),bool("show_titles"),bool("show_secondary")];
+      bool("show_titles"),bool("show_secondary")];
     const appearance:Field[]=[
       picker("indicators",["arrows","amounts","neutral"],[t("Flèches et pourcentages","Arrows and percentages"),t("Montants","Amounts"),t("Neutre","Neutral")]),
-      ...[["text_size",75,150],["padding",0,32],["gap",0,24]].map(([name,min,max])=>({name:String(name),selector:{number:{min,max,step:1,mode:"box"}}})),
+      {name:"font_size",selector:{number:{min:10,max:28,step:1,mode:"box"}}},
       bool("transparent"),
     ];
     const advanced:Field[]=[
       {name:"decimals",selector:{number:{min:0,max:6,step:1,mode:"box"}}},
       picker("action",["none","navigate"],[t("Aucune","None"),t("Ouvrir un onglet","Open a tab")]),
       ...(cfg.action==="navigate"?[picker("tab",[...tabs],tabs.map((_,i)=>tabsText(i,l)))]:[]),
-      picker("refresh",["0","15","30","60","120","300"],[t("Pas d’actualisation périodique","No periodic refresh"),"15 s","30 s","60 s","2 min","5 min"]),
     ];
     const labels={preset:t("Modèle de départ","Starting model"),style:t("Style d’affichage","Display style"),
       show_header:t("Afficher l’en-tête","Show header"),show_titles:t("Afficher les titres des éléments","Show item titles"),
@@ -321,29 +331,40 @@ export class CardEditor extends LitElement {
       period_offset:t("Nombre de périodes à remonter (0 = actuelle)","Periods back (0 = current)"),
       unit:t("Unité","Unit"),columns:t("Organisation interne","Internal layout"),device_view:t("Présentation des équipements","Device presentation"),
       devices:t("Filtrer les équipements configurés","Filter configured devices"),graph:t("Afficher les graphiques","Show charts"),
+      show_power_picker:t("Afficher le sélecteur de relevé","Show sample picker"),
       subscription:t("Inclure l’abonnement","Include subscription"),summary_period:t("Fenêtre de puissance","Power window"),
       labels:t("Valeurs au-dessus des barres","Values above bars"),orientation:t("Orientation des valeurs","Label orientation"),
       indicators:t("Couleurs des comparaisons","Comparison colors"),
-      decimals:t("Décimales (affichage seul)","Decimals (display only)"),text_size:t("Texte (%)","Text (%)"),padding:t("Marge interne (px)","Padding (px)"),
-      gap:t("Espacement des blocs (px)","Block gap (px)"),transparent:t("Fond transparent","Transparent background"),
-      action:t("Action au clic","Tap action"),tab:t("Onglet ouvert","Target tab"),refresh:t("Actualisation rapide","Live refresh")};
-    const data={...cfg,summary_period:String(cfg.summary_period),refresh:String(cfg.refresh)};
-    const pages = {layout:t("Disposition","Layout"),content:t("Contenu et ordre","Content and order"),
-      charts:t("Graphiques et périodes","Charts and periods"),appearance:t("Apparence et couleurs","Appearance and colors"),
-      advanced:t("Réglages avancés","Advanced settings")};
-    const title=pages[this.page as keyof typeof pages];
-    const go=(page:string)=>{ this.page=page; void this.updateComplete.then(()=>{
-      this.renderRoot.querySelector<HTMLElement>(page==="home"?"nav button":"h3")?.focus();
+      decimals:t("Décimales (affichage seul)","Decimals (display only)"),font_size:t("Taille du texte (px)","Text size (px)"),
+      transparent:t("Fond transparent","Transparent background"),
+      action:t("Action au clic","Tap action"),tab:t("Onglet ouvert","Target tab")};
+    const data={...cfg,summary_period:String(cfg.summary_period),font_size:cfg.font_size??Math.round(cfg.text_size*14/100)};
+    const pages = {
+      layout:[t("Disposition des éléments","Item layout"),t("En-tête, titres et grille","Header, titles and grid"),"mdi:view-grid-outline"],
+      content:[t("Contenu et ordre","Content and order"),t("Sélection et réorganisation","Selection and ordering"),"mdi:format-list-checks"],
+      charts:[t("Graphiques et périodes","Charts and periods"),t("Unités, fenêtres et relevés","Units, windows and readings"),"mdi:chart-bar"],
+      appearance:[t("Apparence et couleurs","Appearance and colors"),t("Texte, fond et palettes","Text, surface and palettes"),"mdi:palette-outline"],
+      advanced:[t("Réglages avancés","Advanced settings"),t("Décimales et action au clic","Decimals and tap action"),"mdi:cog-outline"],
+    };
+    const title=pages[this.page as keyof typeof pages]?.[0];
+    const go=(page:string)=>{ const previous=this.page; this.page=page; void this.updateComplete.then(()=>{
+      this.renderRoot.querySelector<HTMLElement>(page==="home"?`nav [data-page="${previous}"]`:"h2")?.focus();
     }); };
     const series=paletteKeys.filter(key=>cfg.graph && (
       (key==="power"&&cfg.blocks.includes("power")) || (key==="base"&&cfg.blocks.includes("devices")) ||
       (cfg.blocks.includes("history")&&(key==="kwh"?cfg.unit==="kWh":key==="energy"?cfg.unit==="€":
         key==="subscription"?cfg.unit==="€"&&cfg.subscription:key!=="power"))
     ));
-     const editColor=(keys:string[],value?:string)=>{
+     const editColor=(keys:string[],mode:"default"|"theme"|"custom",value?:string)=>{
        const palette={...(this.raw.palette && typeof this.raw.palette==="object"?this.raw.palette:{})} as Record<string,unknown>;
-       for(const key of keys)if(value) palette[key]=value;else delete palette[key];
-       this.emit({palette});
+       const theme=new Set(Array.isArray(this.raw.palette_theme)?this.raw.palette_theme:[]);
+       for(const key of keys){
+         if(mode==="theme") theme.add(key);
+         else theme.delete(key);
+         if(mode==="custom"&&value)palette[key]=value;
+         else if(mode==="default")delete palette[key];
+       }
+       this.emit({palette,palette_theme:[...theme]});
      };
      const fixed=cfg.subscription && this.reads.read<Timeline>("color-timeline").data?.resolution!=="half";
      const realized=new Set([
@@ -355,17 +376,44 @@ export class CardEditor extends LitElement {
      const primary=series.filter(key=>!tariffColors.has(key)||realized.has(key)||key==="base"&&cfg.blocks.includes("devices"));
      const other=series.filter(key=>!primary.includes(key));
      const colors=(keys:string[])=>html`
-       ${keys.map(key=>html`<div class="editor-row"><label class="color">${key==="power"?t("Puissance","Power"):labelOf(key,l)}
-         <input type="color" .value=${cfg.palette[key]??tone[key]??"#14b8a6"}
-           @change=${(e:Event)=>editColor([key],(e.target as HTMLInputElement).value)}></label>
-         ${cfg.palette[key]?html`<button type="button" @click=${()=>editColor([key])}>${t("Par défaut","Default")}</button>`:nothing}</div>`)}
-       ${keys.some(key=>cfg.palette[key])?html`<button type="button" @click=${()=>editColor(keys)}>
+       ${keys.map(key=>{
+         const name=key==="power"?t("Puissance","Power"):labelOf(key,l);
+         const mode=cfg.palette_theme.includes(key)?"theme":cfg.palette[key]?"custom":"default";
+         const hex=cfg.palette[key]??tone[key]??"#14b8a6";
+         const update=(event:Event)=>{
+           const input=event.currentTarget as HTMLInputElement;
+           const value=safeColor(input.value.trim());
+           if (value) editColor([key],"custom",value);
+           else input.value=hex;
+         };
+         return html`<div class="color-field">
+           <label>${name}<select .value=${mode} @change=${(event:Event)=>{
+             const next=(event.currentTarget as HTMLSelectElement).value as typeof mode;
+             editColor([key],next,hex);
+           }}>
+             <option value="default">${t("Palette par défaut","Default palette")}</option>
+             <option value="theme">${t("Thème Home Assistant","Home Assistant theme")}</option>
+             <option value="custom">${t("Personnalisée","Custom")}</option>
+           </select></label>
+           <div class="color-pair">
+             <span class="swatch" style=${styleMap({"--swatch":mode==="theme"?themeAccent:hex})}>
+               <input type="color" aria-label=${name} .value=${hex} @change=${update}>
+             </span>
+             <input type="text" aria-label=${`${name} — HEX`} maxlength="7" pattern="#[0-9a-fA-F]{6}"
+               placeholder=${mode==="theme"?t("Couleur du thème","Theme color"):hex} .value=${mode==="theme"?"":hex} @change=${update}>
+             ${mode!=="default"?html`<button class="icon-action" type="button" aria-label=${`${t("Réinitialiser","Reset")} ${name}`}
+               @click=${()=>editColor([key],"default")}>${icon("mdi:restore")}</button>`:nothing}
+           </div></div>`;
+       })}
+       ${keys.some(key=>cfg.palette[key]||cfg.palette_theme.includes(key))?html`<button type="button" @click=${()=>editColor(keys,"default")}>
          ${t("Réinitialiser les couleurs de ce groupe","Reset colors in this group")}</button>`:nothing}`;
-    return html`${!title?html`${this.form(home,cfg,labels,data)}
-      <nav aria-label=${t("Réglages détaillés","Detailed settings")}>
-        ${Object.entries(pages).map(([id,label])=>html`<button type="button" @click=${()=>go(id)}>${label} ›</button>`)}
-      </nav>`:html`<button type="button" @click=${()=>go("home")}>${t("← Accueil","← Home")}</button><h3 tabindex="-1">${title}</h3>`}
-      ${this.page==="layout"?this.form(layout,cfg,labels,data):nothing}
+    return html`<div class="editor">${!title?html`<h2>${t("Configurer la carte","Configure card")}</h2>${this.form(home,cfg,labels,data)}
+       <nav aria-label=${t("Réglages détaillés","Detailed settings")}>
+         ${Object.entries(pages).map(([id,[label,description,ico]])=>html`<button type="button" data-page=${id} @click=${()=>go(id)}>
+           ${icon(ico)}<span><strong>${label}</strong><small>${description}</small></span></button>`)}
+       </nav>`:html`<button class="back" type="button" @click=${()=>go("home")}>${t("← Accueil","← Home")}</button><h2 tabindex="-1">${title}</h2>`}
+       ${this.page==="layout"?html`${this.form(layout,cfg,labels,data)}<small>${t("Les dimensions se règlent dans la mise en page de Home Assistant.",
+         "Set card dimensions in Home Assistant’s Layout tab.")}</small>`:nothing}
       ${this.page==="charts"?this.form(visuals,cfg,labels,data):nothing}
       ${this.page==="advanced"?this.form(advanced,cfg,labels,data):nothing}
       ${this.page==="content"?html`
@@ -373,10 +421,22 @@ export class CardEditor extends LitElement {
         const block=tr(l,blockNames[b][0],blockNames[b][1]);
         const contains=cfg.blocks.includes(b);
         const move=(d:number)=>{const a=[...cfg.blocks];[a[i],a[i+d]]=[a[i+d],a[i]];this.emit({blocks:a});};
-        return html`<div class="editor-row"><label><input type="checkbox" .checked=${contains} @change=${()=>this.emit({blocks:contains?
-          cfg.blocks.filter(x=>x!==b):[...cfg.blocks,b]})}>${block}</label>
-          ${contains?html`<button aria-label="${t("Monter","Move up")} ${block}" ?disabled=${i===0} @click=${()=>move(-1)}>↑</button>
-            <button aria-label="${t("Descendre","Move down")} ${block}" ?disabled=${i===cfg.blocks.length-1} @click=${()=>move(1)}>↓</button>`:nothing}
+         return html`<div class="editor-row" @dragover=${(ev:DragEvent)=>{if(contains&&this.dragged)ev.preventDefault();}}
+           @drop=${(ev:DragEvent)=>{
+             ev.preventDefault();
+             if(!contains||!this.dragged||this.dragged===b)return;
+             const order=[...cfg.blocks], from=order.indexOf(this.dragged);
+             if(from<0)return;
+             order.splice(from,1); order.splice(i,0,this.dragged);
+             this.dragged=undefined;this.emit({blocks:order});
+           }}>
+           ${contains?html`<span class="grip" aria-hidden="true" draggable="true"
+             @dragstart=${(ev:DragEvent)=>{this.dragged=b;ev.dataTransfer?.setData("text/plain",b);}}
+             @dragend=${()=>{this.dragged=undefined;}}>${icon("mdi:drag-vertical")}</span>`:nothing}
+           <label><input type="checkbox" .checked=${contains} @change=${()=>this.emit({blocks:contains?
+           cfg.blocks.filter(x=>x!==b):[...cfg.blocks,b]})}>${block}</label>
+           ${contains?html`<button class="icon-action" aria-label="${t("Monter","Move up")} ${block}" ?disabled=${i===0} @click=${()=>move(-1)}>↑</button>
+             <button class="icon-action" aria-label="${t("Descendre","Move down")} ${block}" ?disabled=${i===cfg.blocks.length-1} @click=${()=>move(1)}>↓</button>`:nothing}
         </div>`;
        })}`:nothing}
        ${this.page==="appearance"?html`${this.form(appearance,cfg,labels,data)}
@@ -384,15 +444,34 @@ export class CardEditor extends LitElement {
            ${colors(primary)}
            ${other.length?html`<details><summary>${t("Autres couleurs historiques ou de contrat","Other historical or contract colors")}</summary>
              ${colors(other)}</details>`:nothing}
-        </fieldset>`:nothing}`:nothing}`;
+         </fieldset>`:nothing}`:nothing}</div>`;
   }
   static styles=[common,css`
-    :host{display:block;min-width:0}ha-form{display:block;margin-block:8px}
-     details{border:1px solid var(--divider-color,#aaa);border-radius:8px;padding:8px}
-     .editor-row{display:flex;gap:5px;align-items:center;margin-block:4px}.editor-row label{flex:1}
-     nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:7px}
-     nav button{text-align:start;min-height:44px}
-     .color{display:grid;grid-template-columns:1fr 54px;gap:8px;align-items:center}
-     .color input{width:50px;height:36px}
+    :host{display:block;min-width:0;container-type:inline-size;font:inherit}
+    .editor{display:grid;gap:10px;padding-block:8px;min-width:0;overflow-wrap:anywhere;--editor-action:34px}
+    .editor h2{font-size:1.35em;margin:0}.back{justify-self:start}
+    .editor button{background:var(--secondary-background-color,transparent)}
+    ha-form{display:block;min-width:0}
+    fieldset{margin:0;padding:0;min-inline-size:0;border:0}
+    legend{padding:10px 0 7px;font-size:14px;font-weight:700}
+    details{border:1px solid var(--divider-color,#8886);border-radius:10px;padding:8px}
+    details[open] summary{padding-bottom:8px;border-bottom:1px solid var(--divider-color,#8886)}
+    .editor-row{display:flex;gap:5px;align-items:center;border:1px solid var(--divider-color,#8886);border-radius:7px;padding:2px 4px;font-size:13px}
+    .editor-row label{display:flex;align-items:center;gap:5px;flex:1;min-width:0;min-block-size:var(--editor-action)}
+    .grip{cursor:grab}
+    nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;padding-top:12px;border-top:1px solid var(--divider-color,#8886)}
+    nav button{text-align:start;min-height:38px;display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px}
+    nav small{display:block;font-size:11px}
+    .color-field{display:grid;gap:5px;font-size:13px;padding:7px 0;border-bottom:1px solid var(--divider-color,#8885)}
+    .color-field label{display:grid;gap:5px}
+    .color-pair{display:grid;grid-template-columns:var(--editor-action) minmax(0,1fr) auto;align-items:center;gap:8px}
+    .color-pair input[type=text]{min-width:0;padding:7px;border-radius:7px}
+    .swatch{position:relative;display:block;aspect-ratio:1;border:1px solid var(--divider-color,#888);border-radius:7px;
+      background:var(--swatch);box-shadow:inset 0 0 0 1px #fff6,inset 0 0 0 2px #0004}
+    .swatch input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+    .swatch:has(:focus-visible){outline:2px solid var(--accent-color,var(--primary-color,#14b8a6));outline-offset:2px}
+    .icon-action{width:var(--editor-action);height:var(--editor-action);min-height:0;padding:0}
+    @container(max-width:340px){nav{grid-template-columns:minmax(0,1fr)}}
+    @media(any-pointer:coarse),(max-width:600px){.editor{--editor-action:44px}}
   `];
 }

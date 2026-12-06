@@ -13,6 +13,7 @@ import type { Appearance } from "./views.ts";
 import { analysisStyles, backgroundView, calendarView, climateView, comparisonView, deviceRows } from "./analysis-view.ts";
 import type { Background, CalendarDetail, CalendarMonth, Comparison } from "./analysis-view.ts";
 import { curveView } from "./remote-view.ts";
+import "./maintenance-view.ts";
 
 const blockTitles: Record<Block,[string,string,string]> = {
   power:["Puissance actuelle","Current power","mdi:flash-outline"], today:["Aujourd’hui","Today","mdi:calendar-today"],
@@ -101,7 +102,12 @@ export class Panel extends LitElement {
     window.addEventListener("popstate", this.onRoute);
     window.addEventListener("location-changed", this.onRoute);
     this.onRoute();
-    this.poll.start(15,120,() => void this.fetchLive(true),() => void this.fetchPage(true));
+    this.poll.start(30,120,() => void this.fetchLive(true),() => void this.fetchPage(true),change=>{
+      if (!this.visible() || this.context?.entry_id!==change.entry_id) return;
+      if (change.kind==="live") void this.fetchLive(true,false);
+      else if (this.active!=="contrat" || change.kind==="plan") void this.fetchPage(true,change.kind==="plan");
+    },()=>this.requestUpdate());
+    this.poll.sync(this.hass);
     if (this.hass) { this.reads.update(this.hass); void this.fetchPage(); }
   }
   disconnectedCallback() {
@@ -114,6 +120,7 @@ export class Panel extends LitElement {
   }
   protected willUpdate(changed: Map<PropertyKey, unknown>) {
     if (changed.has("hass")) {
+      if (this.isConnected) this.poll.sync(this.hass);
       const id = this.hass?.user?.id;
       if (id !== this.prefUser) {
         this.prefUser = id;
@@ -162,13 +169,13 @@ export class Panel extends LitElement {
     if (this.prefUser) writePrefs(this.prefUser,this.prefs);
     void this.fetchPage();
   }
-  private async fetchLive(refresh = false) {
+  private async fetchLive(refresh = false, curve = true) {
     if (!this.visible() || !this.context) return;
     if (!(this.active === "contrat" || this.active === "fiabilite"
       || (this.active === "resume" && this.prefs.summary.some(b => b === "power" || b === "tariff")))) return;
     const {entry_id} = this.context;
     void this.reads.load("live",ui("live",{entry_id}),refresh);
-    if (this.active === "resume" && this.prefs.summary.includes("power") && this.context.recorder_ok)
+    if (curve && this.active === "resume" && this.prefs.summary.includes("power") && this.context.recorder_ok)
       void this.reads.load("power",ui("power",{entry_id,minutes:this.prefs.power}),refresh);
   }
   private range(context: Context) {
@@ -186,7 +193,7 @@ export class Panel extends LitElement {
     return this.prefs.devices==="ring" ? closedRange(today,p,this.deviceOffset)
       : observedRange(rangeFor(today,p,this.deviceOffset),today);
   }
-  private async fetchPage(refresh = false) {
+  private async fetchPage(refresh = false, live = true) {
     if (!this.visible() || !this.hass?.user?.is_admin || this.hass.connected === false) return;
     const tab = this.active;
     if (tab==="contrat" && refresh) {
@@ -212,7 +219,7 @@ export class Panel extends LitElement {
       for (const [key,lag] of [["today","day"],["month","month"],["year","year"]] as const)
         if (selection.includes(key))
           void this.reads.load(`compare-${key}`,ui("comparison",{entry_id,...observedRange(rangeFor(today,key==="today"?"day":key),today),lag}),refresh);
-      void this.fetchLive(refresh);
+      if (live) void this.fetchLive(refresh);
     } else if (tab === "historique") {
       if (this.calendarMode) {
         const month=rangeFor(today,"month",this.calendarOffset);
@@ -241,11 +248,11 @@ export class Panel extends LitElement {
       void this.reads.load("dashboard",ui("dashboard",{entry_id}),refresh);
       void this.reads.load("contracts",{type:"eleconomy/finance",view:"contracts",entry_id},refresh);
       if (context.mode!=="local") void this.reads.load("remote",ui("remote_status",{entry_id}),refresh);
-      void this.fetchLive(refresh);
+      if (live) void this.fetchLive(refresh);
     } else {
       const span = this.reliabilityRange(today);
       if (validRange(span,31)) void this.reads.load("reliable",ui("reliability",{entry_id,...span}),refresh);
-      void this.fetchLive(refresh);
+      if (live) void this.fetchLive(refresh);
       if (context.mode && context.mode!=="local")
         void this.reads.load("remote",ui("remote_status",{entry_id}),refresh);
     }
@@ -353,22 +360,21 @@ export class Panel extends LitElement {
       imported:this.t("Intervalles importés","Intervals imported"),
       rejected_snapshot:this.t("Nouvelle lecture écartée, données existantes conservées","New read rejected; existing data kept"),
     };
-    return html`<details><summary>${this.t("Bilan par source","Report by source")}</summary>
-      <p class="quiet">${this.t("Les jours statistiques complets ne sont pas des jours de mesure vérifiée. Le calcul du total peut encore être en attente.",
-        "Complete statistical days are not verified measurement days. The combined total may still be recalculating.")}</p>
-       <p>${manageLink(l,this.t("Relancer la récupération par source","Retry recovery by source"))}</p>
-       ${Object.entries(rows).map(([key,r])=>{
+    const priority = (role:string)=>role==="energy"?0:role.startsWith("tariff:")?1:role.startsWith("equipment:")?2:3;
+    const ordered=Object.entries(rows).sort(([,a],[,b])=>priority(a.role)-priority(b.role));
+    const row=([key,r]:[string,HistorySource])=>{
          const s=c.sources.find(s=>s.epoch===Number(key.split(":")[0]));
          const proof=r.identity_proof==="declared_replacement"?this.t("Remplacement déclaré","Declared replacement"):
            r.identity_proof==="administrator"?this.t("Continuité déclarée","Continuity attested"):this.t("Borne du registre","Registry boundary");
-         return html`<div class="source-line"><b>${sourceName(s,l)}${r.tariff_day?" · Tempo 06 h–06 h":""}</b>
-           <span>${reasons[r.reason]??missing(l)}</span>
+          return html`<div class="import-row"><b>${sourceName(s,l)}${r.tariff_day?" · Tempo 06 h–06 h":""}</b>
+            <span>${chip(reasons[r.reason]??missing(l),r.reason==="imported"?"var(--success-color,#357d3d)":
+              r.reason==="partial"?"var(--warning-color,#e4a344)":"var(--disabled-text-color,#777)")}</span>
            ${r.retained_first&&r.retained_last?html`<span>
              ${civilDate(r.retained_first,l)} – ${civilDate(r.retained_last,l)} ·
              ${(r.written_days??0)+(r.unchanged_days??0)} ${this.t("jours avec données retenues","days with data kept")}
              ${r.reason==="imported"?this.t(" · Couverture complète sur la période relue"," · Full coverage for the reread period"):
              r.reason==="partial"?this.t(" · Couverture partielle"," · Partial coverage"):nothing}
-           </span>`:nothing}
+            </span>`:html`<span>—</span>`}
            ${r.earlier_excluded?html`<small>${this.t("Des dates plus anciennes restent protégées.",
              "Earlier dates remain protected.")}</small>`:nothing}
            <details><summary>${this.t("Détail des lectures et des écritures","Read and write details")}</summary>
@@ -386,7 +392,15 @@ export class Panel extends LitElement {
           ${r.missing_days?html`<small>${r.missing_days} ${this.t("jours sans intervalle","days without intervals")}
             ${r.gaps?.map(([a,b])=>html` · ${civilDate(a,l)}${b!==addDays(a,1)?` – ${civilDate(addDays(b,-1),l)}`:""}`)}
              ${r.gaps_truncated?" …":nothing}</small>`:nothing}</details></div>`;
-      })}</details>`;
+    };
+    const unselected=ordered.filter(([,r])=>r.reason==="not_selected");
+    return html`<details><summary>${this.t("Bilan par source","Report by source")}</summary>
+      <p class="quiet">${this.t("Les jours statistiques complets ne sont pas des jours de mesure vérifiée. Le calcul du total peut encore être en attente.",
+        "Complete statistical days are not verified measurement days. The combined total may still be recalculating.")}</p>
+      <p>${manageLink(l,this.t("Relancer la récupération par source","Retry recovery by source"))}</p>
+      ${ordered.filter(([,r])=>r.reason!=="not_selected").map(row)}
+      ${unselected.length?html`<details><summary>${this.t("Sources non sélectionnées","Unselected sources")} (${unselected.length})</summary>
+        ${unselected.map(row)}</details>`:nothing}</details>`;
   }
   private dateControls(offset: number, set: (v:number)=>void, text: string, disabled = false) {
     return html`<button aria-label=${this.t("Période précédente","Previous period")} ?disabled=${disabled} @click=${() => set(offset-1)}>‹</button>
@@ -889,30 +903,37 @@ export class Panel extends LitElement {
             this.t("Période de consommation facturée non renseignée","Billed consumption period not entered")}</p>
           <div class="price-grid">${[
             [this.t("Total estimé du cycle","Estimated billing cycle total"),precision(d.billing?.total,"€",l)],
-            [this.t("Mensualité actuelle","Current instalment"),precision(d.plan.monthly,"€",l)],
+             [this.t("Mensualité actuelle","Current instalment"),precision(d.plan.schedule?.amount??d.plan.monthly,"€",l)],
             [this.t("Régularisation estimée (mensualité inchangée)","Estimated settlement (unchanged payments)"),this.balanceText(d.settlement)],
             [this.t("Mensualité conseillée","Suggested instalment"),precision(d.settlement.replacement,"€",l)],
           ].map(([label,value])=>html`<div class="price-tile"><small>${label}</small><b>${value}</b></div>`)}</div>
           <p class="quiet">${this.t("Estimation Eleconomy, pas une facture officielle.",
              "Eleconomy estimate, not an official bill.")}</p>
           ${d.settlement.cycle_not_linked?unlinkedPayments(l):nothing}
+          ${d.plan.schedule?definitions([
+            [this.t("Mensualités programmées (avant exceptions)","Scheduled instalments (before exceptions)"),`${d.plan.schedule.count} · ${precision(d.plan.scheduled_fixed_total,"€",l)}`],
+            [this.t("Présumé versé","Presumed paid"),precision(d.settlement.presumed_paid,"€",l)],
+            ...(d.settlement.confirmed_paid==null?[]:[[this.t("Confirmé versé","Confirmed paid"),precision(d.settlement.confirmed_paid,"€",l)]] as [string,string][]),
+            [this.t("Reste programmé","Remaining scheduled"),precision(d.settlement.future_planned,"€",l)],
+            [this.t("Prochain prélèvement","Next payment"),d.settlement.next_payment?civilDate(d.settlement.next_payment,l):"—"],
+            [this.t("Régularisation prévue","Expected settlement"),d.plan.schedule.balance_date?civilDate(d.plan.schedule.balance_date,l):missing(l)],
+          ]):nothing}
+          ${d.plan.schedule?html`<p class="quiet">${this.t("Après la date locale d’échéance, le débit est présumé, sans preuve bancaire.",
+            "After the local payment date, payment is presumed; this is not bank confirmation.")}</p>`:nothing}
           <details><summary>${this.t("Versements, hypothèses et couverture","Payments, assumptions and coverage")}</summary>
           <p class="quiet">${this.t("La mensualité conseillée remplace les échéances restantes, sauf celles à conserver.",
             "The suggested instalment replaces the remaining payments except those marked to keep.")}</p>
            ${this.balance(d.settlement)}${forecast(d.billing,l)}
-           ${d.plan.schedule?definitions([
-              [this.t("Prélèvements fixes programmés (avant exceptions)","Scheduled fixed instalments (before exceptions)"),`${d.plan.schedule.count} · ${precision(d.plan.scheduled_fixed_total,"€",l)}`],
-             [this.t("Déjà déclarés versés","Reported paid"),precision(d.settlement.confirmed_paid,"€",l)],
-             [this.t("Prélèvements futurs","Future planned payments"),precision(d.settlement.future_planned,"€",l)],
-             [this.t("Régularisation prévue le","Expected settlement date"),d.plan.schedule.balance_date?civilDate(d.plan.schedule.balance_date,l):missing(l)],
-           ]):nothing}
-           ${d.settlement.unresolved_past?html`<p class="quiet">${this.t("Des échéances passées restent à confirmer.",
-             "Some past instalments still need confirmation.")}</p>`:nothing}
+            ${d.settlement.unresolved_past?html`<p class="quiet">${this.t("Vérifiez les dates des paiements confirmés et les montants manquants.",
+              "Check confirmed payment dates and missing amounts.")}</p>`:nothing}
             ${d.plan.payments?.length?html`<details><summary>${this.t("Échéancier","Payment schedule")}</summary>
-               ${definitions(d.plan.payments.map(p=>[civilDate(p.date,l),p.status==="skipped"?chip(this.t("Annulé","Cancelled")):
-                 html`${p.status==="paid"?(p.date<=c.today?chip(this.t("Réglé","Paid"),"good"):
-                   chip(this.t("Date à vérifier","Check date"),"bad")):
-                   chip(p.date<c.today?this.t("Prévu, non confirmé","Scheduled, not confirmed"):this.t("Programmé","Scheduled"))}
+                ${definitions(d.plan.payments.map(p=>[civilDate(p.date,l),
+                  html`${chip(({
+                    confirmed:this.t("Confirmé payé","Confirmed paid"),presumed:this.t("Présumé payé","Presumed paid"),
+                    skipped:this.t("Annulé","Cancelled"),refused:this.t("Refusé","Rejected"),deferred:this.t("Reporté","Deferred"),
+                    today:this.t("Prévu aujourd’hui","Scheduled today"),check_date:this.t("Date à vérifier","Check date"),
+                    unknown_amount:this.t("Montant à vérifier","Check amount"),
+                  } as Record<string,string>)[d.settlement.payment_states?.[p.date]??""]??this.t("À venir","Upcoming"))}
                    · ${precision(p.amount??d.plan.monthly,"€",l)}
                    ${p.modified?chip(this.t("Modifié","Changed")):nothing}${p.keep?chip(this.t("Maintenu","Kept")):nothing}`]))}</details>`:nothing}
           </details>
@@ -1026,7 +1047,8 @@ export class Panel extends LitElement {
           <ul>${alerts.map(a=>html`<li>${a}</li>`)}</ul></section>`:nothing}
         ${tile(this.t("Tarif actuel","Current tariff"),"mdi:cash-multiple",wait(this.reads.read<Live>("live"),l,v=>html`
           <strong>${labelOf(v.tariff.category,l)}</strong>${tariffEvidence(v.tariff,l)}`))}
-        ${sources}${c.mode && c.mode!=="local"?this.remote(c):nothing}
+         ${sources}${c.mode && c.mode!=="local"?this.remote(c):nothing}
+         <eleconomy-maintenance .hass=${this.hass} .context=${c}></eleconomy-maintenance>
       ${tile(this.t("Comparaison de jours équivalents","Compare equivalent days"),"mdi:scale-balance",html`
         <div class="tools">${this.select(this.t("Période","Period"),this.prefs.reliabilityPeriod,[
           ["week",labelOf("week",l)],["month",labelOf("month",l)],
@@ -1076,9 +1098,9 @@ export class Panel extends LitElement {
                 ${d.reference.epoch==null?labelOf(d.reference.origin,l):lookup(d.reference.epoch)} ·
                 ${labelOf(d.reference.origin,l)} · ${verification[d.verification??""]??""}</p>
               ${definitions(d.sources.map(r=>[lookup(r.epoch),`${precision(r.value,"kWh",l)} · ${labelOf(r.origin,l)} · ${labelOf(r.quality,l)} · ${
-                 d.duration?fmt((r.statistic_intervals_us??r.coverage)/d.duration*100,"%",l):"—"} ${
-                 r.origin==="statistics"?this.t("intervalle statistique, non vérifié","statistical interval, unverified"):
-                 this.t("couvert","covered")}`]))}`:
+                  d.duration?fmt((r.direct_coverage??0)/d.duration*100,"%",l):"—"} ${this.t("direct","direct")} · ${
+                  d.duration?fmt((r.statistic_intervals_us??0)/d.duration*100,"%",l):"—"} ${
+                  this.t("statistique, non vérifié","statistical, unverified")}`]))}`:
                 html`<p class="quiet">${d?.pending?labelOf("pending",l):missing(l)}</p>`}
                ${d.curve?html`<p>${labelOf(d.curve.origin,l)} · ${precision(d.curve.value,"kWh",l)}
                  · ${labelOf(d.curve.complete?"complete":"partial",l)}
@@ -1208,6 +1230,10 @@ export class Panel extends LitElement {
     </main>`;
   }
   static styles = [common,analysisStyles,css`
+    .import-row{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(0,1.5fr);align-items:baseline;
+      gap:3px 12px;border-bottom:1px solid var(--divider-color);padding:7px 0;font-size:.88em;overflow-wrap:anywhere}
+    .import-row>details,.import-row>small{grid-column:1/-1}
+    @media(max-width:550px){.import-row{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}.import-row>span:nth-child(3){grid-column:1/-1}}
     :host{display:block;min-width:0;background:var(--primary-background-color,#f3f6f7);height:100%;overflow:auto}
     main{max-width:1550px;padding:12px clamp(10px,2vw,24px) 25px;margin:auto}
     .hero{position:relative;display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px 14px;

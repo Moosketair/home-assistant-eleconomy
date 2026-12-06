@@ -108,15 +108,27 @@ export function observedBill(row: Row, l: string, zone: string, monthly = false,
         tr(l,"En cours","In progress")}` : row.status === "partial" ? html`· ${tr(l,"Données partielles","Incomplete data")}` : nothing}
       ${row.estimated || row.quality?.startsWith("estimated") ? html`· ${tr(l,"Estimé","Estimated")}` : nothing}</p>
     ${row.through ? html`<small>${tr(l,"Relevés jusqu’à","Readings through")} ${clock(row.through,l,zone,true,true)}</small>` : nothing}
+    ${row.pending || row.pending_days ? html`<p class="quiet" role="status">${labelOf("pending",l)}${
+      row.kwh!=null?tr(l," · dernier résultat disponible"," · last available result"):""}</p>`:nothing}
     <details><summary>${tr(l,"Détails","Details")}</summary>
       ${splitBill(row,l,decimals,fixed)}
       ${definitions([
         [tr(l,"Provenance","Origin"),row.origins?.length ? row.origins.map(o=>labelOf(o,l)).join(" · ") : labelOf(row.origin,l)],
         [tr(l,"Qualité","Quality"),row.qualities?.length ? row.qualities.map(q=>labelOf(q,l)).join(" · ") : labelOf(row.quality,l)],
-        ...(row.coverage_us != null && row.day_us ? [[tr(l,"Couverture du jour civil","Civil-day coverage"),fmt(row.coverage_us/row.day_us*100,"%",l)] as [string,string]] : []),
+        ...coverageDetails(row,l),
         ...(monthly && fixed ? [[tr(l,"Total des jours clos","Closed-day total"),precision(row.closed_total,"€",l,decimals)] as [string,string]] : []),
-        ...(row.pending || row.pending_days ? [[tr(l,"État","State"),labelOf("pending",l)] as [string,string]] : []),
       ])}</details>`;
+}
+export function coverageDetails(row:Row,l:string):[string,string][] {
+  if (!row.day_us || row.kwh==null) return [];
+  const percent=(n:number|undefined)=>n==null?"—":fmt(100*n/row.day_us!,"%",l,1);
+  return [[tr(l,"Intervalles statistiques (non vérifiés)","Statistical intervals (unverified)"),percent(row.statistical_coverage_us)],
+    [tr(l,"Mesures directes","Direct measurements"),percent(row.direct_coverage_us)],
+    [tr(l,"Couverture des mesures","Measurement coverage"),percent(row.coverage_us)]];
+}
+function pricedShare(row:Row,l:string) {
+  const known=num(row.kwh), priced=num(row.priced_kwh);
+  return known && priced!=null ? fmt(100*priced/known,"%",l,1) : null;
 }
 export function splitBill(row: Row, l: string, decimals?: number, fixed = true, zone?: string, compactUnit?:Unit) {
   const cost = (v: Decimal) => precision(v,"€",l,decimals);
@@ -126,21 +138,34 @@ export function splitBill(row: Row, l: string, decimals?: number, fixed = true, 
   const estimated = powerEstimate || row.estimated || row.status === "estimated" ||
     row.energy_status === "estimated" || qualities.some(q=>q.startsWith("estimated"));
   const detail = definitions([
-    [tr(l,"Coût de l’énergie","Energy cost"), cost(row.energy)],
+    [row.energy!=null&&(row.energy_status??row.status)==="partial"?
+      tr(l,"Coût énergétique partiel","Partial energy cost"):tr(l,"Coût de l’énergie","Energy cost"),cost(row.energy)],
     ...(fixed ? [[labelOf("subscription",l), `${cost(row.subscription)}${
       row.subscription_complete === false || (row.subscription_complete === undefined && row.expected_days !== undefined && row.expected_days !== row.subscription_complete_days)
          ? ` · ${labelOf("partial",l)}` : ""}`]] as [string,unknown][] : []),
     ...(fixed && compactUnit!=="€"?[[provisional ? tr(l,"Total TTC provisoire","Provisional total incl. tax") :
          estimated && row.total != null ? tr(l,"Total TTC estimé","Estimated total incl. tax") : labelOf("total",l), cost(row.total)]] as [string,unknown][] : []),
     [tr(l,"Consommation couverte","Covered consumption"), html`${precision(row.kwh,"",l,decimals)}${row.kwh!=null?html` <span class="nowrap">kWh</span>`:nothing}`],
+    ...(row.kwh!=null?[[
+      tr(l,"Énergie valorisée","Priced energy"),
+      `${precision(row.priced_kwh,"kWh",l,decimals)}${pricedShare(row,l)?` · ${pricedShare(row,l)}`:""}`,
+    ],[tr(l,"Énergie non valorisée","Unpriced energy"),precision(row.unpriced_kwh,"kWh",l,decimals)]] as [string,string][]:[]),
+    ...(row.index_difference_kwh!=null?[[
+      tr(l,"Compteur − index tarifaires","Meter minus tariff indexes"),
+      `${precision(row.index_difference_kwh,"kWh",l)} · ${row.index_status==="unmatched"?
+        tr(l,"Index non retenus","Indexes not used"):row.index_status==="residual"?
+        tr(l,"Écart non attribué","Unassigned difference"):tr(l,"Concordance des quantités","Quantities agree")}`,
+    ]] as [string,string][]:[]),
     ...(row.expected_days != null ? [[row.open ? tr(l,"Jours clos avec total TTC","Closed days with total cost") :
       tr(l,"Jours avec total TTC exploitable","Days with usable total cost"),`${row.complete_days ?? 0}/${row.expected_days-(row.open?1:0)}`]] as [string,unknown][] : []),
   ]);
   const metric = compactUnit ? metricFor(compactUnit,fixed) : undefined;
   const status = metric && metricStatus(row,metric);
-  return html`${metric?html`<div class="amount">${precision(row[metric],compactUnit!,l,decimals)}</div>
+  const subtotal=metric==="total" && row.total==null && row.energy!=null;
+  return html`${metric?html`<div class="amount">${precision(subtotal?row.energy:row[metric],compactUnit!,l,decimals)}</div>
     <p class="quiet">${metric==="energy"?tr(l,"Coût de l’énergie, hors abonnement","Energy cost excluding subscription"):
-      metric==="total"?(provisional?tr(l,"Total TTC provisoire","Provisional total incl. tax"):
+       subtotal?tr(l,"Coût énergétique connu, hors abonnement","Known energy cost, excluding subscription"):
+       metric==="total"?(provisional?tr(l,"Total TTC provisoire","Provisional total incl. tax"):
         estimated&&row.total!=null?tr(l,"Total TTC estimé","Estimated total incl. tax"):labelOf("total",l)):
         tr(l,"Consommation couverte","Covered consumption")}
       ${!row.open&&status&&!(metric==="total"&&status==="estimated")?html` · ${labelOf(status,l)}`:nothing}</p>`:nothing}
@@ -169,9 +194,12 @@ export function tariffEvidence(v:Live["tariff"],l:string) {
     ${v.category_conflict ? html`<p role="status">${tr(l,"Le capteur et le calendrier ne concordent pas.","The sensor and schedule disagree.")}</p>` : nothing}`;
 }
 
+const firstRendered = new WeakMap<object,number>();
 export function tariff(live: Live, l: string, zone: string, decimals?: number, mode = "arrows") {
   const v = live.tariff;
-  const next = v.next_at ? Math.ceil((v.next_at - v.as_of) / 60_000_000) : 0;
+  const tick=performance.now();
+  if (!firstRendered.has(v)) firstRendered.set(v,tick);
+  const next = v.next_at ? Math.ceil((v.next_at - v.as_of - 1000*(tick-firstRendered.get(v)!)) / 60_000_000) : 0;
   return html`<div class="chips">${v.regime ? chip(labelOf(v.regime,l)) : nothing}
       ${v.category && v.category !== v.regime ? chip(labelOf(v.category,l),tone[v.category]) : nothing}</div>
     <div class=${`amount tariff-amount ${mode==="amounts"?v.price_level==="low"?"good":v.price_level==="high"?"bad":"":""}`}>${fmt(v.price_eur_per_kwh,"",l,decimals ?? 8)}${v.price_eur_per_kwh!=null ? html` <span class="nowrap">€/kWh</span>`:nothing}</div>
@@ -188,16 +216,22 @@ export function tariff(live: Live, l: string, zone: string, decimals?: number, m
       ${v.regime==="tempo"?html`<small>Europe/Paris</small>`:nothing}
       <span class="quiet">(${Math.floor(next / 60)} h ${next % 60} min)</span></p>` : nothing}`;
 }
-export function power(live: Live, samples: Sample[], l: string, zone: string, minutes: number, graph = true) {
+export function power(live: Live, samples: Sample[], l: string, zone: string, minutes: number, graph = true, picker = true) {
   return html`<div class="amount">${live.power ? powerText(live.power.value,l) : "—"}</div>
     ${live.power ? html`<p class="secondary-value">${precision(live.tariff.eur_per_hour,"€/h",l)}
       <small> · ${clock(live.power.observed_at,l,zone)}</small></p>` :
       html`<p class="quiet">${tr(l,"Aucune puissance active fraîche.","No fresh active power reading.")}</p>`}
-    ${graph ? html`<eleconomy-curve .samples=${samples} .minutes=${minutes} .lang=${l} .zone=${zone} .end=${live.tariff.as_of}></eleconomy-curve>` : nothing}`;
+    ${graph ? html`<eleconomy-curve .samples=${samples} .minutes=${minutes} .lang=${l} .zone=${zone} .end=${live.tariff.as_of}
+      .picker=${picker}></eleconomy-curve>` : nothing}`;
 }
-export const graph = (result: Timeline, l: string, unit: Unit, fixed: boolean, labels: Labels, orientation: Orientation, decimals?: number, palette?: Record<string,string>) =>
-  html`<eleconomy-bars .rows=${result.bars} .lang=${l} .unit=${unit} .fixed=${fixed && result.resolution !== "half"}
-    .labels=${labels} .orientation=${orientation} .decimals=${decimals} .palette=${palette ?? {}}></eleconomy-bars>`;
+export function graph(result: Timeline, l: string, unit: Unit, fixed: boolean, labels: Labels,
+                      orientation: Orientation, decimals?: number, palette?: Record<string,string>) {
+  const unavailableTotal=unit==="€"&&fixed&&result.resolution!=="half"&&result.bars.some(r=>r.total==null&&r.energy!=null);
+  return html`${unavailableTotal?html`<p class="quiet">${tr(l,"Totaux incomplets : graphique hors abonnement",
+     "Incomplete totals: chart excludes subscription")}</p>`:nothing}
+     <eleconomy-bars .rows=${result.bars} .lang=${l} .unit=${unit} .fixed=${fixed && !unavailableTotal && result.resolution !== "half"}
+       .labels=${labels} .orientation=${orientation} .decimals=${decimals} .palette=${palette ?? {}}></eleconomy-bars>`;
+}
 export function forecast(data: Forecast | null, l: string, decimals?: number) {
   if (!data) return html`<p class="quiet">${missing(l)}</p>`;
   return html`<div class="amount">${precision(data.total,"€",l,decimals)}</div>
@@ -279,9 +313,13 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
    const filtered=rows.filter(r=>(!key || fold(r.name).includes(key)) &&
      (options.availability==="known"?value(r.row,metric)!==null:
       options.availability==="missing"?value(r.row,metric)===null:true));
-  const actualRank = rank==="auto" ? (unit==="€"&&rows.some(r=>num(r.row?.energy)!==null)?"cost":"energy") : rank;
-   filtered.sort((a,b) => (actualRank === "name" ? 0 : (value(b.row,actualRank) ?? -Infinity) -
-    (value(a.row,actualRank) ?? -Infinity)) || a.name.localeCompare(b.name,l));
+   const comparable = (row:Row|null)=>row?.energy!=null&&row.status==="complete";
+   const costComparable=filtered.length>0&&filtered.every(r=>comparable(r.row));
+   const actualRank = rank==="auto" ? (unit==="€"&&costComparable?"cost":"energy") : rank;
+    filtered.sort((a,b) => (actualRank === "name" ? 0 : actualRank==="cost"&&!costComparable?
+      Number(comparable(b.row))-Number(comparable(a.row)) ||
+        (comparable(a.row)&&comparable(b.row)?value(b.row,"cost")!-value(a.row,"cost")!:0)
+      : (value(b.row,actualRank) ?? -Infinity) - (value(a.row,actualRank) ?? -Infinity)) || a.name.localeCompare(b.name,l));
    const visible = filtered.slice(0,options.limit ?? filtered.length);
   const max = Math.max(0, ...visible.map(r => value(r.row,metric) ?? 0));
   // An annular chart of unrelated values would falsely suggest an additive
@@ -300,18 +338,21 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
       <div class="device-meta">
          <b>${value(r.row,metric)===null?missing(l):precision(value(r.row,metric),unit,l,decimals)}</b>
         ${precision(unit === "€" ? r.row?.kwh : r.row?.energy,unit === "€" ? "kWh" : "€",l,decimals)}
-         ${r.status&&r.status!=="complete" ? html`<small> · ${labelOf(r.status,l)}</small>` : nothing}
+          ${r.row?.energy!=null&&r.row.status!=="complete"?html`<small> · ${
+            r.row.status==="estimated"?tr(l,"Coût estimé","Estimated cost"):tr(l,"Coût partiel","Partial cost")
+          }${pricedShare(r.row,l)?` · ${pricedShare(r.row,l)} ${tr(l,"valorisés","priced")}`:""}</small>`:nothing}
+          ${r.status&&r.status!=="complete"&&unit!=="€" ? html`<small> · ${labelOf(r.status,l)}</small>` : nothing}
          ${!options.compact&&r.row?.expected_days?html`<small> · ${r.row.complete_days??0}/${r.row.expected_days}
            ${tr(l,"jours avec coût complet","days with complete cost")}</small>`:nothing}
         ${num(r.share) !== null ? html`<br>${fmt(r.share,"%",l,2)} ${tr(l,"du logement","of home use")}` : nothing}</div>
-      ${view === "bars" && max > 0 && value(r.row,metric) !== null ?
+       ${view === "bars" && (unit!=="€"||costComparable) && max > 0 && value(r.row,metric) !== null ?
         html`<span class="meter" aria-hidden="true"><i style=${styleMap({width:`${value(r.row,metric)!/max*100}%`,background:r.color})}></i></span>` : nothing}
     </div>`;
   const inline=options.compact&&view!=="ring"?4:visible.length;
   if (!visible.length) return html`<p class="quiet" role="status">${tr(l,"Aucun équipement dans cette sélection.","No devices in this selection.")}</p>`;
   return html`
     ${unit==="€"&&rank==="auto"&&actualRank==="energy"?html`<p class="quiet">${
-      tr(l,"Coûts indisponibles : classement par consommation","Costs unavailable: ranked by consumption")}</p>`:nothing}
+       tr(l,"Coûts non comparables : classement par consommation","Costs not comparable: ranked by consumption")}</p>`:nothing}
     ${view === "ring" ? donut ? html`<div class="donut" style=${styleMap({background:donut})} aria-hidden="true"></div>
       <p class="quiet">${tr(l,"Anneau des parts de consommation attestées (gris : reste).","Verified consumption shares (grey: remaining share).")}</p>` :
       html`<p class="quiet">${tr(l,"Anneau indisponible : parts disjointes non démontrées.","Ring unavailable: disjoint shares not established.")}</p>` : nothing}
@@ -324,7 +365,7 @@ export function sourceList(context: Context, l: string, limit = 100, includeMode
   const validity: Record<string,string> = {
     persistent: tr(l,"État persistant, pas de rapport récent","Persistent state, no recent report"),
     reported: tr(l,"Rapport récent","Recent report"),
-    awaiting_report: tr(l,"En attente d’un rapport non restauré","Waiting for a non-restored report"),
+    awaiting_report: tr(l,"Attend un nouveau relevé du capteur depuis le démarrage","Waiting for a new sensor report since startup"),
     expired: tr(l,"État trop ancien ou transition attendue","Expired state or expected transition"),
     unmapped: tr(l,"État non associé","Unmapped state"),
     unknown: tr(l,"État inconnu dans Home Assistant","Unknown state in Home Assistant"),
