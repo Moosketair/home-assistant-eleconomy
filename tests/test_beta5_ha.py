@@ -83,6 +83,60 @@ async def test_beta5_maintenance_permissions_cutoff_and_factory_reset(setup_ha):
                     assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
 
 
+async def test_beta5_cut_rejects_repair_submission_that_started_before_reset(setup_ha, monkeypatch):
+    from custom_components.eleconomy import config_flow
+    from custom_components.eleconomy.maintenance_api import _erase
+
+    hass, _ = await setup_ha(recorder=True)
+    meter = er.async_get(hass).async_get_or_create("sensor", "fixture", "repair-race").entity_id
+    hass.states.async_set(meter, "42", ENERGY)
+    entry = await complete(hass, await init(hass), {"energy": meter})
+    opts = hass.config_entries.options
+    ident = (await opts.async_init(entry.entry_id))["flow_id"]
+    assert (await opts.async_configure(ident, {"next_step_id":"history_only"}))["step_id"] == "history_only"
+    captured, resume = asyncio.Event(), asyncio.Event()
+    original = config_flow.repair_bindings
+
+    async def pause(*args, **kwargs):
+        captured.set()
+        await resume.wait()
+        return await original(*args, **kwargs)
+
+    with monkeypatch.context() as switching:
+        switching.setattr(config_flow, "repair_bindings", pause)
+        task = asyncio.create_task(opts.async_configure(ident, {"history_range":"all"}))
+        await asyncio.wait_for(captured.wait(),5)
+        await _erase(hass, entry, entry.runtime_data, "erase_now", entry.options or entry.data)
+        resume.set()
+        assert (await task)["reason"] == "configuration_changed"
+    assert entry.runtime_data.configured_history_request is None
+    fresh_id = (await opts.async_init(entry.entry_id))["flow_id"]
+    await opts.async_configure(fresh_id, {"next_step_id":"history_only"})
+    assert (await opts.async_configure(fresh_id, {"history_range":"all"}))["type"] == "create_entry"
+
+
+async def test_beta5_factory_tombstone_resumes_native_removal_after_cold_start(setup_ha):
+    from custom_components.eleconomy.gateway_secrets import load_gateway, store_gateway
+
+    hass, _ = await setup_ha()
+    meter = er.async_get(hass).async_get_or_create("sensor", "fixture", "factory-crash").entity_id
+    hass.states.async_set(meter, "42", ENERGY)
+    entry = await complete(hass, await init(hass), {"energy":meter})
+    reference = "1" * 32
+    await store_gateway(hass,reference,"00000000000001","synthetic-not-a-real-credential")
+    hass.config_entries.async_update_entry(entry, options={**(entry.options or entry.data),"retired_gateway":reference})
+    runtime = entry.runtime_data
+    assert await runtime.stop()
+    # Durable boundary of a crash before either the credentials or entry were removed.
+    await hass.async_add_executor_job(runtime.store.erase_energy,runtime.now(),"factory")
+    cold, _ = await setup_ha(restart_from=hass)
+    async with asyncio.timeout(8):
+        while cold.config_entries.async_get_entry(entry.entry_id):
+            await asyncio.sleep(.025)
+    assert await load_gateway(cold,reference) is None
+    assert runtime.store.reset_state()["operation"] == "factory"
+
+
 async def test_beta5_publish_live_notifications_and_browser(setup_ha):
     captures = os.environ.get("ELECONOMY_BETA5_CAPTURES")
     hass, url = await setup_ha(recorder=True, browser=bool(captures), zone="Europe/Paris")

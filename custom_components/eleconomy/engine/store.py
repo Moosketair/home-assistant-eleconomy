@@ -17,7 +17,7 @@ from typing import Iterable
 from zoneinfo import ZoneInfo
 
 from .evidence import add_evidence, catalog_from, evidence_row, observe_tempo, pack, span_evidence
-from .intervals import compact, supplement, union
+from .intervals import compact, recorder_prefix, supplement, union
 from .model import (
     HALF, HOUR, REGIMES, TEMPO_ZONE, ZERO, Profile, Reading, Source, Span, Thresholds,
     advance, bounds, compare, day_at, fragments, number,
@@ -261,6 +261,8 @@ class Store:
         with self.transaction() as db:
             if self._setting(db, "half_floor") is None:
                 self._set(db, "half_floor", (day_at(now, self.zone)-timedelta(days=self.policy.half_days)).isoformat())
+            if self._setting(db, "recorder_proof_floor") is None:
+                self._set(db, "recorder_proof_floor", day_at(now-self.policy.raw_hours*HOUR, self.zone).isoformat())
 
     @staticmethod
     def _setting(db, key: str) -> str | None:
@@ -673,11 +675,12 @@ class Store:
             profiles = {}
             evidence = {}
             cells = []
-            raw_prefix = Profile()
-            raw_cells = []
+            raw = []
+            raw_floor = self._setting(db, "recorder_proof_floor")
+            recorder_energy = origin == "recorder" and not tariff and source.kind == "energy"
             live = (db.execute("""SELECT payload FROM profiles WHERE day=? AND epoch=?
                 AND origin='live' AND grain='day'""", (label, epoch)).fetchone()
-                if origin == "recorder" and not tariff and source.kind == "energy" else None)
+                if recorder_energy else None)
             first_live = decode(live[0]).ranges[0][0] if live else None
             catalog = (catalog_from(db, self.zone) if not tariff and origin == "recorder"
                        and source.kind in ("energy", "power")
@@ -695,9 +698,8 @@ class Store:
                     profiles.setdefault((grain, bucket), Profile()).add(part)
                     if grain == "day" and origin == "statistics":
                         cells.append((part.start, part.end, part.value))
-                    if grain == "day" and first_live is not None and part.end <= first_live:
-                        raw_prefix.add(part)
-                        raw_cells.append((part.start, part.end, part.value))
+                    if grain == "day" and recorder_energy:
+                        raw.append((part.start, part.end, part.value))
                     if grain == "day" and catalog and catalog.contracts:
                         span_evidence(evidence, catalog, day, part)
             if not profiles:
@@ -712,14 +714,14 @@ class Store:
                 updates[(main_grain, start)] = pack_statistics(
                     profiles[(main_grain, start)], cells, archived=archived,
                 )
-            elif raw_cells:
-                # Recorder's exact deltas before the first live interval can
-                # be compacted without preserving every native state.
-                updates[(main_grain, start)] = dump({
-                    **asdict(profiles[(main_grain, start)]),
-                    "prefix": asdict(raw_prefix),
-                    "prefix_cells": compact(raw_cells, catalog.slices(day) if catalog else (), ()),
-                })
+            elif raw and (raw_floor is None or label >= raw_floor):
+                # Direct collection can start after this Recorder write. Keep
+                # bounded native deltas (no HA states) in the recent window.
+                updates[(main_grain, start)] = dump({**asdict(profiles[(main_grain, start)]), "recorder_cells": raw})
+            elif raw and first_live is not None:
+                updates[(main_grain, start)] = self._archive_recorder_profile(
+                    profiles[(main_grain, start)], raw, first_live, catalog.slices(day) if catalog else (),
+                )
             grain_filter = ("grain='tariff'" if tariff else "grain='day'" if origin == "statistics"
                             else "grain IN ('day','half')")
             existing = {(grain, bucket): payload for grain, bucket, payload in db.execute(
@@ -764,7 +766,8 @@ class Store:
             if old_day and decode(old_day) != decode(new_day):
                 # Store the superseded aggregate, not a second copy of the input states.
                 db.execute("""INSERT INTO historical_changes(day,epoch,origin,previous,updated,grain)
-                               VALUES (?,?,?,?,?,?)""", (label, epoch, origin, old_day, new_day, main_grain))
+                               VALUES (?,?,?,?,?,?)""",
+                           (label, epoch, origin, encode(decode(old_day)), encode(decode(new_day)), main_grain))
             if bootstrap and first is not None and first < opened:
                 db.execute("UPDATE epochs SET opened=? WHERE id=?", (first, epoch))
             db.execute(f"DELETE FROM profiles WHERE day=? AND epoch=? AND origin=? AND {grain_filter}",
@@ -961,15 +964,19 @@ class Store:
             p, _ = alternatives[origin]
             stats = alternatives.get("statistics")
             backfill = None
-            prefix_cells = ()
+            partial_recorder = False
             if origin == "live" and src.kind == "energy" and "recorder" in alternatives:
                 recorder, raw = alternatives["recorder"]
                 if recorder.ranges and recorder.ranges[-1][1] <= p.ranges[0][0]:
                     backfill = recorder
+                elif raw.get("recorder_cells"):
+                    subset, _ = recorder_prefix(raw["recorder_cells"], p.ranges[0][0])
+                    if subset.ranges:
+                        backfill, partial_recorder = subset, True
                 elif raw.get("prefix"):
                     prefix = decode(dump(raw["prefix"]))
                     if prefix.ranges[-1][1] <= p.ranges[0][0]:
-                        backfill, prefix_cells = prefix, raw["prefix_cells"]
+                        backfill, partial_recorder = prefix, True
             proven_ranges = union([*p.ranges, *(backfill.ranges if backfill else ())])
             # A different epoch, scope or sensor is never a supplement.
             cells, stat_ranges, extra = supplement(
@@ -997,7 +1004,7 @@ class Store:
                     row["recorder_prefix"] = {
                         "epoch": epoch, "origin": "recorder", "ranges": backfill.ranges,
                         "coverage": backfill.covered, "ranges_truncated": False, "value": str(backfill.amount),
-                        "cells": prefix_cells,
+                        "partial": partial_recorder,
                     }
             scopes[src.scope].append(row)
         remotes = {row[0]: row[1:] for row in official}
@@ -1134,10 +1141,22 @@ class Store:
             recorder = decode(raw)
             if not ranges or recorder.ranges[-1][1] <= ranges[0][0]:
                 ranges = [*ranges, *recorder.ranges]
-            elif prefix := json.loads(raw).get("prefix"):
-                ranges = [*ranges, *prefix["ranges"]]
+            else:
+                evidence = json.loads(raw)
+                if raw_cells := evidence.get("recorder_cells"):
+                    prefix, _ = recorder_prefix(raw_cells, ranges[0][0])
+                    ranges = [*ranges, *prefix.ranges]
+                elif prefix := evidence.get("prefix"):
+                    ranges = [*ranges, *prefix["ranges"]]
         catalog = catalog or catalog_from(db, self.zone)
         return compact(cells, catalog.slices(date.fromisoformat(label)), ranges)
+
+    @staticmethod
+    def _archive_recorder_profile(profile, cells, until, slices):
+        prefix, selected = recorder_prefix(cells, until)
+        if not selected:
+            return encode(profile)
+        return dump({**asdict(profile), "prefix": asdict(prefix), "prefix_cells": compact(selected, slices, ())})
 
     def purge(self, now: int) -> int:
         floor = (day_at(now, self.zone) - timedelta(days=self.policy.half_days)).isoformat()
@@ -1151,6 +1170,24 @@ class Store:
                    AND EXISTS (SELECT 1 FROM daily JOIN epochs AS e ON e.id=p.epoch
                                 WHERE day=p.day AND scope=json_extract(e.source,'$.scope'))"""
             catalog = catalog_from(db, self.zone)
+            proof_floor = day_at(raw_floor, self.zone).isoformat()
+            previous_proof = self._setting(db, "recorder_proof_floor")
+            if previous_proof is None or previous_proof < proof_floor:
+                for day, epoch, bucket, payload, live in db.execute(
+                    """SELECT r.day,r.epoch,r.bucket,r.payload,l.payload FROM profiles AS r
+                       LEFT JOIN profiles AS l ON (l.day,l.epoch,l.grain,l.bucket)=(r.day,r.epoch,r.grain,r.bucket)
+                         AND l.origin='live'
+                       WHERE r.day>=? AND r.day<? AND r.grain='day' AND r.origin='recorder'
+                         AND json_type(r.payload,'$.recorder_cells')='array'""", (previous_proof or "", proof_floor),
+                ).fetchall():
+                    profile = decode(payload)
+                    archived = (self._archive_recorder_profile(
+                        profile, json.loads(payload)["recorder_cells"], decode(live).ranges[0][0],
+                        catalog.slices(date.fromisoformat(day)),
+                    ) if live else encode(profile))
+                    db.execute("UPDATE profiles SET payload=? WHERE day=? AND grain='day' AND epoch=? "
+                               "AND origin='recorder' AND bucket=?", (archived, day, epoch, bucket))
+                self._set(db, "recorder_proof_floor", proof_floor)
             previous_floor = self._setting(db, "half_floor")
             if previous_floor is None or previous_floor < floor:
                 republish = set()

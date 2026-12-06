@@ -40,12 +40,17 @@ async def async_setup_entry(hass, entry):
     from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 
     from .engine.store import IncompatibleSchema
-    from .runtime import Runtime
+    from .runtime import FactoryResetPending, Runtime
 
     path = Path(hass.config.path(".storage", "eleconomy", f"{entry.entry_id}.sqlite"))
     try:
         runtime = Runtime(hass, entry, path)
         await runtime.start()
+    except FactoryResetPending:
+        # Core holds setup_lock during this callback. The background finisher
+        # waits for it and never starts collectors for a tombstoned entry.
+        hass.async_create_background_task(_resume_factory_reset(hass, entry), "Eleconomy pending entry removal")
+        raise ConfigEntryError("Eleconomy reset pending; remove the entry in Home Assistant if cleanup fails") from None
     except IncompatibleSchema as exc:
         raise ConfigEntryError(str(exc)) from None
     except (KeyError, OSError, sqlite3.Error, ValueError):
@@ -66,6 +71,15 @@ async def async_setup_entry(hass, entry):
         # A bad/missing static artifact must not take down local collection.
         _LOGGER.error("Eleconomy interface could not be registered; collection remains active")
     return True
+
+
+async def _resume_factory_reset(hass, entry):
+    from .maintenance_api import finish_factory_reset
+
+    try:
+        await finish_factory_reset(hass, entry)
+    except (OSError, sqlite3.Error, ValueError, RuntimeError):
+        _LOGGER.error("Eleconomy reset cleanup could not finish; remove the entry in Home Assistant")
 
 
 async def async_unload_entry(hass, entry):

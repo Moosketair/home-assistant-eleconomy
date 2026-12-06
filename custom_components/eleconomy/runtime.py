@@ -35,6 +35,10 @@ CURRENT_RECOVERY_INTERVAL = 15 * 60
 UPDATE_EVENT = "eleconomy_update"
 
 
+class FactoryResetPending(Exception):
+    """A committed tombstone must finish removal before an entry can run."""
+
+
 class Runtime:
     def __init__(self, hass, entry, path):
         self.hass = hass
@@ -139,10 +143,10 @@ class Runtime:
         self.incarnations.configured = self.watches
         now = self.now()
         await self.hass.async_add_executor_job(self.store.initialize, str(day_at(now, self.store.zone)))
-        await self.hass.async_add_executor_job(self.store.seed_retention, now)
         self.history_reset = await self.hass.async_add_executor_job(self.store.reset_state)
         if self.history_reset.get("operation") == "factory":
-            raise ValueError("Eleconomy reset pending entry removal")
+            raise FactoryResetPending
+        await self.hass.async_add_executor_job(self.store.seed_retention, now)
         self.history_request = self.configured_history_request
         if self.remote_config:
             data = await load_gateway(self.hass, self.remote_config["credential_id"])
@@ -622,12 +626,6 @@ class Runtime:
             from .engine.file_import import FileImport
 
             self.file_import = FileImport()
-            if self.factory_pending:
-                # Check errors here: Core intentionally logs/swallow failures in
-                # async_remove_entry hooks. No remote account or source is deleted.
-                for reference in (options.get("remote", {}).get("credential_id"), options.get("retired_gateway")):
-                    if reference:
-                        await remove_gateway(self.hass, reference)
         finally:
             if not self.factory_pending:
                 self.subscribe()

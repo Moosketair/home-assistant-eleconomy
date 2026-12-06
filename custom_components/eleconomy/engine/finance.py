@@ -125,8 +125,7 @@ def _local_allocation(db, day, total, start, end, slices):
     if origin == "mixed":
         measured = _local_allocation(db, day, total["measured"], start, end, slices)
         if recorder := total.get("recorder_prefix"):
-            raw = recorder.get("cells")
-            prefix = (_allocate(slices, ((a, b, Decimal(v)) for a, b, v in raw)) if raw
+            prefix = (_recorder_prefix_allocation(db, day, recorder, slices) if recorder.get("partial")
                       else _local_allocation(db, day, recorder, start, end, slices))
             measured = _sum_allocations(measured, prefix)
         statistical = _allocate(slices, ((a, b, Decimal(v)) for a, b, v in total["statistical_cells"]))
@@ -156,6 +155,30 @@ def _local_allocation(db, day, total, start, end, slices):
         candidates.append(_allocate(slices, halves))
     return max((c for c in candidates if sum(c[2].values(), ZERO) <= kwh),
                 key=lambda c: (c[1], sum(c[2].values(), ZERO), c[0] is not None))
+
+
+def _recorder_prefix_allocation(db, day, proof, slices):
+    args = (day.isoformat(), proof["epoch"])
+    row = db.execute("""SELECT payload FROM profiles WHERE day=? AND epoch=?
+                         AND origin='recorder' AND grain='day'""", args).fetchone()
+    native = json.loads(row[0]) if row else {}
+    quantity = Decimal(proof["value"])
+
+    def inside(a, b):
+        return any(left <= a < b <= right for left, right in proof["ranges"])
+
+    cells = native.get("recorder_cells", ()) or native.get("prefix_cells", ())
+    halves = (decode(raw) for raw, in db.execute("""SELECT payload FROM profiles WHERE day=? AND epoch=?
+                                                     AND origin='recorder' AND grain='half'""", args))
+    owned_halves = [(p.ranges[0][0], p.ranges[-1][1], p.amount)
+                    for p in halves if p.ranges and all(inside(a,b) for a,b in p.ranges)]
+    candidates = [
+        _allocate(slices, ((proof["ranges"][0][0], proof["ranges"][-1][1], quantity),)),
+        _allocate(slices, ((a, b, Decimal(v)) for a, b, v in cells if inside(a,b))),
+        _allocate(slices, owned_halves),
+    ]
+    return max((c for c in candidates if sum(c[2].values(), ZERO) <= quantity),
+               key=lambda c: (c[1], sum(c[2].values(), ZERO), c[0] is not None))
 
 
 def _sum_allocations(first, second):
@@ -260,8 +283,10 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
                                                         if total["origin"] == "statistics" else 0))
         official = total["quality"] == "consolidated" or total.get("kind") == "curve"
         frozen = _frozen_allocation(source_day, slices) if result["pending"] else None
-        allow_finance = not result["pending"] or (not official and frozen is not None)
-        if result["pending"]:
+        # Official/curve corrections always invalidate the publication in the
+        # same transaction. While retained, the evidence is still coherent.
+        allow_finance = not result["pending"] or official or frozen is not None
+        if result["pending"] and not official:
             allocated = frozen or (None, ZERO, {}, {})
         elif total.get("kind") == "curve":
             # Even the flat-rate shortcut uses the exact total after all
@@ -273,7 +298,7 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
             allocated = (_allocate(slices, [(start, end, kwh)]) if official else
                          _local_allocation(db, day, total, start, end, slices))
         proof = source_day.get("curve_proof")
-        if proof and not result["pending"] and allocated[1] != kwh:
+        if proof and (not result["pending"] or official) and allocated[1] != kwh:
             curve_cost = _curve_allocation(db, day, proof, slices)
             if (curve_cost[1], sum(curve_cost[2].values(), ZERO)) > (
                 allocated[1], sum(allocated[2].values(), ZERO),
@@ -358,7 +383,7 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
         if kwh > ZERO and priced == ZERO:
             value = None  # a priced zero interval is not a useful expense subtotal
         energy_status = ("estimated" if total["quality"].startswith("estimated") else "complete"
-                         ) if (value is not None and complete_measure and priced == kwh and not result["pending"]
+                         ) if (value is not None and complete_measure and priced == kwh
                                and result["index_status"] is None) else (
                              "partial" if value is not None else "unavailable")
         result.update(energy=value, priced_kwh=priced, categories_kwh=cats, category_cost=detail,

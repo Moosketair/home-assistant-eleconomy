@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from .model import ZERO
+from .model import Profile, Span, ZERO
 
 
 def union(ranges):
@@ -17,6 +17,17 @@ def union(ranges):
 
 def overlaps(left, right, ranges):
     return any(left < b and a < right for a, b in ranges)
+
+
+def recorder_prefix(cells, until):
+    profile = Profile()
+    prefix = []
+    for left, right, value in cells:
+        if right > until:
+            break
+        prefix.append((left, right, value))
+        profile.add(Span(left, right, Decimal(value)))
+    return profile, prefix
 
 
 def cells_or_whole(profile, cells):

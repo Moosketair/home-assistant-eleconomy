@@ -82,14 +82,16 @@ class _Steps:
 
     def _open_existing(self):
         entry = self._entry()
-        self._opened_on = (entry, entry.options, entry.data)
+        reset = getattr(self._runtime(), "history_reset", None)
+        self._opened_on = (entry, entry.options, entry.data, reset)
         self._previous = dict(entry.options or entry.data)
 
     def _form_stale(self):
         if not hasattr(self, "_opened_on"):
             return False
-        entry, options, data = self._opened_on
-        return self._entry() is not entry or entry.options is not options or entry.data is not data
+        entry, options, data, reset = self._opened_on
+        return (self._entry() is not entry or entry.options is not options or entry.data is not data
+                or getattr(self._runtime(), "history_reset", None) != reset)
 
     def _remember(self, sources, *, tariff=False):
         if not tariff:
@@ -793,14 +795,14 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
         runtime = self._runtime()
         if runtime is None:
             return self.async_abort(reason="configuration_changed")
+        if user_input is None:
+            self._open_existing()
         errors = {}
         candidates = repair_candidates(runtime)
         bindings = await repair_bindings(runtime, candidates)
-        if user_input is None:
-            self._open_existing()
-        elif self._form_stale():
+        if self._form_stale():
             return self.async_abort(reason="configuration_changed")
-        else:
+        if user_input is not None:
             try:
                 request = history_request(user_input, day_at(runtime.now(), runtime.store.zone))
                 if request is not None:
@@ -825,6 +827,8 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
                         return self._finish({**self._previous, "history_request": request,
                                              **({"history_replacements": replacements} if replacements else {})})
         preview, _ = await history_preview(self.hass, tuple(runtime.sources.values()))
+        if self._form_stale():
+            return self.async_abort(reason="configuration_changed")
         self._history_bindings = bindings
         return self.async_show_form(
             step_id="history_only", errors=errors, last_step=True,

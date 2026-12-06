@@ -44,7 +44,10 @@ try {
     const card=page.locator("eleconomy-card").filter({hasText:title});
     const bar=card.locator("[data-label='2026-12-05']");
     await bar.click();
-    assert.match(await card.locator(".detail").innerText(),/25[,.]612|25[,.]61|4[,.]04/);
+    const tip = await card.locator(".detail").innerText();
+    assert.match(tip,/25[,.]612|25[,.]61|4[,.]04/);
+    assert.match(tip,/Intervalles statistiques\s*:\s*100\s*%\s*·\s*non vérifiés/);
+    assert.match(tip,/Couverture mesurée\s*:\s*0\s*%/);
     await card.screenshot({path:join(captures,`${file}.png`)});
   }
   const device=page.locator("eleconomy-card").filter({hasText:"Valorisation partielle"});

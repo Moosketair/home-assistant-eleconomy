@@ -4,6 +4,7 @@ import asyncio
 import secrets
 import sqlite3
 from time import monotonic
+from weakref import WeakValueDictionary
 
 import voluptuous as vol
 
@@ -12,6 +13,7 @@ from homeassistant.components.websocket_api import const
 
 from .engine.model import day_at
 from .engine.tariffs import ONE_DAY, date_value
+from .gateway_secrets import remove_gateway
 from .sources import DOMAIN
 
 DESTRUCTIVE = ("erase_now", "erase_rebuild", "factory")
@@ -28,9 +30,36 @@ async def _erase(hass, entry, runtime, action, original_options):
             raise ValueError("Stale maintenance confirmation")
         await runtime.erase(action)
     if action == "factory":
-        outcome = await hass.config_entries.async_remove(entry.entry_id)
-        return {"status": "restart_required" if outcome.get("require_restart") else "complete"}
+        return await finish_factory_reset(hass, entry)
     return {"status": "complete"}
+
+
+async def finish_factory_reset(hass, entry):
+    """Called only after a committed factory tombstone, also at cold startup."""
+    locks = hass.data.setdefault(f"{DOMAIN}_factory_locks", WeakValueDictionary())
+    lock = locks.get(entry.entry_id)
+    if lock is None:
+        lock = locks[entry.entry_id] = asyncio.Lock()
+    async with lock:
+        async with entry.setup_lock:
+            if hass.config_entries.async_get_entry(entry.entry_id) is not entry:
+                return {"status": "complete"}
+            options = entry.options or entry.data
+            # Core logs individual remove-hook failures but can still return success.
+            # Cleanup must succeed before asking Core to retire the entry.
+            for reference in (options.get("remote", {}).get("credential_id"), options.get("retired_gateway")):
+                if reference:
+                    await remove_gateway(hass, reference)
+        if hass.config_entries.async_get_entry(entry.entry_id) is not entry:
+            return {"status": "complete"}
+        try:
+            outcome = await hass.config_entries.async_remove(entry.entry_id)
+        except KeyError:
+            # A native HA deletion may have already removed the same entry.
+            if hass.config_entries.async_get_entry(entry.entry_id) is entry:
+                raise
+            return {"status": "complete"}
+    return {"status": "restart_required" if outcome.get("require_restart") else "complete"}
 
 
 @ws.websocket_command({

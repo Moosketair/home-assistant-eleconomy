@@ -87,16 +87,22 @@ def test_current_statistics_fill_only_disjoint_intervals(tmp_path):
     assert result["total"] is None
 
 
-def test_recorder_prefix_and_statistics_complement_live_without_counting_twice(tmp_path):
+@pytest.mark.parametrize("recorded_first", [False, True])
+def test_recorder_prefix_and_statistics_complement_live_without_counting_twice(tmp_path, recorded_first):
     store, fin, ids = build(tmp_path)
     contract(fin)
     epoch = ids["energy"]
+    def recorder():
+        assert store.import_day(epoch, DAY, "recorder", [
+            Span(point(DAY, "05:01"), point(DAY, "05:12"), D(2)),
+            Span(point(DAY, "07:10"), point(DAY, "07:30"), D(5)),
+        ])
+    if recorded_first:
+        recorder()
     store.ingest([(epoch, Reading(point(DAY, "07:00"), D(100))),
                   (epoch, Reading(point(DAY, "07:20"), D(101)))])
-    assert store.import_day(epoch, DAY, "recorder", [
-        Span(point(DAY, "05:01"), point(DAY, "05:12"), D(2)),
-        Span(point(DAY, "07:10"), point(DAY, "07:30"), D(5)),
-    ])
+    if not recorded_first:
+        recorder()
     assert statistics(store, epoch, DAY, ["1"]*8)
     assert store.recalculate(str(DAY))
     result = read(fin, DAY)
@@ -104,6 +110,29 @@ def test_recorder_prefix_and_statistics_complement_live_without_counting_twice(t
     assert result["energy"] == Fraction("1.80")
     assert result["coverage_us"] == 31*HOUR//60
     assert result["statistical_coverage_us"] == 6*HOUR
+
+
+@pytest.mark.parametrize("raw_expired", [False, True])
+def test_recorder_prefix_reprices_real_halves_when_its_block_is_too_coarse(tmp_path, raw_expired):
+    store, fin, ids = build(tmp_path)
+    contract(fin)
+    epoch = ids["energy"]
+    store.ingest([(epoch, Reading(point(DAY, "07:00"), D(100))),
+                  (epoch, Reading(point(DAY, "07:20"), D(101)))])
+    assert store.import_day(epoch, DAY, "recorder", [
+        Span(point(DAY, "05:00"), point(DAY, "05:30"), D(1)),
+        Span(point(DAY, "05:30"), point(DAY, "06:00"), D(1)),
+        Span(point(DAY, "07:10"), point(DAY, "07:30"), D(5)),
+    ])
+    store.recalculate(str(DAY))
+    assert read(fin, DAY)["energy"] == Fraction(".60")
+    if raw_expired:
+        store.purge(point(DAY+timedelta(days=5), "12:00"))
+        with store.transaction(write=False) as db:
+            row, = db.execute("SELECT payload FROM profiles WHERE origin='recorder' AND grain='day'").fetchone()
+            assert "recorder_cells" not in row and "prefix_cells" in row
+    contract(fin, "2026-12-05T05:30", prices={"base": ".30"})
+    assert read(fin, DAY)["energy"] == Fraction(".80")
 
 
 @pytest.mark.parametrize("day", [date(2026, 3, 29), date(2026, 10, 25)])
@@ -220,6 +249,19 @@ def test_manual_recalculation_reads_only_stored_period(tmp_path):
     assert not read(fin, previous)["pending"]
     store.maintain(point(DAY,"20:01"))
     assert store.maintenance_status()["status"] == "complete"
+
+
+def test_ordinary_manual_recalculation_keeps_complete_published_cost(tmp_path):
+    store, fin, ids = build(tmp_path)
+    contract(fin, monthly="31")
+    assert store.import_day(ids["energy"], DAY, "recorder", [
+        Span(*bounds(DAY, PARIS), D("8.25")),
+    ])
+    store.recalculate(str(DAY))
+    store.queue_recalculation(str(DAY),str(DAY+timedelta(days=1)),point(DAY,"22:30"))
+    result = read(fin,DAY)
+    assert result["pending"] and result["total"] == Fraction("2.65")
+    assert fin.history("grid",DAY,DAY+timedelta(days=1))["summary"]["total"] == Fraction("2.65")
 
 
 def test_today_and_history_make_progress_together(tmp_path):

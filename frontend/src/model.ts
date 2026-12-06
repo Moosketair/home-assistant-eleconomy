@@ -227,7 +227,7 @@ export function chartStamp(label:string,lang:string) {
 }
 
 export const tone: Record<string, string> = {
-  base: "#14B8A6", hc: "#14B8A6", hp: "#5288DB", subscription: "#9CA3AF", energy: "#658B96",
+  base: "#14B8A6", hc: "#14B8A6", hp: "#5288DB", subscription: "#9CA3AF", energy: "#658B96", unallocated: "#8C6D9E",
   blue_hp: "#326DD3", blue_hc: "#83AFF9", white_hp: "#C1C9D8", white_hc: "#F3F4F6",
   red_hp: "#D04755", red_hc: "#F28A94", forecast: "#A78BFA",
 };
