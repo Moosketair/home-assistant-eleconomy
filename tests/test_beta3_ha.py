@@ -149,6 +149,9 @@ async def _replay_fixture(setup_ha, *, days=1):
     entry = (await hass.config_entries.flow.async_configure(flow["flow_id"], {"next": "create"}))["result"]
     await hass.async_block_till_done()
     request = history.history_request({"history_range": "custom", "history_start": str(first.date())}, midnight.date())
+    # The test starts the task itself, but it must own the same saved request
+    # as a task started by a normal integration reload.
+    hass.config_entries.async_update_entry(entry, options={**(entry.options or entry.data), "history_request": request})
     return hass, entry, first.date(), request
 
 
@@ -157,24 +160,26 @@ async def test_two_recorder_paths_commit_in_read_order(setup_ha, monkeypatch):
 
     hass, entry, day, request = await _replay_fixture(setup_ha)
     runtime = entry.runtime_data
-    lock = runtime.recorder_replay_lock
     begin, stop = bounds(day, runtime.store.zone)
     def spans(value):
         return [Span(begin, stop, Decimal(value), "recorder_unverified")]
 
     read, modern_ready = asyncio.Event(), asyncio.Event()
+    class ObservedReplayLock(asyncio.Lock):
+        async def __aenter__(self):
+            if self.locked():
+                modern_ready.set()
+            return await super().__aenter__()
+
+    lock = runtime.recorder_replay_lock = ObservedReplayLock()
     release = Event()
     events = []
-    fence = runtime.store.history_fence
     apply = runtime.store.import_day
     def legacy_read(*args):
         events.append("old read")
         hass.loop.call_soon_threadsafe(read.set)
         assert release.wait(5)
         return {"statistics": spans(24)}
-    def new_fence(*args):
-        hass.loop.call_soon_threadsafe(modern_ready.set)
-        return fence(*args)
     def new_read(*args):
         events.append("corrected read")
         return {day: spans(23)}
@@ -183,7 +188,6 @@ async def test_two_recorder_paths_commit_in_read_order(setup_ha, monkeypatch):
         return apply(*args, **kwargs)
     monkeypatch.setattr(runtime_module, "fetch", legacy_read)
     monkeypatch.setattr(history, "_read", new_read)
-    monkeypatch.setattr(runtime.store, "history_fence", new_fence)
     monkeypatch.setattr(runtime.store, "import_day", ordered)
     runtime.history_days = 1
     runtime.importer = entry.async_create_background_task(hass, runtime._import(), "legacy fixture")
