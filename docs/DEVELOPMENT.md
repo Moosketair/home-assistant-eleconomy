@@ -19,7 +19,7 @@ The optional HA dark-theme brand PNG uses the same silhouette and alpha channel 
 
 ## Python and browser checks
 
-Use separate virtual environments for Python 3.13.5 with `tests/requirements-engine.txt` and Python 3.14.10 with `tests/requirements-ha.txt`. Run the commands in [CI](../.github/workflows/ci.yml). The Core suite uses Home Assistant 2026.11.1, the pinned frontend, compatible SQLite, Recorder and nine Chromium cases, including French desktop and English mobile setup. Set `ELECONOMY_ONBOARDING_CAPTURES` to an external directory to capture the new forms. Download the requirements and browser first, then run in a loopback-only network namespace with a disposable configuration. Never point the tests at a running personal Home Assistant or Enedis account.
+Use separate virtual environments for Python 3.13.5 with `tests/requirements-engine.txt` and Python 3.14.10 with `tests/requirements-ha.txt`. Run the commands in [CI](../.github/workflows/ci.yml). The Core suite uses Home Assistant 2026.11.1, the pinned frontend, compatible SQLite, Recorder and thirteen required Chromium witnesses, including French desktop and English mobile setup. The R1 financial witness also exercises Chromium when `CHROMIUM` is set. Set `ELECONOMY_ONBOARDING_CAPTURES` to an external directory to capture the new forms. Download the requirements and browser first, then run in a loopback-only network namespace with a disposable configuration. Never point the tests at a running personal Home Assistant or Enedis account.
 
 ## Beta 1 to beta 2 package replacement
 

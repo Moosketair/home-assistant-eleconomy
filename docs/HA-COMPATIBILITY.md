@@ -12,4 +12,6 @@ Initial validation covers the panel and card, offline Local use and native and c
 
 Le [rapport local bêta 3](releases/0.1.0-beta.3.md) distingue les nouveaux essais Core 2026.11.1 et 2026.12.0, les remplacements du code bêta 2 en environnement isolé et les cas qui restent non qualifiés. / The [local beta.3 report](releases/0.1.0-beta.3.md) distinguishes new tests on Core 2026.11.1 and 2026.12.0, isolated beta.2 package replacements and what remains unqualified.
 
+Le [rapport local bêta 4 R1](releases/0.1.0-beta.4-r1.md) décrit le remplacement exact de bêta 3 et le retour avec restauration d’un volume cohérent ; un retour du code seul n’est pas qualifié. / The [local beta.4 R1 report](releases/0.1.0-beta.4-r1.md) covers exact beta.3 package replacement and rollback with a consistent restored volume; a code-only rollback is not qualified.
+
 [Guide utilisateur](UTILISATION.md) · [User guide](USER-GUIDE.md) · [Notes bêta 2 FR/EN](releases/0.1.0-beta.2.md)
