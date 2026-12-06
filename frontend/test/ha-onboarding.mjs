@@ -28,6 +28,23 @@ await p.addInitScript(({ url, admin, language }) => {
 }, { url, admin, language });
 const dialog = p.locator("dialog-data-entry-flow");
 const next = () => dialog.locator('ha-button[slot="primaryAction"]').click();
+const flowResponse = (path) => p.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.includes(path));
+const cancelFlow = async response => {
+  const cancelled = await c.request.delete(response.url(), {
+    headers: {Authorization: `Bearer ${admin.access_token}`},
+  });
+  assert.ok(cancelled.ok());
+};
+const checkGatewayLinks = async named => {
+  for (const [label, href] of [
+    ["MyElectricalData V2", "https://www.v2.myelectricaldata.fr/"],
+    ["Conso API", "https://conso.boris.sh/"],
+  ]) {
+    const link = dialog.locator(`a[href="${href}"]`);
+    await link.waitFor();
+    if (named) assert.equal(await link.textContent(), label);
+  }
+};
 const capture = file => p.screenshot({path: resolve(captures, `${file}.png`), animations: "disabled"});
 const show = async (label, file) => {
   const header = dialog.locator('[slot="headerTitle"]');
@@ -69,23 +86,23 @@ try {
   await startSetup();
   await choose(0, fr ? "Enedis (expérimental)" : "Enedis (experimental)");
   const [connection] = await Promise.all([
-    p.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.includes("/config_entries/flow/")),
+    flowResponse("/config_entries/flow/"),
     next(),
   ]);
   assert.equal((await connection.json()).step_id, "connection");
-  for (const [label, href] of [
-    ["MyElectricalData V2", "https://www.v2.myelectricaldata.fr/"],
-    ["Conso API", "https://conso.boris.sh/"],
-  ]) {
-    const link = dialog.getByRole("link", {name: label, exact: true});
-    await link.waitFor();
-    assert.equal(await link.getAttribute("href"), href);
+  await checkGatewayLinks(true);
+  const passwordFields = dialog.locator("ha-selector-text");
+  await typeField(passwordFields.nth(0), "invalid");
+  await typeField(passwordFields.nth(1), "fixture-rejected");
+  const [rejected] = await Promise.all([flowResponse("/config_entries/flow/"), next()]);
+  const rejectedForm = await rejected.json();
+  assert.equal(rejectedForm.step_id, "connection");
+  assert.equal(rejectedForm.errors.base, "invalid_remote");
+  await checkGatewayLinks(true);
+  for (const field of await passwordFields.all()) {
+    assert.equal(await field.locator("input").inputValue(), "");
   }
-  // Cancel the unfinished flow without submitting credentials before starting Local.
-  const cancelled = await c.request.delete(connection.url(), {
-    headers: {Authorization: `Bearer ${admin.access_token}`},
-  });
-  assert.ok(cancelled.ok());
+  await cancelFlow(connection);
   await startSetup();
   await next();
 
@@ -259,6 +276,15 @@ try {
     return image?.naturalWidth === (dark ? 512 : 256) &&
       decodeURIComponent(new URL(image.src).pathname).endsWith(`/api/brands/integration/eleconomy/${expected}`);
   }, !fr);
+  await installed.getByRole("button", {name: /^(Configurer|Configure)$/}).first().click();
+  const [remote] = await Promise.all([
+    flowResponse("/options/flow/"),
+    dialog.getByText(fr ? "Ajouter Enedis à cette installation" : "Add Enedis to this installation", {exact: true}).click(),
+  ]);
+  assert.equal((await remote.json()).step_id, "remote");
+  await checkGatewayLinks(false);
+  await cancelFlow(remote);
+  await p.goto(`${url}/config/integrations/integration/eleconomy`);
   if (fr) {
     await installed.getByRole("button", {name: /^(Configurer|Configure)$/}).first().click();
     await dialog.getByText("Réglages avancés", {exact: true}).click();
