@@ -246,6 +246,10 @@ async def test_eleven_instalments_and_equipment_name_do_not_reload_or_change_sou
     opts = hass.config_entries.options
     ident = (await opts.async_init(entry.entry_id))["flow_id"]
     await opts.async_configure(ident, {"next_step_id": "payments_only"})
+    assert (await opts.async_configure(ident, {"monthly": "150"}))["type"] == "create_entry"
+    assert runtime.finance_plan["start"] == "2026-03-01" and runtime.finance_plan["end"] == "2027-03-01"
+    ident = (await opts.async_init(entry.entry_id))["flow_id"]
+    await opts.async_configure(ident, {"next_step_id": "payments_only"})
     assert (await opts.async_configure(ident, {"monthly": "150", "clear_billing": True, "schedule": {
         "first": "2026-03-05", "day": 5, "count": 11, "amount": "150", "balance_date": "2027-02-05",
     }}))["type"] == "create_entry"
