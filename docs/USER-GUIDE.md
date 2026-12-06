@@ -30,6 +30,14 @@
 
 ZLinky TIC and clamp meters are examples, not requirements. A TIC `LTARF` label may identify the active tariff; `NTARF` and `EASF` are contract-specific numbers or counters, not automatic category matches. Check units, entity semantics and what the device measures, not the brand. See [collection details](COLLECTION.md) and check sources in **Reliability**.
 
+### With the local beta.3 package
+
+The native wizard asks for the Enedis connection before local sources when needed. It does not check the gateway or save setup before you choose **Create the integration** in the review. Suggested names and readings do not replace confirmation of the measurement scope. The **Energy** list is read-only; select-all and clear-all apply when you submit that page.
+
+For peak/off-peak, choose a sensor, manual hours or both. Fully recognized associations can be approved without entering states manually. Off-peak hours are not prices: enter daily windows, complementary summer and winter periods, or custom periods. Enter the standing charge monthly or annually, separately from any actual supplier debit and billing cycle. Your personal budget remains optional. Changing tariff type means entering the fields specific to that type again, but does not change your equipment.
+
+Optional [Home Assistant history recovery](HISTORY.md) can be run again under **Configure**. To add Enedis without creating a new entry, choose **Add Enedis to this installation**. It is offered for Local grid import using Europe/Paris. [Importing an Enedis file](ENEDIS-IMPORT.md) is a separate offline action and requires no gateway account.
+
 ## Rates and dashboard
 
 In **Contract, rates and budget** options, save rates separately from the budget, payment plan and equipment groups. If you need to reconfirm a meter, save the sources on their own first, then open the contract options. A combined submission saves neither the reconfirmation nor the rates.

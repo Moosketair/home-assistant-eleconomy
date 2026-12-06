@@ -1,6 +1,7 @@
 """Verify beta.2 config flow choices on actual Core and the native frontend."""
 
 import asyncio
+from datetime import timedelta
 import json
 import os
 from pathlib import Path
@@ -82,6 +83,7 @@ async def test_compatible_peers_and_tariff_states_are_hints_not_bindings(setup_h
     await mgr.async_configure(ident, proposed)
     await mgr.async_configure(ident, {})
     await mgr.async_configure(ident, {})
+    await mgr.async_configure(ident, {"history_range": "none"})
     done = await mgr.async_configure(ident, {"next": "create"})
     assert done["type"] is FlowResultType.CREATE_ENTRY, done
     entry = done["result"]
@@ -125,12 +127,12 @@ async def test_cancel_does_not_create_entry_database_or_gateway(setup_ha):
     mgr = hass.config_entries.flow
     flow = await init(hass)
     ident = flow["flow_id"]
-    general = await mgr.async_configure(ident, {"mode": "hybrid"})
-    assert not any(key.schema == "scope" for key in general["data_schema"].schema)
+    connection = await mgr.async_configure(ident, {"mode": "hybrid"})
+    assert connection["step_id"] == "connection"
     hass.states.async_set("sensor.fixture_main", "100", ENERGY)
-    flow = await prepare_initial(hass, general, {"mode": "hybrid", "energy": "sensor.fixture_main"})
+    flow = await prepare_initial(hass, connection, {"mode": "hybrid", "energy": "sensor.fixture_main"})
     assert flow["step_id"] == "review_hybrid_grid_import_base"
-    assert (await mgr.async_configure(ident, {"next": "create"}))["step_id"] == "remote"
+    assert flow["last_step"] and not any("synthetic" in x.lower() for x in flow["description_placeholders"].values())
     mgr.async_abort(ident)
     await hass.async_block_till_done()
     assert not hass.config_entries.async_entries("eleconomy")
@@ -283,21 +285,41 @@ async def test_native_onboarding_browser(setup_ha, language):
     captures = os.environ.get("ELECONOMY_ONBOARDING_CAPTURES")
     if not captures:
         pytest.skip("Set ELECONOMY_ONBOARDING_CAPTURES for the real-form acceptance")
-    hass, url = await setup_ha(browser=True, energy=True)
+    hass, url = await setup_ha(browser=True, energy=True, recorder=language == "fr")
     admin = await browser_tokens(hass, url, "Synthetic lab", GROUP_ID_ADMIN)
     registry = er.async_get(hass)
     for label, name, value, attrs in (
         ("main", "Synthetic main meter", "100", ENERGY),
         ("washer", "Synthetic washer", "15", ENERGY),
+        ("dryer", "Synthetic dryer", "25", ENERGY),
+        ("peak", "Synthetic peak index", "10", ENERGY),
+        ("no_history", "Synthetic meter without history", "10", ENERGY),
         ("tariff", "Synthetic tariff sensor", "CUSTOM-PEAK", {"options": ["CUSTOM-PEAK", "CUSTOM-OFF"]}),
     ):
-        registry.async_get_or_create("sensor", "fixture", label, suggested_object_id=f"beta2_{label}",
+        entry = registry.async_get_or_create("sensor", "fixture", label, suggested_object_id=f"beta2_{label}",
                                      original_device_class=attrs.get("device_class"))
         hass.states.async_set(f"sensor.beta2_{label}", value, {**attrs, "friendly_name": name})
+        if language == "fr" and label not in ("tariff", "no_history"):
+            from homeassistant.components.recorder.statistics import StatisticMeanType, async_import_statistics
+            from homeassistant.util import dt
+
+            first = (dt.utcnow() - timedelta(days=6)).replace(hour=0, minute=0, second=0, microsecond=0)
+            for field in ("created_at", "modified_at"):
+                object.__setattr__(entry, field, first - timedelta(days=2))
+            async_import_statistics(hass, {
+                "has_sum": True, "mean_type": StatisticMeanType.NONE, "name": None, "source": "recorder",
+                "statistic_id": entry.entity_id, "unit_of_measurement": "kWh", "unit_class": "energy",
+            }, [{"start": first + timedelta(hours=h), "sum": 100+h/4, "state": 100+h/4} for h in range(120)])
     if language == "fr":
+        from homeassistant.components.recorder import get_instance
+        await get_instance(hass).async_block_till_done()
+        for entity, state, name in (("primary_east", "312", "Compteur réseau candidat"),
+                                    ("secondary_east", "unavailable", "Compteur annexe")):
+            hass.states.async_set("sensor." + entity, state, {**ENERGY, "friendly_name": name})
         manager = await async_get_manager(hass)
-        await manager.async_update({"device_consumption": [{"stat_consumption": "sensor.beta2_washer",
-                                                            "name": "Lave-linge synthétique"}]})
+        await manager.async_update({"device_consumption": [
+            {"stat_consumption": f"sensor.beta2_{label}"} for label in ("washer", "dryer", "no_history")
+        ]})
     async with ClientSession() as session:
         auth = {"Authorization": f"Bearer {admin['access_token']}"}
         for area in ("integration", "marketplace"):
@@ -327,13 +349,21 @@ async def test_native_onboarding_browser(setup_ha, language):
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED, entry.reason
     assert entry.data["energy"] == "sensor.beta2_main"
-    assert entry.data.get("equipment", []) == (["sensor.beta2_washer"] if language == "fr" else [])
+    assert set(entry.data.get("equipment", [])) == (
+        {"sensor.beta2_washer", "sensor.beta2_dryer", "sensor.beta2_no_history"} if language == "fr" else set())
     if language == "fr":
-        assert json.loads(entry.data["period_map"]) == {"CUSTOM-PEAK": "hp", "CUSTOM-OFF": "hc"}
+        assert json.loads(entry.data["period_map"]) == {
+            "CUSTOM-PEAK": "hp", " CUSTOM-OFF' [link](https://example.invalid)": "hc",
+        }
         assert entry.data["finance_plan"]["budget"] == "75.50"
     payload = entry.data["finance_command"]["contract"]["payload"]
     assert payload["prices"] == ({"hp": "0.2400", "hc": "0.16"} if language == "fr" else {"base": "0.2400"})
-    assert payload["monthly"] == "20.50"
+    if language == "fr":
+        assert payload["monthly"] == "20.50"
+        assert entry.data["finance_plan"]["monthly"] == "90"
+        assert entry.runtime_data.history_status["covered"] > 0
+    else:
+        assert payload["monthly"] is None and payload["annual"] == "246"
     assert payload.get("hc") == ("22:00-06:00,13:00-15:00" if language == "fr" else None)
     if language == "en":
         assert entry.options["confirmation"] != entry.data["confirmation"]

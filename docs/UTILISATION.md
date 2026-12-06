@@ -30,6 +30,14 @@ Le [Marketplace natif](https://www.home-assistant.io/integrations/marketplace/) 
 
 Un ZLinky TIC ou une pince sont des exemples possibles, pas des prérequis. Le libellé TIC `LTARF` peut indiquer le tarif actif ; `NTARF` et les index `EASF` sont des numéros ou compteurs propres au contrat. Eleconomy ne leur attribue pas automatiquement une catégorie. Vérifiez unités, catégorie et périmètre plutôt que la marque. Voir [Collecte](COLLECTION.md) et l’onglet **Fiabilité**.
 
+### Avec le paquet local bêta 3
+
+L’assistant natif demande la connexion Enedis avant les sources locales lorsqu’elle est nécessaire ; rien n’est vérifié auprès de la passerelle ni enregistré avant **Créer l’intégration** au récapitulatif. Les noms et valeurs des capteurs proposés ne remplacent pas la confirmation du périmètre. La liste **Énergie** est en lecture seule ; les actions « tout sélectionner » et « tout désélectionner » sont appliquées à la validation de cette page.
+
+Pour HP/HC, choisissez le capteur, le calendrier ou les deux. Les correspondances entièrement reconnues peuvent être validées sans saisie manuelle. Les horaires ne sont pas les prix : choisissez des créneaux quotidiens, deux saisons complémentaires ou des périodes personnalisées. Saisissez ensuite l’abonnement fixe TTC par mois ou par an, et, séparément, la mensualité réellement prélevée et le cycle si vous les connaissez. Le budget personnel reste facultatif. En changeant de régime, il faut ressaisir les données spécifiques de l’ancien régime ; les équipements ne changent pas.
+
+La [récupération historique Home Assistant](HISTORY.md) est une étape facultative, relançable dans **Configurer**. Pour passer de Local à Hybride sans recréer l’entrée, choisissez **Ajouter Enedis à cette installation**, proposé pour le soutirage réseau dans le fuseau Europe/Paris. L’[import de fichiers Enedis](ENEDIS-IMPORT.md) est distinct et ne nécessite pas de connexion à une passerelle.
+
 ## Tarifs et tableau de bord
 
 Dans les options **Contrat, tarifs et budget**, enregistrez un barème séparément du budget, de l’échéancier et des groupes. Si un compteur doit être reconfirmé, enregistrez d’abord les sources seules, puis ouvrez les options du contrat. Une soumission mixte ne valide ni le compteur ni le barème.

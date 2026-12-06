@@ -20,6 +20,7 @@ from .engine.model import HOUR, TEMPO_ZONE, Reading, Source, Thresholds, bounds,
 from .engine.store import Policy, Store
 from .finance_flow import graph_source_terms
 from .gateway_secrets import load_gateway, remove_gateway
+from .history import replay
 from .incarnations import incarnations
 from .recorder_port import fetch
 from .remote_port import RemoteSync, tempo_schedule
@@ -39,6 +40,10 @@ class Runtime:
         self.sources = {src["entity"]: Source(**src) for src in config["sources"]}
         self.scope = config["scope"]
         self.history_days = config["history_days"]
+        self.history_request = config.get("history_request")
+        self.history_status = {}
+        self.history_task = None
+        self.recorder_replay_lock = asyncio.Lock()
         self.confirmation = config.get("confirmation", "")
         self.confirmed_at = config.get("confirmed_at", {})
         self.proofs = config.get("incarnations", {})
@@ -104,7 +109,7 @@ class Runtime:
             await remove_gateway(self.hass, self.retired_gateway)
         if self.finance_command:
             await self.hass.async_add_executor_job(self.finance.apply, self.finance_command)
-        history_start = now - (self.history_days + 1) * 24 * HOUR
+        history_start = now - ((self.history_days + 1) * 24 * HOUR if self.history_days else 0)
         history_by_role = {
             source.role: max(history_start, recorder_identity_since(self.hass, source) or now)
             for source in self.sources.values()
@@ -167,6 +172,10 @@ class Runtime:
         self.worker = self.entry.async_create_background_task(self.hass, self._run(), "Eleconomy writer")
         if self.history_days and tracked and "recorder" in self.hass.config.components:
             self.importer = self.entry.async_create_background_task(self.hass, self._import(), "Eleconomy Recorder")
+        if self.history_request:
+            self.history_task = self.entry.async_create_background_task(
+                self.hass, replay(self, self.history_request), "Eleconomy historical statistics",
+            )
         if self.remote:
             self.remote.subscribe()
         if self.tempo_auto:
@@ -381,18 +390,22 @@ class Runtime:
                         if source.regime == "tempo" and source.kind == "energy":
                             windows.append((tempo_end - timedelta(days=offset), TEMPO_ZONE, True))
                         for label, zone, tariff in windows:
-                            results = await instance.async_add_executor_job(
-                                fetch, self.hass, source, self.store.policy, label, zone,
-                                not instance.auto_purge or offset <= instance.keep_days + 1, since, tariff,
-                            )
-                            if self.stopping.is_set():
-                                return
-                            if entity in self.invalid or recorder_identity_since(self.hass, source) != since:
-                                break
-                            for origin, spans in results.items():
-                                await self.hass.async_add_executor_job(
-                                    self.store.import_day, self.epochs[source.role], label, origin, spans, tariff,
+                            async with self.recorder_replay_lock:
+                                if self.stopping.is_set():
+                                    return
+                                results = await instance.async_add_executor_job(
+                                    fetch, self.hass, source, self.store.policy, label, zone,
+                                    not instance.auto_purge or offset <= instance.keep_days + 1, since, tariff,
                                 )
+                                if self.stopping.is_set():
+                                    return
+                                if entity in self.invalid or recorder_identity_since(self.hass, source) != since:
+                                    break
+                                for origin, spans in results.items():
+                                    await self.commit_history(
+                                        partial(self.store.import_day, self.epochs[source.role], label, origin, spans,
+                                                tariff, bootstrap_since=since),
+                                    )
                     except Exception:  # Recorder is optional, including on unsupported Core versions.
                         failed = True
             if failed and not self.recorder_failed:
@@ -406,6 +419,24 @@ class Runtime:
                     await self.stopping.wait()
             except TimeoutError:
                 pass
+
+    async def commit_history(self, operation, *args):
+        """Do not release the enclosing replay lock until the executor has finished writing."""
+        future = self.hass.async_add_executor_job(operation, *args)
+        cancelled = False
+        while True:
+            try:
+                value = await asyncio.shield(future)
+                break
+            except asyncio.CancelledError:
+                # The executor cannot be cancelled mid-transaction. Another
+                # attempt (or unload) must not overtake this commit.
+                if future.cancelled():
+                    raise
+                cancelled = True
+        if cancelled:
+            raise asyncio.CancelledError
+        return value
 
     async def _shutdown(self):
         # Core enumerates its shutdown jobs before cancelling background tasks.
@@ -421,7 +452,9 @@ class Runtime:
         self.stopping.set()
         self.wake.set()
         if self.importer:
-            await self.importer
+            await asyncio.gather(self.importer, return_exceptions=True)
+        if self.history_task:
+            await asyncio.gather(self.history_task, return_exceptions=True)
         if self.remote:
             await self.remote.stop()
         if self.tempo_task:

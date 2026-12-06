@@ -2,7 +2,7 @@
 
 Dans **Historique → Importer un historique Enedis**, utilisez un compte administrateur Home Assistant et un historique de **soutirage réseau**, dans une installation réglée sur `Europe/Paris`. Disponible en Local, Enedis et Hybride, sans passerelle ni Internet. Un fichier importé est une déclaration de l’administrateur, pas un original authentifié par Enedis. Ne fournissez pas de facture, d’adresse ni de document qui contient un secret.
 
-Le 05.A simplifie le parcours isolé sans modifier ses protections. La qualification d’un export Enedis authentique relève du 05.C.
+Pour obtenir un fichier de soutirage : ouvrez [l’aide Enedis](https://www.enedis.fr/jaccede-mes-donnees-de-consommation-et-de-production-delectricite), connectez-vous à votre espace client, puis ouvrez le suivi de la consommation et téléchargez la période proposée. Eleconomy ne se connecte pas à cet espace. Le format authentique disponible sur votre compte peut différer des tableaux documentés ci-dessous.
 
 ## Variantes prises en charge sur fixtures
 
@@ -12,8 +12,9 @@ Le 05.A simplifie le parcours isolé sans modifier ses protections. La qualifica
 |---|---|---|
 | Journalier particulier | `Date;Valeur (en kWh)` | Date `JJ/MM/AAAA`, énergie du jour civil, kWh décimaux. |
 | Courbe particulier (tableau CSV de l’onglet horaire d’un classeur) | `Début;Fin;Valeur (en kW)` | Deux bornes `JJ/MM/AAAA HH:MM:SS` (décalage `±HH:MM` facultatif) ; puissance active moyenne en kW multipliée par la durée réelle en heures. Au plus 60 min par intervalle, pas de répartition d’un intervalle coupant minuit ni inférence d’un décalage ambigu. |
+| Courbe [Conso Downloader](https://github.com/bokub/conso-downloader) | `debut;fin;kW` | UTF‑8, point-virgule, valeurs décimales au point ou à la virgule, deux horodatages ISO et demi-heures physiques. Garder le fichier original `historique_conso_<PRM>_<AAAA-MM-JJ>.csv`. Production refusée. Le PRM de nom de fichier est seulement un contrôle de cohérence ; l’appartenance et le soutirage restent attestés par l’administrateur. Contrat de format dérivé de la [fonction d’export publique](https://github.com/bokub/conso-downloader/blob/master/downloader.js) et exercé sur fixtures synthétiques. |
 
-Séparateur `;` ou `,` ; guillemets CSV pour une virgule décimale si le séparateur est aussi une virgule. UTF‑8 (BOM facultatif), ou Windows‑1252 si les caractères et en-têtes sont valides. Une colonne `PRM` en dernière position est **une extension Eleconomy**, pas une variante officielle annoncée : chaque ligne doit contenir le même PRM. Le fichier ne doit pas contenir d’autres métadonnées ni de lignes en dehors de la table. Pas d’import XLSX, M021 (rattachement temporel insuffisamment établi), flux professionnel, index CSV, injection, format générique, ni fichier converti par un logiciel tiers non qualifié. Aucune automatisation de l’espace client. Préservez l’original sur votre poste et ne convertissez pas un PRM vers un nombre Excel.
+Pour les deux tableaux particulier : séparateur `;` ou `,` ; guillemets CSV pour une virgule décimale si le séparateur est aussi une virgule. UTF‑8 (BOM facultatif), ou Windows‑1252 si les caractères et en-têtes sont valides. Une colonne `PRM` en dernière position est **une extension Eleconomy**, pas une variante officielle annoncée : chaque ligne doit contenir le même PRM. Le fichier ne doit pas contenir d’autres métadonnées ni de lignes en dehors de la table. Pas d’import XLSX (structure complète du classeur natif non établie), M021, flux professionnel, index CSV, injection ou format générique. Il n’est pas nécessaire de modifier un fichier compatible. Aucune automatisation de l’espace client. Préservez l’original sur votre poste et ne convertissez pas un PRM vers un nombre Excel.
 
 ## Aperçu, confirmation et reprise
 
@@ -32,3 +33,9 @@ Sur autorisation distincte, sur un **HA isolé** et avec un véritable export l�
 2. Comparer au portail sur une journée ordinaire et, si disponibles, 23 h et 25 h. Conserver les offsets, distinguer heures répétées, vérifier si l’export donne `Début/Fin` ou un horodatage unique ; ne pas supposer sa convention. Vérifier les jours partiels et valeurs manquantes.
 3. Importer plusieurs jours avec et sans barème; contrôler kWh, couverture, coûts, abonnement, réimport identique, conflits avec le journalier et la courbe, refus d’un fichier d’un autre PRM et comportement après redémarrage.
 4. Ne partager que structure anonymisée et chiffres agrégés nécessaires. Ne versionner aucun fichier réel, même si les noms ont été masqués, aucun PRM ou chronologie identifiable et aucune capture nominative.
+
+## English quick path
+
+Download your **consumption / grid import** data via the [Enedis customer area](https://www.enedis.fr/jaccede-mes-donnees-de-consommation-et-de-production-delectricite). In Eleconomy, open **History → Import Enedis history** with a Home Assistant administrator account. Select the CSV, enter the meter ID, attest the grid-import scope, preview, then import only new data. No gateway account is needed and the file is processed offline.
+
+Supported formats on fixtures: the two documented CSV tables above and the original **consumption** CSV from Conso Downloader. Do not edit a compatible file. Authentic Enedis downloads and XLSX workbooks have not been qualified.

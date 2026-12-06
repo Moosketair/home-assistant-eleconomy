@@ -71,6 +71,27 @@ def month_day(raw):
     return date(2001, day.month, day.day).isoformat()[5:]
 
 
+def transition_minute(raw):
+    match = _TIME.fullmatch(raw) if isinstance(raw, str) else None
+    if match is None:
+        raise ValueError("Invalid transition time")
+    hour, minute = map(int, match.groups())
+    return hour*60 + minute
+
+
+def seasonal_rows(rows):
+    if not isinstance(rows, list) or not 1 <= len(rows) <= 12:
+        raise ValueError("Invalid seasons")
+    schedule = {}
+    for row in rows:
+        label = month_day(row["day"])
+        hours = hour_string(row["hours"])
+        if label in schedule or not hours:
+            raise ValueError("Duplicate or empty season")
+        schedule[label] = hours
+    return schedule
+
+
 def hour_rows(raw):
     """Keep the saved ordering and grouping, including overnight ranges."""
     windows(raw)
@@ -88,11 +109,14 @@ class SavedCalendar:
     requested_end: int | None
 
     def fields(self):
-        return {
+        fields = {
             "hc": hour_rows(self.daily),
             "seasons": [{"day": f"2001-{start}", "hours": hour_rows(hours)}
                         for start, hours in sorted(self.seasonal.items())],
         }
+        if (value := self.contract.season_transition) is not None:
+            fields["season_transition"] = f"{value//60:02d}:{value%60:02d}:00"
+        return fields
 
     def preserve_unchanged(self, form):
         """Do not publish a new payload solely to reformat an existing range."""
@@ -103,6 +127,10 @@ class SavedCalendar:
             if windows(edited[day]) == windows(self.seasonal[day]):
                 edited[day] = self.seasonal[day]
         form["seasons"] = json.dumps(edited)
+        if edited and edited == self.seasonal and "season_transition" not in form:
+            form["season_uncertain"] = self.contract.season_uncertain
+            if self.contract.season_transition is not None:
+                form["season_transition"] = self.contract.season_transition
 
 
 def contract_at(store, at):

@@ -18,8 +18,10 @@ def plan_settings(raw):
     if raw.get("budget") not in (None, ""):
         result["budget"] = str(amount(raw["budget"]))
     if not raw.get("start") and not raw.get("end"):
-        if any(raw.get(k) for k in ("monthly", "payments")):
+        if "payments" in raw:
             raise ValueError("Missing billing cycle")
+        if raw.get("monthly") not in (None, ""):
+            result["monthly"] = str(amount(raw["monthly"]))
         return result
     start, end = date_value(raw.get("start")), date_value(raw.get("end"))
     if not 0 < (end - start).days <= 366:

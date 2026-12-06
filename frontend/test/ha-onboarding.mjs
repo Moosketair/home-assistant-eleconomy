@@ -75,7 +75,10 @@ try {
 
   await show(fr ? "Équipements (facultatif)" : "Equipment (optional)");
   assert.equal(await dialog.locator("ha-form ha-selector-select").count(), fr ? 1 : 0);
-  if (fr) await dialog.locator("ha-selector-boolean ha-switch").first().click();
+  if (fr) {
+    await capture("02-equipements");
+    await dialog.locator("ha-selector-boolean ha-switch").first().click();
+  }
   await next();
   await show(fr ? "Contrat électrique" : "Electricity contract");
   if (fr) await choose(0, "Heures pleines / heures creuses");
@@ -83,28 +86,31 @@ try {
   if (fr) {
     await show("Sources tarifaires facultatives");
     await entity(0, "sensor.beta2_tariff");
+    await entity(1, "sensor.beta2_peak");
+    await choose(0, "Capteur et horaires manuels");
     await next();
     await show("Associer les états aux tarifs");
-    const text = dialog.locator("ha-form textarea");
+    const text = dialog.locator("ha-form ha-selector-text input");
     await text.nth(0).fill("CUSTOM-PEAK");
-    await text.nth(1).fill("CUSTOM-OFF");
+    await text.nth(1).fill(" CUSTOM-OFF' [link](https://example.invalid)");
+    await capture("03-correspondances");
     await next();
-  }
-  await show(fr ? "Tarifs et abonnement" : "Rates and subscription");
-  await dialog.locator("ha-selector-date ha-date-input").click();
-  const calendar = p.locator("ha-dialog-date-picker");
-  await calendar.getByRole("button", {name: /Aujourd.hui|Today/i}).click();
-  await calendar.locator('ha-button[slot="primaryAction"]').click();
-  await calendar.waitFor({state: "detached"});
-  const fields = dialog.locator("ha-selector-text");
-  await typeField(fields.nth(1), fr ? "0.2400" : "0,2400");
-  for (const [i, val] of (fr ? ["Fournisseur test", "0,2400", "0,16", "20,50"] :
-    ["Synthetic supplier", "0.2400", "20.50"]).entries()) {
-    await typeField(fields.nth(i), val);
-  }
-  await dialog.locator("ha-selector-boolean ha-switch").first().click();
-  if (fr) {
-    await capture("02-montants-virgule");
+    await show("Calendrier des heures creuses");
+    await choose(0, "Je ne connais pas mes plages — continuer sans horaires manuels");
+    await next();
+    await show("Tarifs et abonnement");
+    await next();
+    await show("Informations complémentaires");
+    await next();
+    await show("Récupérer l’historique Home Assistant");
+    await next();
+    await show("Récapitulatif");
+    await dialog.getByText("Méthode : Capteur", {exact:true}).waitFor();
+    await choose(0, "Calendrier heures creuses");
+    await next();
+    await show("Calendrier des heures creuses");
+    await next();
+    await show("Plages quotidiennes");
     const list = dialog.locator("ha-selector-object").first();
     const edit = p.locator("dialog-form");
     const add = list.getByRole("button", {name: /Ajouter/});
@@ -124,7 +130,11 @@ try {
       await edit.waitFor({state: "hidden"});
     }
     await add.click();
-    await submitHours("22:00", "06:00", "03-selecteurs-horaires");
+    await submitHours("22:00", "06:00", "04-selecteurs-horaires");
+    await dialog.locator("ha-selector-boolean ha-switch").first().click();
+    await next();
+    await dialog.getByText(/Durée nominale par période : 8 h 00/).waitFor();
+    await capture("04b-duree-huit-heures");
     await add.click();
     await submitHours("13:00", "14:00");
     await list.getByRole("button", {name: /Modifier/}).last().click();
@@ -134,11 +144,49 @@ try {
     await list.getByRole("button", {name: /Supprimer/}).last().click();
     assert.equal(await list.locator(".item").count(), 2);
     await list.scrollIntoViewIfNeeded();
-    await capture("04-plusieurs-plages");
+    await capture("05-plusieurs-plages");
+    await next();
+    await dialog.getByText(/Une durée diffère de 8 h/).waitFor();
+    await capture("05b-duree-inhabituelle");
+    await dialog.locator("ha-selector-boolean ha-switch").last().click();
+    await list.getByRole("button", {name: /Modifier/}).last().click();
+    await submitHours("13:00", "17:00");
+    await next();
+    await dialog.getByText(/Durée nominale par période : 12 h 00/).waitFor();
+    await dialog.getByText(/Une durée diffère de 8 h/).waitFor();
+    await list.getByRole("button", {name: /Modifier/}).last().click();
+    await submitHours("13:00", "15:00");
+    await next();
+    await dialog.getByText(/Durée nominale par période : 10 h 00/).waitFor();
+    await dialog.locator("ha-selector-boolean ha-switch").last().click();
+    await next();
   }
+  await show(fr ? "Tarifs et abonnement" : "Rates and subscription");
+  await dialog.locator("ha-selector-date ha-date-input").first().click();
+  const calendar = p.locator("ha-dialog-date-picker");
+  await calendar.getByRole("button", {name: /Aujourd.hui|Today/i}).click();
+  await calendar.locator('ha-button[slot="primaryAction"]').click();
+  await calendar.waitFor({state: "detached"});
+  const fields = dialog.locator("ha-selector-text");
+  await typeField(fields.nth(1), fr ? "0.2400" : "0,2400");
+  if (!fr) await choose(0, "Annual");
+  const supplier = "Fixture **supplier** [link](https://example.invalid) https://example.invalid";
+  for (const [i, val] of (fr ? [supplier, "0,2400", "0,16", "20,50", "90"] :
+    [supplier, "0.2400", "246"]).entries()) {
+    await typeField(fields.nth(i), val);
+  }
+  await dialog.locator("ha-selector-boolean ha-switch").first().click();
+  await capture(fr ? "06-montants-virgule" : "06-abonnement-annuel");
   await next();
   await show(fr ? "Informations complémentaires" : "Additional information");
   if (fr) await typeField(dialog.locator("ha-selector-text").first(), "75,50");
+  await next();
+  await show(fr ? "Récupérer l’historique Home Assistant" : "Recover Home Assistant history");
+  if (fr) {
+    await dialog.getByText(/Dernière statistique détectée.*Synthetic main meter/).waitFor();
+    await choose(0, "Les trois derniers mois");
+    await capture("07-recuperation-historique");
+  }
   const [review] = await Promise.all([
     p.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.includes("/config_entries/flow/")),
     next(),
@@ -146,19 +194,34 @@ try {
   const {description_placeholders: summary} = await review.json();
   assert.equal(summary[`energy_${language}`], "Synthetic main meter");
   await show(fr ? "Récapitulatif" : "Review setup");
-  await capture(fr ? "05-recapitulatif-fr" : "06-recapitulatif-en-mobile");
-  await dialog.getByText(/Synthetic main meter/).waitFor();
+  await dialog.getByText(supplier, {exact:false}).waitFor();
+  assert.equal(await dialog.locator('a[href*="example.invalid"]').count(), 0);
+  if (fr) {
+    const alias = JSON.stringify(" CUSTOM-OFF' [link](https://example.invalid)").replaceAll(" ", "\\u0020");
+    await dialog.getByText(`${alias} → HC`, {exact:false}).waitFor();
+  }
+  await capture(fr ? "08-recapitulatif-fr" : "09-recapitulatif-en-mobile");
+  await dialog.getByText(fr ? "Compteur général : Synthetic main meter" : "Main meter : Synthetic main meter",
+    {exact:true}).waitFor();
   await dialog.getByText(fr ? /0,2400 €\/kWh/ : /0\.2400 €\/kWh/).waitFor();
   await dialog.getByText(fr ? /20,50 €\/mois/ : /20\.50 €\/month/).waitFor();
   await dialog.getByText(fr ? /Date d’application.*\d{1,2} [a-zéû]+ \d{4}/i : /Effective date.*[a-z]+ \d{1,2}, \d{4}/i).waitFor();
-  if (fr) await dialog.getByText(/22 h 00 – 06 h 00 ; 13 h 00 – 15 h 00/).waitFor();
+  if (fr) await dialog.getByText(/22:00-06:00,13:00-15:00.*10 h 00/).waitFor();
   if (fr) await dialog.getByText(/Budget.*75,50 €\/mois/).waitFor();
+  await dialog.locator("ha-form ha-selector-select").last().scrollIntoViewIfNeeded();
+  await capture(fr ? "08b-recapitulatif-fr-suite" : "09b-recapitulatif-en-suite");
   const [submitted] = await Promise.all([
     p.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.includes("/config_entries/flow/")),
     next(),
   ]);
   assert.ok(submitted.ok());
   assert.equal((await submitted.json()).type, "create_entry");
+  if (fr) {
+    await p.goto(`${url}/eleconomy/fiabilite`);
+    const panel = p.locator("eleconomy-panel");
+    await panel.getByText(/Import Home Assistant.*Terminé/).waitFor();
+    await capture("10-resultat-import-recorder");
+  }
   await p.goto(`${url}/config/integrations/integration/eleconomy`);
   const installed = p.locator("ha-config-integration-page");
   assert.equal(await installed.getByText(/Échec de la configuration|Failed to set up/).count(), 0);

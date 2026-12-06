@@ -233,7 +233,9 @@ async def interface(hass, connection, msg):
                     power = live = None
                 result.update(power=power, eur_per_hour=live["eur_per_hour"] if live else None)
         elif view == "reliability":
-            result = {"days": await execute(reliability, runtime.store, scope, start, end)}
+            result = {"days": await execute(reliability, runtime.store, scope, start, end),
+                      "ha_history": {key: value for key, value in runtime.history_status.items()
+                                     if key in ("status", "done", "total", "covered", "missing", "unsupported")}}
         elif view == "comparison":
             result = await execute(comparison, runtime.finance, scope, start, end, now, msg["lag"])
         elif view == "background":

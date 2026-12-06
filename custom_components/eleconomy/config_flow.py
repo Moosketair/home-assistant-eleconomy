@@ -15,16 +15,18 @@ from homeassistant.util import dt as dt_util
 
 from .energy_port import energy_preferences
 from .engine.gateways import Credentials
-from .engine.model import REGIMES, stamp
+from .engine.model import REGIMES, day_at, stamp
 from .engine.remote_sync import GATEWAYS, RemoteLedger
 from .engine.tariffs import effective_at
 from .finance_flow import finance_input
 from .finance_fields import contract_at, hour_selector
 from .finance_selectors import finance_selectors, saved_fields, to_legacy_form
 from .gateway_secrets import remove_gateway, store_gateway
+from .history import history_preview, history_request, history_schema
 from .incarnations import incarnations
 from .onboarding import MODES, Onboarding, choices, entities
-from .sources import DOMAIN, registry_identity, source_config
+from .review import _name, _safe
+from .sources import DOMAIN, registry_identity, source_config, tic_indexes
 from .tariff_states import fields, serialize, suggestions
 
 
@@ -127,6 +129,13 @@ class _Steps:
             current = settings["sources"] if self._focused else source_config(self.hass, settings)
         except ValueError:
             return False
+        if getattr(self, "_connect_existing", False):
+            runtime = self._runtime()
+            return (runtime is not None and not self._form_stale() and runtime is self._source_step_runtime
+                    and self._entry_options() == self._source_options
+                    and all(src.entity not in runtime.invalid and runtime._identity_matches(src)
+                            for src in runtime.sources.values() if src.role in ("energy", "power")
+                            or src.role.startswith("tariff:")))
         return current == settings["sources"] and self._unchanged(current)
 
     def _attach_source_proofs(self, settings):
@@ -266,6 +275,15 @@ class _Steps:
                 if reference is not None:
                     await remove_gateway(self.hass, reference)
                 errors["base"] = "invalid_remote"
+        if hasattr(self, "_draft"):
+            self._connection = {}
+            return self._guide_form("connection", {
+                vol.Required("gateway", default="myelectricaldata"): choices(GATEWAYS, "gateway"),
+                vol.Required("meter"): selector.TextSelector({"type": "password"}),
+                vol.Required("bearer"): selector.TextSelector({"type": "password"}),
+                vol.Optional("remote_history", default=0): quantity(0, 1095),
+                vol.Required("consent", default=False): selector.BooleanSelector(),
+            }, {}, errors=errors)
         return self.async_show_form(
             step_id="remote", errors=errors,
             data_schema=self.add_suggested_values_to_schema(vol.Schema({
@@ -398,21 +416,31 @@ class _Steps:
                 self._remember(sources, tariff=True)
                 return await self.async_step_advanced()
         return self.async_show_form(
-            step_id="tariffs", errors=errors,
+            step_id="tariffs", errors=errors, description_placeholders={
+                "easf": "; ".join(_name(self.hass, e) for e in tic_indexes(self.hass)["easf"]) or "—",
+            },
             data_schema=self.add_suggested_values_to_schema(
                 vol.Schema(schema), user_input if user_input is not None else
                 {**self._previous, **getattr(self, "_tariffs", {})}),
         )
 
     def _period_form(self, regime, period, saved, user_input, errors):
-        schema = {vol.Optional("state_" + cat): selector.TextSelector({"multiline": True})
+        proposed = fields(regime, saved) if saved else suggestions(self.hass.states.get(period), regime)
+        values = user_input if user_input is not None else proposed
+        wide = (not hasattr(self, "_draft") or getattr(self, "_alias_editor", False)
+                or any("\n" in val or "\r" in val for key, val in {**proposed, **values}.items()
+                       if key.startswith("state_") and isinstance(val, str)))
+        schema = {vol.Optional("state_" + cat): selector.TextSelector({"multiline": wide})
                   for cat in REGIMES[regime].categories}
         schema[vol.Optional("change_period_source")] = selector.BooleanSelector()
-        proposed = fields(regime, saved) if saved else suggestions(self.hass.states.get(period), regime)
+        if not wide:
+            schema[vol.Optional("edit_aliases")] = selector.BooleanSelector()
+        state = self.hass.states.get(period)
         return self.async_show_form(
-            step_id="period_states", errors=errors, description_placeholders={"period": period},
+            step_id="period_states", errors=errors, description_placeholders={
+                "period": _name(self.hass, period), "observed": _safe(state.state) if state else "—"},
             data_schema=self.add_suggested_values_to_schema(
-                vol.Schema(schema), user_input if user_input is not None else proposed),
+                vol.Schema(schema), values),
         )
 
     async def async_step_period_states(self, user_input=None):
@@ -421,6 +449,10 @@ class _Steps:
         if user_input and user_input.get("change_period_source"):
             return await self.async_step_tariffs()
         if hasattr(self, "_draft"):
+            if user_input and user_input.get("edit_aliases"):
+                self._alias_editor = True
+                return self._period_form(self._draft["regime"], self._draft["period"], self._draft.get("period_map"),
+                                         user_input, {})
             return await self._guided_period(user_input)
         regime = self._selected["regime"]
         period = self._tariffs["period"]
@@ -538,6 +570,7 @@ class _Steps:
             vol.Optional("supplier"): text, vol.Optional("offer"): text,
             vol.Optional("effective"): text, vol.Optional("contract_end"): text,
             vol.Optional("monthly_subscription"): text,
+            vol.Optional("annual_subscription"): text,
             vol.Optional("confirm_ttc"): boolean, vol.Optional("correct_contract"): boolean,
             vol.Optional("allow_unknown"): boolean,
             vol.Optional("payment_plan"): structured["payment_plan"], vol.Optional("budget"): text,
@@ -545,6 +578,7 @@ class _Steps:
         }
         if regime == "hphc":
             schema.update({vol.Optional("hc"): hour_selector(), vol.Optional("seasons"): structured["seasons"],
+                           vol.Optional("season_transition"): selector.TimeSelector(),
                            vol.Optional("load_hours"): boolean, vol.Optional("clear_hours"): boolean,
                            vol.Optional("remove_contract_end"): boolean})
         if regime == "tempo":
@@ -698,9 +732,61 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
     async def async_step_init(self, user_input=None):
         if not await self._authorize():
             return self.async_abort(reason="not_admin")
-        return self.async_show_menu(step_id="init", menu_options=[
-            "sources", "equipment_only", "tariff_sources", "finance_only", "advanced_only",
-        ])
+        options = [
+            "sources", "equipment_only", "tariff_sources", "finance_only", "history_only", "advanced_only",
+        ]
+        if self._can_connect():
+            options.insert(1, "connect_existing")
+        return self.async_show_menu(step_id="init", menu_options=options)
+
+    def _can_connect(self):
+        runtime = self._runtime()
+        return (runtime is not None and runtime.store.zone.key == "Europe/Paris"
+                and runtime.store.mode == "local" and runtime.scope == "grid_import")
+
+    async def async_step_connect_existing(self, user_input=None):
+        if not await self._authorize():
+            return self.async_abort(reason="not_admin")
+        if not self._can_connect():
+            return self.async_abort(reason="configuration_changed")
+        self._open_existing()
+        self._remember([])
+        self._focused = True
+        self._connect_existing = True
+        self._remote_settings = {**self._previous, "mode": "hybrid"}
+        return await self.async_step_remote()
+
+    async def async_step_history_only(self, user_input=None):
+        if not await self._authorize():
+            return self.async_abort(reason="not_admin")
+        runtime = self._runtime()
+        if runtime is None:
+            return self.async_abort(reason="configuration_changed")
+        errors = {}
+        if user_input is None:
+            self._open_existing()
+        elif self._form_stale():
+            return self.async_abort(reason="configuration_changed")
+        else:
+            try:
+                request = history_request(user_input, day_at(runtime.now(), runtime.store.zone))
+            except (TypeError, ValueError, KeyError):
+                errors["base"] = "invalid_history_range"
+            else:
+                if request is None:
+                    return self.async_create_entry(title="", data=None)
+                async with self.config_entry.setup_lock:
+                    if self._form_stale() or runtime is not self._runtime() or runtime.stopping.is_set():
+                        return self.async_abort(reason="configuration_changed")
+                    return self._finish({**self._previous, "history_request": request})
+        preview, _ = await history_preview(self.hass, tuple(runtime.sources.values()))
+        status = runtime.history_status
+        return self.async_show_form(
+            step_id="history_only", errors=errors, last_step=True,
+            data_schema=self.add_suggested_values_to_schema(vol.Schema(history_schema(choices)), user_input or {}),
+            description_placeholders={**preview, **{key: str(status.get(key, 0))
+                                                    for key in ("done", "total", "covered", "missing", "unsupported")}},
+        )
 
     async def async_step_sources(self, user_input=None):
         if user_input is None:
@@ -769,11 +855,14 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
         rendered = Onboarding._candidate_terms(self, candidates)
         if user_input is not None:
             imported = tuple(self._energy_rendered) if user_input.get("select_all") else user_input.get("from_energy", ())
+            if user_input.get("clear_all"):
+                imported = ()
             if any(entity not in rendered or rendered[entity] != self._energy_rendered.get(entity)
                    for entity in imported):
                 errors["base"] = "source_changed"
             else:
-                equipment = list(dict.fromkeys((*imported, *user_input.get("equipment", ()))))
+                manual = () if user_input.get("clear_all") else user_input.get("equipment", ())
+                equipment = list(dict.fromkeys((*imported, *manual)))
                 try:
                     sources = source_config(self.hass, {**self._selected, "equipment": equipment})
                 except ValueError as err:

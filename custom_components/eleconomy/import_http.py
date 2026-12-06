@@ -50,12 +50,15 @@ class ImportView(HomeAssistantView):
                             return self.response({"error": "file_too_large"}, 413)
                         body.extend(chunk)
                 data = await self.hass.async_add_executor_job(json.loads, body)
-                if (not isinstance(data, dict) or set(data) - {"entry", "csv", "meter", "attested", "receipt"}
+                if (not isinstance(data, dict) or set(data) - {"entry", "csv", "meter", "attested", "receipt", "filename"}
                         or not isinstance(data.get("entry"), str) or not ENTRY.fullmatch(data["entry"])
                         or data["entry"] != entry.entry_id or not isinstance(data.get("meter"), str)
                         or not METER.fullmatch(data["meter"]) or type(data.get("attested")) is not bool
                         or not data["attested"] or not isinstance(data.get("csv"), str)
                         or len(data["csv"]) > MAX_ENCODED):
+                    raise ValueError
+                filename = data.get("filename")
+                if filename is not None and (not isinstance(filename, str) or len(filename) > 80):
                     raise ValueError
                 receipt = data.get("receipt")
                 if "receipt" in data and (not isinstance(receipt, str) or not RECEIPT.fullmatch(receipt)):
@@ -71,7 +74,7 @@ class ImportView(HomeAssistantView):
                     # ownership or cause unload to release the writer prematurely.
                     job = self.hass.async_add_executor_job(
                         runtime.file_import.run, runtime.store, data["csv"], data["meter"],
-                        remote.credentials.meter if remote else None, runtime.now(), user.id, receipt,
+                        remote.credentials.meter if remote else None, runtime.now(), user.id, receipt, filename,
                     )
                     try:
                         result = await asyncio.shield(job)

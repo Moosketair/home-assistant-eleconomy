@@ -331,6 +331,8 @@ class Store:
                     ).lastrowid
                     if prior_suspension is None and role in incarnations:
                         self._set(db, f"incarnation:{epoch}", incarnations[role])
+                    if first_setup and prior_suspension is None and role not in incarnations:
+                        self._set(db, f"history_bootstrap:{epoch}", "1")
                 result[role] = epoch
                 db.execute("INSERT OR REPLACE INTO checkpoint VALUES (?,?,NULL,NULL)", (epoch, now))
             self._set(db, "configured", "1")
@@ -476,18 +478,56 @@ class Store:
             )
             self._dirty(db, days)
 
+    def history_fence(self, epoch, since):
+        """Only sources selected on first setup can be backdated explicitly."""
+        with self.transaction(write=False) as db:
+            _, opened, closed, suspended = self._get_epoch(db, epoch)
+            if closed is not None or suspended is not None:
+                return None
+            return since if self._setting(db, f"history_bootstrap:{epoch}") else max(opened, since)
+
+    def history_progress(self, progress=None):
+        with self.transaction(write=progress is not None) as db:
+            if progress is not None:
+                self._set(db, "ha_history_job", dump(progress))
+                return progress
+            return json.loads(self._setting(db, "ha_history_job") or "{}")
+
+    def import_history_batch(self, epoch, batches, tariff, since, progress):
+        """One short transaction for up to a week and its durable resume cursor."""
+        if len(batches) > 7:
+            raise ValueError("Historical batch too large")
+        with self.transaction() as db:
+            for label, spans in sorted(batches.items()):
+                self.import_day(epoch, label, "statistics", spans, tariff, bootstrap_since=since, _db=db)
+            self._set(db, "ha_history_job", dump(progress))
+
+    def finish_history(self, request_id, status):
+        """Only change the status of the latest durable progress for this job."""
+        with self.transaction() as db:
+            job = json.loads(self._setting(db, "ha_history_job") or "{}")
+            if job.get("id") != request_id:
+                return {"status": status}
+            job["status"] = status
+            self._set(db, "ha_history_job", dump(job))
+            return job
+
     def import_day(self, epoch: int, day: date, origin: str, spans: Iterable[Span],
-                   tariff: bool = False) -> bool:
+                   tariff: bool = False, *, bootstrap_since: int | None = None, _db=None) -> bool:
         """Atomically replace a non-empty historical snapshot for one epoch/day/origin."""
         if origin not in ("recorder", "statistics"):
             raise ValueError("Not a historical origin")
         label = day.isoformat()
         start, end = bounds(day, TEMPO_ZONE, 6) if tariff else bounds(day, self.zone)
         main_grain = "tariff" if tariff else "day"
-        with self.transaction() as db:
+        with self.transaction() if _db is None else nullcontext(_db) as db:
             source, opened, closed, suspended = self._get_epoch(db, epoch)
             if suspended is not None or (tariff and source.regime != "tempo"):
                 return False
+            bootstrap = (bootstrap_since is not None and closed is None
+                         and not source.identity.startswith("unregistered:")
+                         and self._setting(db, f"history_bootstrap:{epoch}") is not None)
+            limit = bootstrap_since if bootstrap else opened
             floor = self._setting(db, "half_floor")
             existing_half = db.execute(
                 "SELECT 1 FROM profiles WHERE day=? AND epoch=? AND origin=? AND grain='half' LIMIT 1",
@@ -495,6 +535,8 @@ class Store:
             ).fetchone()
             if tariff:
                 grains = ("tariff",)
+            elif origin == "statistics":
+                grains = ("day",)  # HA's sum is hourly, not two observed half-hours.
             else:
                 grains = ("day", "half") if floor is None or label >= floor or existing_half else ("day",)
             profiles = {}
@@ -503,12 +545,14 @@ class Store:
                        and source.kind in ("energy", "power")
                        and not source.role.startswith(("tariff:", "comparison:")) else None)
             last = start
+            first = None
             for span in spans:
-                if not max(start, opened) <= span.start < span.end <= min(end, end if closed is None else closed):
+                if not max(start, limit) <= span.start < span.end <= min(end, end if closed is None else closed):
                     continue
                 if span.start < last or (origin == "statistics") != (span.quality == "recorder_unverified"):
                     raise ValueError("Overlapping spans or inconsistent provenance")
                 last = span.end
+                first = span.start if first is None else first
                 for _, grain, bucket, part in self._profiles(span, source.regime, grains):
                     profiles.setdefault((grain, bucket), Profile()).add(part)
                     if grain == "day" and catalog and catalog.contracts:
@@ -516,7 +560,8 @@ class Store:
             if not profiles:
                 return False  # an empty/failed Recorder read is not a withdrawal
             updates = {key: encode(value) for key, value in profiles.items()}
-            grain_filter = "grain='tariff'" if tariff else "grain IN ('day','half')"
+            grain_filter = ("grain='tariff'" if tariff else "grain='day'" if origin == "statistics"
+                            else "grain IN ('day','half')")
             existing = {(grain, bucket): payload for grain, bucket, payload in db.execute(
                 f"SELECT grain,bucket,payload FROM profiles WHERE day=? AND epoch=? AND origin=? AND {grain_filter}",
                 (label, epoch, origin),
@@ -544,7 +589,9 @@ class Store:
             if old_day and old_day != new_day:
                 # Store the superseded aggregate, not a second copy of the input states.
                 db.execute("""INSERT INTO historical_changes(day,epoch,origin,previous,updated,grain)
-                              VALUES (?,?,?,?,?,?)""", (label, epoch, origin, old_day, new_day, main_grain))
+                               VALUES (?,?,?,?,?,?)""", (label, epoch, origin, old_day, new_day, main_grain))
+            if bootstrap and first is not None and first < opened:
+                db.execute("UPDATE epochs SET opened=? WHERE id=?", (first, epoch))
             db.execute(f"DELETE FROM profiles WHERE day=? AND epoch=? AND origin=? AND {grain_filter}",
                        (label, epoch, origin))
             db.executemany(
@@ -922,6 +969,7 @@ class Store:
             for epoch, grain, origin, bucket, payload, source in db.execute(
                 """SELECT epoch,grain,origin,bucket,payload,source FROM profiles
                    JOIN epochs ON epochs.id=profiles.epoch WHERE day=? AND grain IN ('half','tariff')
+                     AND NOT (grain='half' AND origin='statistics')
                    ORDER BY bucket,epoch,origin""", (label,),
             ):
                 if json.loads(source)["scope"] == scope:

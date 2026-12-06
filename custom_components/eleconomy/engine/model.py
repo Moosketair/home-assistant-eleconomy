@@ -63,7 +63,7 @@ def number(value: object) -> Decimal:
 
 def kind(unit: str | None, device: str | None, state_class: str | None) -> Kind | None:
     """The administrator must also confirm direction, perimeter and semantics."""
-    if device == "energy" and state_class in ("total_increasing", "total") and unit in ("Wh", "kWh"):
+    if device == "energy" and state_class in ("total_increasing", "total") and unit in ("Wh", "kWh", "MWh"):
         return "energy"
     if device == "power" and state_class == "measurement" and unit in ("W", "kW"):
         return "power"
@@ -75,10 +75,12 @@ def kind(unit: str | None, device: str | None, state_class: str | None) -> Kind 
 def measure(raw: object, unit: str, of_kind: Kind) -> Decimal:
     value = number(raw)
     if of_kind in ("energy", "power"):
-        if unit not in (("Wh", "kWh") if of_kind == "energy" else ("W", "kW")):
+        if unit not in (("Wh", "kWh", "MWh") if of_kind == "energy" else ("W", "kW")):
             raise ValueError("Incompatible unit")
         if value < 0:
             raise ValueError("Negative unidirectional reading")
+        if unit == "MWh":
+            return number(value * 1000)
         return value / 1000 if unit in ("W", "Wh") else value
     if of_kind == "temperature":
         if unit not in ("°C", "°F", "K"):

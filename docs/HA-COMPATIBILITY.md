@@ -10,4 +10,6 @@ La qualification initiale couvre le panneau et la carte, le mode Local hors lign
 
 Initial validation covers the panel and card, offline Local use and native and cold-copy restores on fresh volumes. Beta 2 retains SQLite v10. Local package replacement does not qualify a Marketplace update. Encrypted native restore and production are unqualified. MyElectricalData, Conso API and Hybrid remain experimental. No real Enedis account, authentic export file or remotely reported peak/off-peak schedule has been qualified.
 
+Le [rapport local bêta 3](releases/0.1.0-beta.3.md) distingue les nouveaux essais Core 2026.11.1 et 2026.12.0, les remplacements du code bêta 2 en environnement isolé et les cas qui restent non qualifiés. / The [local beta.3 report](releases/0.1.0-beta.3.md) distinguishes new tests on Core 2026.11.1 and 2026.12.0, isolated beta.2 package replacements and what remains unqualified.
+
 [Guide utilisateur](UTILISATION.md) · [User guide](USER-GUIDE.md) · [Notes bêta 2 FR/EN](releases/0.1.0-beta.2.md)

@@ -21,7 +21,50 @@ try {
     localStorage.setItem("hassTokens",JSON.stringify(admin));
     localStorage.setItem("selectedLanguage","fr");
   },{url,admin});
-  if(fixture==="power-estimate") {
+  if(fixture==="reliability-r1") {
+    await p.goto(`${url}/eleconomy/fiabilite`);
+    const panel=p.locator("eleconomy-panel");
+    const days=panel.locator("details").filter({has:p.getByText("État énergétique par jour",{exact:true})});
+    await days.locator("summary").click();
+    for (const label of ["Concordance sur le total journalier seulement","Donnée Enedis sans comparaison locale",
+      "Écart avec Enedis sur le total journalier","Couverture partielle, non vérifiée","Sans vérification Enedis"]) {
+      await days.getByText(label,{exact:false}).first().waitFor();
+    }
+    await days.screenshot({path:resolve(captures,"r1-fiabilite-jours.png"),animations:"disabled"});
+    await p.goto(`${url}/eleconomy/historique`);
+    await panel.locator("eleconomy-bars").first().waitFor();
+    await p.screenshot({path:resolve(captures,"r1-historique-sans-tarifs.png"),animations:"disabled"});
+  } else if(fixture.startsWith("season-")) {
+    await p.goto(`${url}/eleconomy/contrat`);
+    const panel=p.locator("eleconomy-panel");
+    const seasonal=panel.locator("[data-season-transition]");
+    await seasonal.getByText("Jour de bascule saisonnière",{exact:true}).waitFor();
+    assert.equal(await panel.getByText(/Heures creuses appliquées/).count(),0);
+    const data=await p.evaluate(async()=>{
+      const {conn}=await window.hassConnection;
+      return conn.sendMessagePromise({type:"eleconomy/ui",view:"live"});
+    });
+    const expected=fixture==="season-unknown"?null:"hc";
+    assert.equal(data.tariff.category,expected);
+    assert.equal(data.tariff.season_day.find(x=>x.start<=data.tariff.as_of&&data.tariff.as_of<x.end).category,expected);
+    if(expected===null) {
+      const unknown=seasonal.getByText("Indéterminé selon le calendrier",{exact:true});
+      await unknown.first().waitFor();
+      assert.equal(await unknown.count(),2);
+    } else if(fixture==="season-fall") {
+      await seasonal.getByText(/02[\s\u00a0]*(h|:)[\s\u00a0]*30\s*(UTC|GMT)\+2.*02[\s\u00a0]*(h|:)[\s\u00a0]*00\s*(UTC|GMT)\+1/).waitFor();
+      assert.equal(data.tariff.season_day.at(-1).end-data.tariff.season_day[0].start,25*3600e6);
+    } else {
+      assert.equal(await seasonal.getByText(/Indéterminé/).count(),0);
+      assert.match(await seasonal.textContent(),/06[\s\u00a0]*(h|:)[\s\u00a0]*00/);
+    }
+    const journal=panel.getByRole("heading",{name:"Historique des barèmes et signaux",exact:true});
+    const section=journal.locator("xpath=ancestor::section[1]");
+    await section.locator("summary").first().click();
+    await section.getByText("Abonnement annuel TTC",{exact:true}).waitFor();
+    await section.getByText(/100,01\s*€/).waitFor();
+    await p.screenshot({path:resolve(captures,`${fixture}.png`),animations:"disabled"});
+  } else if(fixture==="power-estimate") {
     await p.goto(`${url}/eleconomy-vide/equipements`);
     const cards=p.locator("eleconomy-card");
     for (const [i,label,file] of [

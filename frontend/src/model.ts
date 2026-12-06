@@ -37,7 +37,7 @@ export interface Power { value: Decimal; unit: "W"; observed_at: number }
 export interface Sample { at: number; watts: string; break: boolean }
 export interface Contract {
   supplier: string; offer: string; regime: string; effective: number; end: number|null; revision: number;
-  prices: Record<string, Decimal>; monthly: Decimal; price_origins?: Record<string, string | {kind: string}>;
+  prices: Record<string, Decimal>; monthly: Decimal; annual?: Decimal; price_origins?: Record<string, string | {kind: string}>;
   hc?: string | number[][]; seasons?: Record<string, string> | [number[], number[][]][];
   action?: string|null;
   automatic_status?: "excluded"|"bounded"; effective_end?:number; editable?:boolean;
@@ -50,6 +50,7 @@ export interface Live {
     tempo_tomorrow: string|null; tempo_day?: string; contract: Contract|null;
     subscription_day: Decimal; subscription_day_complete: boolean;
     tariff_zone: string;
+    season_day?: {start:number;end:number;category:string|null}[];
     price_level?: "low"|"high"|"neutral";
     tempo_remaining?: Record<string,number>;
   };
@@ -82,11 +83,13 @@ export interface Device extends Timeline {
 }
 export interface ReliabilityDay {
   day: string; pending: boolean; duration: number|null; reference: Evidence|null; sources: Evidence[];
+  verification?: string;
   curve?: Pick<Curve,"origin"|"coverage"|"value"|"complete">|null; curve_difference_kwh?:Decimal;
   differences: Record<string, {reference_epoch: number; reference_kwh: Decimal; other_kwh: Decimal;
     signed_kwh: Decimal; absolute_kwh: Decimal; relative_percent: Decimal; concordance: string; persistent: boolean}>;
 }
-export interface Evidence { role: string; epoch: number; origin: string; quality: string; value: Decimal; coverage: number; }
+export interface Evidence { role: string; epoch: number; origin: string; quality: string; value: Decimal; coverage: number;
+  statistic_intervals_us?: number|null; }
 export interface Contracts {
   contracts: Contract[]; next_contract: [number,number] | null;
   colors: {day: string; color: string|null; revision: number; origin: string}[];

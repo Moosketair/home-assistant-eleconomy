@@ -93,13 +93,16 @@ class Contract:
     regime: str
     supplier: str
     offer: str
-    monthly: Decimal | None
+    monthly: Decimal | Fraction | None
     prices: dict[str, Decimal | None]
     hc: tuple = ()
     seasons: tuple = ()
     end: int | None = None
     price_origins: dict | None = None
     contract_id: int | None = None
+    season_transition: int | None = None
+    season_uncertain: bool = False
+    annual: Decimal | None = None
 
     @classmethod
     def parse(cls, effective, revision, regime, payload):
@@ -112,6 +115,12 @@ class Contract:
             raise ValueError("Invalid contract end")
         monthly = payload.get("monthly")
         monthly = amount(monthly) if monthly is not None else None
+        annual = payload.get("annual")
+        if annual is not None:
+            if monthly is not None:
+                raise ValueError("Both monthly and annual standing charges supplied")
+            annual = amount(annual, 12_000_000)
+            monthly = Fraction(annual) / 12
         raw = payload.get("prices", {})
         if raw.keys() - set(REGIMES[regime].categories):
             raise ValueError("Unexpected category")
@@ -130,17 +139,46 @@ class Contract:
             seasons.append(((label.month, label.day), schedule))
         if (regime != "hphc" and (hc or seasons)) or (hc and seasons):
             raise ValueError("Incompatible HC schedules")
+        transition = payload.get("season_transition")
+        uncertain = payload.get("season_uncertain", False)
+        if (type(uncertain) is not bool or (uncertain and not seasons)
+                or (transition is not None and (not seasons or type(transition) is not int
+                                                or not 0 <= transition < 1440))):
+            raise ValueError("Invalid seasonal transition")
         origins = payload.get("price_origins", {})
         if not isinstance(origins, dict) or origins.keys() - prices.keys():
             raise ValueError("Invalid price provenance")
         return cls(effective, revision, regime, supplier.strip(), offer.strip(), monthly,
-                   prices, hc, tuple(sorted(seasons)), end, origins)
+                   prices, hc, tuple(sorted(seasons)), end, origins,
+                   season_transition=transition, season_uncertain=uncertain, annual=annual)
 
     def hours(self, day):
         if not self.seasons:
             return self.hc
         index = bisect_right(self.seasons, ((day.month, day.day), ((1441, 1441),))) - 1
         return self.seasons[index][1]
+
+    def transition_day(self, day):
+        return any(label == (day.month, day.day) for label, _ in self.seasons)
+
+    def category(self, local):
+        day = local.date()
+        minute = local.hour * 60 + local.minute
+
+        def category(hours):
+            return ("hc" if any(a <= minute < b for a, b in hours) else "hp") if hours else None
+
+        regular = category(self.hours(day))
+        if not (self.season_uncertain or self.season_transition is not None) or not self.transition_day(day):
+            return regular
+        previous = category(self.hours(day-ONE_DAY))
+        if previous == regular:
+            return regular
+        cutover = self.season_transition
+        if cutover is None or len(local_candidates(datetime.combine(day, time()) +
+                                                   timedelta(minutes=cutover), local.tzinfo)) != 1:
+            return None
+        return previous if minute < cutover else regular
 
 
 class TariffProvider(Protocol):
@@ -229,9 +267,7 @@ class Catalog:
                 category = observed
             return Rate(c, category, (label, hp))
         local = instant(at).astimezone(self.zone)
-        hours = c.hours(local.date())
-        minute = local.hour * 60 + local.minute
-        category = ("hc" if any(a <= minute < b for a, b in hours) else "hp") if hours else None
+        category = c.category(local)
         if observed in REGIMES["hphc"].categories:
             category = observed if category in (None, observed) else None
         return Rate(c, category)
@@ -246,8 +282,13 @@ class Catalog:
         for c in relevant:
             marks.update(ts for ts in (c.effective, c.end) if ts is not None and left < ts < right)
         if any(c.regime == "hphc" and (c.hc or c.seasons) for c in relevant):
-            minutes = tuple(sorted({m for c in relevant for pair in c.hours(day) for m in pair}))
-            marks.update(zone_boundaries(self.zone, day, minutes))
+            minutes = {m for c in relevant for pair in c.hours(day) for m in pair}
+            for c in relevant:
+                if c.transition_day(day) and (c.season_uncertain or c.season_transition is not None):
+                    minutes.update(m for pair in c.hours(day-ONE_DAY) for m in pair)
+                    if c.season_transition is not None:
+                        minutes.add(c.season_transition)
+            marks.update(zone_boundaries(self.zone, day, tuple(sorted(minutes))))
         if any(c.regime == "tempo" for c in relevant):
             start_day = day_at(left, TEMPO_ZONE)
             last_day = day_at(right - 1, TEMPO_ZONE)

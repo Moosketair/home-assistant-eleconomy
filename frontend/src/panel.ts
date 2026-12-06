@@ -35,7 +35,7 @@ type Remote = {gateway:string; busy:boolean; error:string|null; next:number|null
   operation:string|null; floor:string|null; queued:string|null;
   contract:{hc:string[];calendar:string;segment:string;observed:number;effective:null;
     distribution:string|null;contract_started:string|null}|null};
-type ImportResult = {kind:"daily"|"curve";first:string;last:string;days:number;gaps:number;intervals:number;
+type ImportResult = {kind:"daily"|"curve";format?:string;first:string;last:string;days:number;gaps:number;intervals:number;
   partial_days:number;kwh:string;new_kwh:string;new_intervals:number;encoding:string;identity:string;existing:number;conflict_days:string[];
   resolution_min:number|null;resolution_max:number|null;local_overlap:number;
   duplicate_rows:number;new:number;duplicate:number;redundant:number;conflict:number;receipt?:string;imported?:number};
@@ -466,6 +466,7 @@ export class Panel extends LitElement {
       if (generation!==this.importGeneration || !this.visible()) return;
       const result=await api.callApi<ImportResult>("POST","eleconomy/history_import",{
         entry:c.entry_id,csv:encoded,meter,attested:true,...(receipt?{receipt}:{}),
+        ...(/^historique_conso_\d{14}_\d{4}-\d{2}-\d{2}\.csv$/.test(file.name)?{filename:file.name}:{}),
       });
       if (generation!==this.importGeneration) return;
       this.importPreview=result;
@@ -494,8 +495,10 @@ export class Panel extends LitElement {
       ${!this.importOpen?html`<button @click=${()=>{this.importOpen=true;this.requestUpdate();}}>
         ${this.t("Importer un historique Enedis","Import Enedis history")}</button>`:html`
       <h2>${this.t("Importer un historique Enedis","Import Enedis history")}</h2>
-      <p class="quiet">${this.t("CSV de soutirage, journalier ou courbe avec début et fin. Le fichier reste traité dans Home Assistant.",
-        "Grid import CSV: daily totals or a curve with explicit start and end. The file is processed within Home Assistant.")}</p>
+      <p class="quiet">${this.t("CSV de soutirage : journalier, courbe avec début et fin ou fichier Conso Downloader d’origine. Traitement local.",
+        "Grid import CSV: daily totals, a curve with explicit start and end, or an original Conso Downloader file. Processed locally.")}
+        <a href="https://www.enedis.fr/jaccede-mes-donnees-de-consommation-et-de-production-delectricite" target="_blank" rel="noopener noreferrer">
+          ${this.t("Récupérer ses données chez Enedis","Download data from Enedis")}</a></p>
        <form id="file-import" @submit=${(e:SubmitEvent)=>void this.importFile(e,c)}
         @change=${()=>{this.importPreview=undefined;this.importMessage="";this.requestUpdate();}}>
         <fieldset ?disabled=${this.importing}><div class="tools">
@@ -512,7 +515,7 @@ export class Panel extends LitElement {
       ${this.importMessage?html`<p role="alert">${this.importMessage}</p>`:nothing}
       ${p?html`<div aria-live="polite" class="import-result">
         <h3>${p.imported==null?this.t("Aperçu de l’import","Import preview"):this.t("Résultat de l’import","Import result")}</h3>
-         <p class="wrap"><b>${this.importName}</b> · ${civilDate(p.first,l)}${p.first!==p.last?` – ${civilDate(p.last,l)}`:""}</p>
+         <p class="wrap"><b>${p.format==="conso_downloader"?"Conso Downloader":this.importName}</b> · ${civilDate(p.first,l)}${p.first!==p.last?` – ${civilDate(p.last,l)}`:""}</p>
          ${definitions([
            [this.t("Consommation du fichier","Consumption in file"),precision(p.kwh,"kWh",l,5)],
            [p.imported==null?this.t("Données à importer","Data to import"):this.t("Données importées","Imported data"),
@@ -660,8 +663,10 @@ export class Panel extends LitElement {
     const seasons=Array.isArray(contract.seasons)?contract.seasons:[];
     const day=c.today.slice(5);
     const activeSeason=[...seasons].reverse().find(([[m,d]])=>`${String(m).padStart(2,"0")}-${String(d).padStart(2,"0")}`<=day)??seasons.at(-1);
+    const transition=v.tariff.season_day;
+    const showOffset=!!transition?.length && transition.at(-1)!.end-transition[0].start!==86_400_000_000;
     const windows=contract.regime==="tempo"?[[0,360],[1320,1440]]:
-      activeSeason?.[1]??(Array.isArray(contract.hc)?contract.hc:[]);
+      transition?[]:activeSeason?.[1]??(Array.isArray(contract.hc)?contract.hc:[]);
     const hours=windows.length?hc(windows):undefined;
     return html`<div class="amount">${contract.supplier}</div><p>${contract.offer} · ${labelOf(contract.regime,l)}</p>
       <h4>${this.t("Prix TTC en vigueur","Current tax-inclusive prices")}</h4>
@@ -669,10 +674,17 @@ export class Panel extends LitElement {
         <small>${labelOf(key,l)}</small><b>${precision(price,"€/kWh",l,5)}</b>
         <small>${labelOf(typeof contract.price_origins?.[key]==="string" ? String(contract.price_origins[key]) : "manual",l)}</small></div>`)}</div>
       ${hours?html`<div class="tariff-track" aria-hidden="true">${windows.map(([a,b])=>html`<i style="left:${a/14.4}%;width:${(b-a)/14.4}%"></i>`)}</div>
-        <p class="quiet">${this.t("Heures creuses appliquées","Applied off-peak hours")} : ${hours} · ${v.tariff.tariff_zone}</p>`:nothing}
+         <p class="quiet">${this.t("Heures creuses appliquées","Applied off-peak hours")} : ${hours} · ${v.tariff.tariff_zone}</p>`:nothing}
+      ${transition?html`<section class="quiet" data-season-transition>
+        <p><b>${this.t("Jour de bascule saisonnière","Seasonal transition day")}</b> · ${v.tariff.tariff_zone}</p>
+        ${definitions(transition.map(a=>[
+          `${clock(a.start,l,v.tariff.tariff_zone,false,showOffset)} – ${clock(a.end,l,v.tariff.tariff_zone,false,showOffset)}`,
+          a.category===null?this.t("Indéterminé selon le calendrier","Unknown from schedule"):labelOf(a.category,l)]))}
+      </section>`:nothing}
       ${definitions([
         [this.t("En vigueur depuis","Effective since"),clock(contract.effective,l,c.zone,true,true)],
-        [this.t("Abonnement mensuel TTC","Monthly subscription incl. tax"),precision(contract.monthly,"€",l)],
+        contract.annual!=null?[this.t("Abonnement annuel TTC","Annual standing charge incl. tax"),precision(contract.annual,"€",l,8)]:
+          [this.t("Abonnement mensuel TTC","Monthly subscription incl. tax"),precision(contract.monthly,"€",l)],
         [this.t("Part du jour civil","Civil-day subscription"),`${precision(v.tariff.subscription_day,"€",l)}${!v.tariff.subscription_day_complete?` · ${labelOf("partial",l)}`:""}`],
       ])}
       ${hours?html`<details><summary>${this.t("Provenance des horaires","Schedule source")}</summary><p class="quiet">
@@ -852,7 +864,9 @@ export class Panel extends LitElement {
             future?this.t("· Programmé","· Scheduled"):a.action==="correct"?this.t("· Corrigé","· Corrected"):""}</summary>
            ${a.effective_end!=null?html`<p class="quiet">${this.t("Fin d’application","Effective end")} :
               ${clock(a.effective_end,l,c.zone,true,true)}</p>`:nothing}
-           ${definitions([[labelOf("subscription",l),precision(a.monthly,"€",l)],...Object.entries(a.prices).map(([cat,price]):[string,string]=>
+            ${definitions([a.annual!=null
+              ?[this.t("Abonnement annuel TTC","Annual standing charge incl. tax"),precision(a.annual,"€",l,8)]
+              :[labelOf("subscription",l),precision(a.monthly,"€",l)],...Object.entries(a.prices).map(([cat,price]):[string,string]=>
              [labelOf(cat,l),`${precision(price,"€/kWh",l,5)} · ${labelOf((a.price_origins?.[cat] as {kind?:string})?.kind??"manual",l)}`])])}
             ${asOf!=null&&(a.editable??first)&&a.action!=="cancel"&&(!c.rate_status||c.rate_status==="manual")?html`<div class="tools">
              <button @click=${()=>this.editTariff(future?"reschedule":"correct",null,a)}>${this.editTitle(future?"reschedule":"correct")}</button>
@@ -888,7 +902,9 @@ export class Panel extends LitElement {
           ["week",labelOf("week",l)],["month",labelOf("month",l)],
         ],v=>{this.reliableOffset=0;this.selectedReliability="";this.change({reliabilityPeriod:v});})}
          ${this.dateControls(this.reliableOffset,v=>{this.reliableOffset=v;this.selectedReliability="";void this.fetchPage();},civilLabel({start,end},l))}</div>
-        ${wait(this.reads.read<{days:ReliabilityDay[]}>("reliable"),l,v=>{
+         ${wait(this.reads.read<{days:ReliabilityDay[];ha_history?:{
+           status?:string;done?:number;total?:number;covered?:number;missing?:number;unsupported?:number;
+         }}>("reliable"),l,v=>{
           const d=v.days.find(r=>r.day===this.selectedReliability)??[...v.days].reverse().find(r=>r.reference)??v.days.at(-1);
           const lookup=(epoch:number)=>sourceName(c.sources.find(s=>s.epoch===epoch),l);
           const knownPairs=[...new Set(v.days.flatMap(r=>Object.keys(r.differences)))].sort();
@@ -898,16 +914,47 @@ export class Panel extends LitElement {
              return `${lookup(Number(a))} / ${/^\d+$/.test(b)?lookup(Number(b)):labelOf(b,l)}`;
           };
            const comparisons=v.days.flatMap(r=>Object.values(r.differences));
-           return html`<div class="chips">${chip(comparisons.length
+            const history=v.ha_history;
+            const historyStates:Record<string,string>={
+              running:this.t("En cours","Running"),paused:this.t("En pause","Paused"),
+              failed:this.t("Interrompu : relancez depuis les options","Failed: restart in options"),
+              complete:this.t("Terminé","Finished"),
+            };
+            const verification:Record<string,string>={
+              daily_agreement:this.t("Concordance sur le total journalier seulement","Daily total agrees only"),
+              official_only:this.t("Donnée Enedis sans comparaison locale","Enedis data without local comparison"),
+              difference:this.t("Écart avec Enedis sur le total journalier","Daily total differs from Enedis"),
+              partial:this.t("Couverture partielle, non vérifiée","Partial coverage, unverified"),
+              unverified:this.t("Sans vérification Enedis","Not verified against Enedis"),
+            };
+            return html`${history?.status?html`<p class="quiet" role="status">
+              <b>${this.t("Import Home Assistant","Home Assistant import")}:</b> ${historyStates[history.status]} ·
+              ${history.done??0}/${history.total??0} ${this.t("jours-source parcourus","source-days scanned")} ·
+              ${history.covered??0} ${this.t("avec des intervalles","with intervals")} ·
+              ${history.missing??0} ${this.t("sans intervalle","without intervals")} ·
+              ${history.unsupported??0} ${this.t("non exploitables","unsupported")}
+              <button @click=${()=>void this.fetchPage(true)}>${this.t("Actualiser","Refresh")}</button></p>`:nothing}
+            <div class="chips">${chip(comparisons.length
              ? comparisons.some(x=>x.concordance==="divergent")?this.t("Divergence observée","Difference observed"):this.t("Concordance des comparaisons","Comparisons agree")
              :this.t("Aucune comparaison possible","No comparison available"))}</div>
+             <p class="quiet">${this.t(
+               "La concordance porte uniquement sur l’énergie totale du jour. Elle ne vérifie ni les demi-heures, ni les équipements, ni les coûts. Un coût exige un barème applicable à la période.",
+               "Agreement covers daily energy totals only. It does not verify half-hours, equipment or costs. Costs require rates applicable to the period.")}</p>
+             <details><summary>${this.t("État énergétique par jour","Daily energy status")}</summary>
+               ${definitions(v.days.map(r=>[labelDate(r.day,l),r.reference
+                 ? `${labelOf(r.reference.origin,l)} · ${verification[r.verification??""]??""}`
+                 : r.pending?labelOf("pending",l):missing(l)]))}
+             </details>
              ${comparisonTable(v.days,c,l)}
              ${d?html`<details><summary>${this.t("Couverture et provenance","Coverage and provenance")}</summary>${this.select(this.t("Détail du jour","Daily details"),d.day,v.days.map(r=>[r.day,labelDate(r.day,l)]),
              day=>this.selectedReliability=day)}
-             ${d?.reference?html`<p><b>${this.t("Source de référence","Reference source")} :</b>
-               ${d.reference.epoch==null?labelOf(d.reference.origin,l):lookup(d.reference.epoch)}</p>
+              ${d?.reference?html`<p><b>${this.t("Source de référence","Reference source")} :</b>
+                ${d.reference.epoch==null?labelOf(d.reference.origin,l):lookup(d.reference.epoch)} ·
+                ${labelOf(d.reference.origin,l)} · ${verification[d.verification??""]??""}</p>
               ${definitions(d.sources.map(r=>[lookup(r.epoch),`${precision(r.value,"kWh",l)} · ${labelOf(r.origin,l)} · ${labelOf(r.quality,l)} · ${
-                d.duration?fmt(r.coverage/d.duration*100,"%",l):"—"} ${this.t("couvert","covered")}`]))}`:
+                 d.duration?fmt((r.statistic_intervals_us??r.coverage)/d.duration*100,"%",l):"—"} ${
+                 r.origin==="statistics"?this.t("intervalle statistique, non vérifié","statistical interval, unverified"):
+                 this.t("couvert","covered")}`]))}`:
                 html`<p class="quiet">${d?.pending?labelOf("pending",l):missing(l)}</p>`}
                ${d.curve?html`<p>${labelOf(d.curve.origin,l)} · ${precision(d.curve.value,"kWh",l)}
                  · ${labelOf(d.curve.complete?"complete":"partial",l)}

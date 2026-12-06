@@ -76,7 +76,8 @@ def _parse_revision(at, row):
 
 
 def _without_schedule(payload):
-    return {key: value for key, value in payload.items() if key not in ("hc", "seasons")}
+    return {key: value for key, value in payload.items()
+            if key not in ("hc", "seasons", "season_transition", "season_uncertain")}
 
 
 def part(slices, start, end):
@@ -115,11 +116,13 @@ def _local_allocation(db, day, total, start, end, slices):
     left, right = start, end
     if not total["ranges_truncated"] and total["ranges"]:
         left, right = total["ranges"][0][0], total["ranges"][-1][1]
-    if total["coverage"] == 0:
+    if total["coverage"] == 0 and not (origin == "statistics" and total["ranges"]):
         return None, ZERO, {}, {}
     candidates = [_allocate(slices, [(left, right, kwh)])]
     if candidates[0][0] is not None and candidates[0][1] == kwh:
         return candidates[0]
+    if origin == "statistics":
+        return candidates[0]  # never price the old synthetic half-hour split
     args = (day.isoformat(), epoch, origin)
     for (payload,) in db.execute(
         "SELECT payload FROM finance_evidence WHERE day=? AND epoch=? AND origin=? ORDER BY basis DESC", args,
@@ -388,7 +391,9 @@ class Finance:
         if active and row.get("correct"):
             kind = previous.kind
             if kind == "price":
-                if (_terms(requested), requested.hc, requested.seasons) != (_terms(base), base.hc, base.seasons):
+                if (_terms(requested), requested.hc, requested.seasons, requested.season_transition,
+                        requested.season_uncertain) != (_terms(base), base.hc, base.seasons,
+                                                      base.season_transition, base.season_uncertain):
                     raise ValueError("Correct the linked contract to change its technical terms")
                 if base.end is not None and requested_end is not None and requested_end > base.end:
                     raise ValueError("Price correction exceeds its effective end")
@@ -532,6 +537,11 @@ class Finance:
             for key in ("supplier", "offer", "monthly", "hc", "seasons"):
                 if key in fields:
                     payload[key] = fields[key]
+            if "monthly" in fields:
+                payload.pop("annual", None)
+            if "hc" in fields or "seasons" in fields:
+                payload.pop("season_transition", None)
+                payload.pop("season_uncertain", None)
             old_prices = payload.get("prices", {})
             prices = fields.get("prices", {})
             payload["prices"] = {**old_prices, **prices}

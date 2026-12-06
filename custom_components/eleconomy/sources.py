@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+import re
 
 from homeassistant.helpers import entity_registry as er
 
@@ -130,3 +131,20 @@ def source_hints(hass, grid, selected):
     peers = (entry.entity_id for entry in registry.entities.values() if entry.device_id in devices)
     return tuple(entity for entity in dict.fromkeys((*grid, *sorted(peers)))
                  if entity not in selected and compatible(hass, entity, ("energy", "power")))[:8]
+
+
+_TIC_INDEX = re.compile(r"(?:^|[_ -])(EAST|EASF(?:0[1-9]|10))$", re.IGNORECASE | re.ASCII)
+
+
+def tic_indexes(hass):
+    """Names are clues, not authority to assign an index or certify its scope."""
+    registry = er.async_get(hass)
+    found = {"east": [], "easf": []}
+    for state in hass.states.async_all("sensor"):
+        entity = state.entity_id
+        record = registry.async_get(entity)
+        name = record.original_name if record else None
+        tag = _TIC_INDEX.search(name or "") or _TIC_INDEX.search(state.object_id)
+        if tag and compatible(hass, entity, ("energy",)):
+            found["east" if tag[1].upper() == "EAST" else "easf"].append(entity)
+    return {key: tuple(sorted(entities)[:8]) for key, entities in found.items()}

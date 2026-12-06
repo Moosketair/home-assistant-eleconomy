@@ -137,12 +137,15 @@ def only(data, *keys):
     return {key: data[key] for key in keys if key in data}
 
 
-async def prepare_initial(hass, flow, settings, *, tariffs=None, prices=None):
+async def prepare_initial(hass, flow, settings, *, tariffs=None, prices=None, history=None, gateway="myelectricaldata"):
     mgr = hass.config_entries.flow
     ident = flow["flow_id"]
     mode, regime = settings.get("mode", "local"), settings.get("regime", "base")
     if flow["step_id"] == "user":
         flow = await mgr.async_configure(ident, {"mode": mode})
+    if flow["step_id"] == "connection":
+        from tests.test_completion import METER, TOKEN
+        flow = await mgr.async_configure(ident, {"meter": METER, "bearer": TOKEN, "consent": True, "gateway": gateway})
     if mode != "enedis":
         assert flow["step_id"] in ("general", "general_suggested"), flow
         flow = await mgr.async_configure(ident, {**only(settings, "scope", "energy", "power"), "confirm": True})
@@ -150,13 +153,28 @@ async def prepare_initial(hass, flow, settings, *, tariffs=None, prices=None):
     flow = await mgr.async_configure(ident, only(settings, "equipment"))
     assert flow["step_id"] == "contract", flow
     flow = await mgr.async_configure(ident, {"regime": regime})
+    prices = dict(prices or {})
+    for period in ("monthly", "annual"):
+        if (key := f"{period}_subscription") in prices:
+            prices.update(subscription_amount=prices.pop(key), subscription_period=period)
+    hours = prices.pop("hc", None)
     if regime != "base":
         assert flow["step_id"] == "tariffs", flow
+        if hours:
+            tariffs = {**(tariffs or {}), "offpeak_method": "both" if (tariffs or {}).get("period") else "manual"}
         flow = await submit_tariff_sources(mgr, ident, tariffs)
+    if hours:
+        assert flow["step_id"] == "calendar_kind"
+        assert (await mgr.async_configure(ident, {"calendar_kind": "daily"}))["step_id"] == "offpeak_daily"
+        flow = await mgr.async_configure(ident, {"hc": hours})
+        if flow.get("errors") == {"base": "unusual_hours"}:
+            flow = await mgr.async_configure(ident, {"hc": hours, "confirm_unusual": True})
     assert flow["step_id"] == f"initial_prices_{regime}", flow
     flow = await mgr.async_configure(ident, prices or {})
     assert flow["step_id"] == "extras", flow
     flow = await mgr.async_configure(ident, only(settings, "comparisons", "temperature", "budget"))
+    assert flow["step_id"] == "history"
+    flow = await mgr.async_configure(ident, history or {"history_range": "none"})
     assert flow["step_id"].startswith("review_"), flow
     return flow
 
@@ -166,6 +184,10 @@ async def submit_tariff_sources(manager, ident, tariffs):
     form = await manager.async_configure(ident, {key: val for key, val in tariffs.items()
                                                  if not key.startswith("state_")})
     if form["step_id"] == "period_states":
+        form = await manager.async_configure(ident, {key: val for key, val in tariffs.items()
+                                                     if key.startswith("state_")})
+    elif form["step_id"] == "period_confirm":
+        form = await manager.async_configure(ident, {"mapping_action": "edit"})
         form = await manager.async_configure(ident, {key: val for key, val in tariffs.items()
                                                      if key.startswith("state_")})
     return form
@@ -318,8 +340,7 @@ async def test_remote_modes_secure_ws_and_disconnect(setup_ha, monkeypatch, capl
 
     monkeypatch.setattr(HATransport, "get_json", transport)
     ident = (await prepare_initial(hass, await init(hass), {"mode": "enedis"}))["flow_id"]
-    assert (await gateway.async_configure(ident, {"next": "create"}))["step_id"] == "remote"
-    created = await gateway.async_configure(ident, {"gateway":"myelectricaldata","meter":METER,"bearer":TOKEN,"consent":True})
+    created = await gateway.async_configure(ident, {"next": "create"})
     await hass.async_block_till_done()
     entry = created["result"]
     assert entry.state is ConfigEntryState.LOADED, entry.reason
@@ -410,8 +431,7 @@ async def test_history_import_acl_http_curve_and_browser(setup_ha, monkeypatch, 
     monkeypatch.setattr(HATransport,"get_json",transport)
     manager=hass.config_entries.flow
     ident = (await prepare_initial(hass, await init(hass), {"mode": "enedis"}))["flow_id"]
-    assert (await manager.async_configure(ident, {"next": "create"}))["step_id"] == "remote"
-    created=await manager.async_configure(ident,{"gateway":"myelectricaldata","meter":METER,"bearer":TOKEN,"consent":True})
+    created=await manager.async_configure(ident, {"next": "create"})
     entry=created["result"]
     await hass.async_block_till_done()
     runtime=entry.runtime_data
@@ -548,9 +568,8 @@ async def test_gateway_refusal_during_reload_persists_through_restart(setup_ha, 
 
     monkeypatch.setattr(HATransport,"get_json",transport)
     manager=hass.config_entries.flow
-    ident = (await prepare_initial(hass, await init(hass), {"mode": "enedis"}))["flow_id"]
-    assert (await manager.async_configure(ident, {"next": "create"}))["step_id"] == "remote"
-    created=await manager.async_configure(ident,{"gateway":"conso_api","meter":METER,"bearer":TOKEN,"consent":True})
+    ident = (await prepare_initial(hass, await init(hass), {"mode": "enedis"}, gateway="conso_api"))["flow_id"]
+    created=await manager.async_configure(ident, {"next": "create"})
     entry=created["result"]
     await asyncio.wait_for(entered.wait(),3)
     first=entry.runtime_data
@@ -654,13 +673,22 @@ async def test_finance_forms_native_http_options_restart_and_live(setup_ha, regi
         steps = [({"mode": "local"}, "general"), ({"power": sensor, "confirm": True}, "equipment"),
                  ({}, "contract"), ({"regime": regime}, "tariffs" if regime != "base" else "initial_prices_base")]
         if regime != "base":
-            steps.append(({}, f"initial_prices_{regime}"))
+            if "hc" in form_data:
+                steps.extend([({"offpeak_method": "manual"}, "calendar_kind"),
+                              ({"calendar_kind": "daily"}, "offpeak_daily"),
+                              ({"hc": form_data["hc"]}, "offpeak_daily"),
+                              ({"hc": form_data["hc"], "confirm_unusual": True}, f"initial_prices_{regime}")])
+            else:
+                steps.append(({}, f"initial_prices_{regime}"))
+        initial_form_data = {key: val for key, val in form_data.items() if key != "hc"}
+        initial_form_data["subscription_amount"] = initial_form_data.pop("monthly_subscription")
         for data, step in steps:
             assert (await submit(endpoint, data))["step_id"] == step
-        assert (await submit(endpoint, {**form_data, "monthly_subscription": "NaN"}))["errors"] == {
+        assert (await submit(endpoint, {**initial_form_data, "subscription_amount": "NaN"}))["errors"] == {
             "base": "invalid_finance",
         }
-        assert (await submit(endpoint, form_data))["step_id"] == "extras"
+        assert (await submit(endpoint, initial_form_data))["step_id"] == "extras"
+        assert (await submit(endpoint, {}))["step_id"] == "history"
         assert (await submit(endpoint, {}))["step_id"] == f"review_local_grid_import_{regime}"
         assert (await submit(endpoint, {"next": "create"}))["type"] == "create_entry"
         await hass.async_block_till_done()
@@ -1326,8 +1354,7 @@ async def test_remote_prm_cannot_change_while_initial_hybrid_response_is_in_flig
     monkeypatch.setattr(HATransport,"get_json",hold)
     manager = hass.config_entries.flow
     setup_id = (await prepare_initial(hass, await init(hass), {"mode": "hybrid", "energy": entity}))["flow_id"]
-    assert (await manager.async_configure(setup_id, {"next": "create"}))["step_id"] == "remote"
-    made = await manager.async_configure(setup_id,{"meter":METER,"bearer":TOKEN,"consent":True})
+    made = await manager.async_configure(setup_id, {"next": "create"})
     await hass.async_block_till_done()
     entry=made["result"]
     runtime=entry.runtime_data
@@ -1451,7 +1478,7 @@ async def test_actual_admin_permissions_and_minimal_diagnostics(setup_ha):
             form = await r.json()
         assert {field["name"] for field in form["data_schema"]} == {"mode"}
         for data, step in (({"mode": "local"}, "general"), ({"energy": sensor, "confirm": True}, "equipment"),
-                           ({}, "contract"), ({}, "initial_prices_base"), ({}, "extras"),
+                           ({}, "contract"), ({}, "initial_prices_base"), ({}, "extras"), ({}, "history"),
                            ({}, "review_local_grid_import_base"), ({"next": "create"}, None)):
             async with session.post(f'{form_url}/{form["flow_id"]}', headers=admin_headers, json=data) as r:
                 assert r.status == 200
@@ -1544,6 +1571,7 @@ async def test_read_only_energy_preferences_after_restart(setup_ha, selection):
         await mgr.async_configure(ident, {})
         await mgr.async_configure(ident, {})
         await mgr.async_configure(ident, {})
+        await mgr.async_configure(ident, {"history_range": "none"})
         done = await mgr.async_configure(ident, {"next": "create"})
         assert done["type"] is FlowResultType.CREATE_ENTRY, done
         expected_equipment = {"none": [], "individual": ["sensor.kettle"],
@@ -1553,6 +1581,8 @@ async def test_read_only_energy_preferences_after_restart(setup_ha, selection):
 
 
 async def test_actual_recorder_repeated_import(setup_ha):
+    from functools import partial
+
     hass, _ = await setup_ha(recorder=True)
     from custom_components.eleconomy.recorder_port import fetch
     from custom_components.eleconomy.sources import recorder_identity_since
@@ -1579,10 +1609,9 @@ async def test_actual_recorder_repeated_import(setup_ha):
     assert len(snapshot["recorder"]) == 1
     delta = snapshot["recorder"][0].value
     epoch = runtime.epochs["energy"]
-    assert await hass.async_add_executor_job(runtime.store.import_day, epoch, day, "recorder", snapshot["recorder"])
-    assert not await hass.async_add_executor_job(
-        runtime.store.import_day, epoch, day, "recorder", snapshot["recorder"],
-    )
+    replay = partial(runtime.store.import_day, epoch, day, "recorder", snapshot["recorder"], bootstrap_since=since)
+    assert await hass.async_add_executor_job(replay)
+    assert not await hass.async_add_executor_job(replay)
     row = await fresh(runtime, delta, day=day)
     assert row["total"]["origin"] == "recorder"
     assert await recorder.async_add_executor_job(

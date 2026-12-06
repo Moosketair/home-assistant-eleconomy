@@ -4,7 +4,8 @@ import json
 
 from homeassistant.helpers import selector
 
-from .finance_fields import hour_string, money, month_day, object_selector as _object, season_selector
+from .finance_fields import (hour_string, money, object_selector as _object, season_selector, seasonal_rows,
+                             transition_minute)
 from .finance_flow import object_field
 from .onboarding import choices, entities
 
@@ -50,11 +51,12 @@ def to_legacy_form(form, settings):
     if "hc" in data:
         data["hc"] = hour_string(data["hc"])
     if "seasons" in data:
-        seasons = _index(
-            [{"month_day": month_day(row["day"]), "hours": hour_string(row["hours"])} for row in data["seasons"]],
-            "month_day", lambda row: row["hours"],
-        )
+        seasons = seasonal_rows(data["seasons"]) if data["seasons"] else {}
         data["seasons"] = json.dumps(seasons) if seasons else ""
+        if seasons:
+            data["season_uncertain"] = True
+    if transition := data.pop("season_transition", None):
+        data["season_transition"] = transition_minute(transition)
     if "colors" in data:
         data["colors"] = json.dumps(_index(data["colors"], "date", lambda row:
                                           None if row["color"] == "withdraw" else row["color"]))

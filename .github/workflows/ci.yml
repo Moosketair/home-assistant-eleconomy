@@ -23,7 +23,7 @@ jobs:
         with:
           python-version: '3.13.5'
       - run: python -m pip install -r tests/requirements-engine.txt
-      - run: python -m pytest --strict-config --strict-markers -q tests/test_engine.py tests/test_finance.py tests/test_ui.py tests/test_ui_r1.py tests/test_completion.py tests/test_04e.py
+      - run: python -m pytest --strict-config --strict-markers -q tests/test_engine.py tests/test_finance.py tests/test_ui.py tests/test_ui_r1.py tests/test_completion.py tests/test_04e.py tests/test_beta3_engine.py
       - run: python tests/check_integration.py
 
   frontend:
@@ -99,7 +99,7 @@ jobs:
                 env HOME="$home" PATH="$path" CHROMIUM="$chromium" ELECONOMY_CAPTURE_DIR="$captures" \
                   ELECONOMY_ONBOARDING_CAPTURES="$onboarding" "$@"
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$CHROMIUM" "$ELECONOMY_CAPTURE_DIR" "$ELECONOMY_ONBOARDING_CAPTURES" \
-            timeout --kill-after=10s 180s "$(command -v python)" -m pytest \
+            timeout --kill-after=10s 300s "$(command -v python)" -m pytest \
             --strict-config --strict-markers -vv --durations=12 \
             --log-cli-level=WARNING -o faulthandler_timeout=35 \
             --junitxml="$RUNNER_TEMP/eleconomy-tests.xml"
@@ -110,7 +110,7 @@ jobs:
           cases = [case for case in ElementTree.parse(sys.argv[1]).iter("testcase")
                    if case.get("name", "").startswith(("test_real_browser", "test_browser_tariff_variants[",
                        "test_remote_modes_secure_ws_and_disconnect", "test_history_import_acl_http_curve_and_browser",
-                       "test_native_onboarding_browser["))]
-          assert len(cases) == 9 and all(not len(case) for case in cases), \
-              "The nine browser cases must all execute successfully"
+                       "test_native_onboarding_browser[", "test_beta3_season_panel[", "test_beta3_r1_mixed_reliability_panel"))]
+          assert len(cases) == 13 and all(not len(case) for case in cases), \
+              "The thirteen browser cases must all execute successfully"
           PY

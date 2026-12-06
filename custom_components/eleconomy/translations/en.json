@@ -17,7 +17,7 @@
       },
       "tariffs": {
         "title": "Optional tariff sources",
-        "description": "Optional: choose the entity reporting the active tariff and/or meters that each measure only one rate category. Check that they cover the same scope without overlap.",
+        "description": "A sensor can report the active tariff (TIC: LTARF or PTEC). EAST measures total grid import, not a category. EASF numbers do not identify their tariff. Check the meter register or your bill before assigning it.\n\nPotential EASF indexes based on names: {easf}. Without a schedule, some tariff forecasts are limited.",
         "data": {
           "period": "Currently active tariff",
           "base": "Energy meter: Base",
@@ -28,7 +28,8 @@
           "white_hp": "Energy meter: White peak",
           "white_hc": "Energy meter: White off-peak",
           "red_hp": "Energy meter: Red peak",
-          "red_hc": "Energy meter: Red off-peak"
+          "red_hc": "Energy meter: Red off-peak",
+          "offpeak_method": "How to identify off-peak hours"
         }
       },
       "remote": {
@@ -81,7 +82,7 @@
           "offer": "Offer",
           "effective": "Effective date",
           "contract_end": "Contract end (exclusive)",
-          "monthly_subscription": "Monthly subscription incl. tax (EUR)",
+          "monthly_subscription": "Monthly standing charge incl. tax (€)",
           "confirm_ttc": "I confirm prices include all taxes and apply from the effective date",
           "correct_contract": "Correct the version at this exact effective date",
           "allow_unknown": "Accept missing rates or subscription",
@@ -90,7 +91,8 @@
           "payment_plan": "Billing cycle and payment plan",
           "budget": "Monthly budget (EUR)",
           "equipment_graph": "Rooms, categories and sub-meters",
-          "save_sources_only": "Save sources and settings only, without saving a new rate"
+          "save_sources_only": "Save sources and settings only, without saving a new rate",
+          "annual_subscription": "Annual standing charge incl. tax (€)"
         }
       },
       "finance_hphc": {
@@ -109,7 +111,7 @@
           "offer": "Offer",
           "effective": "Effective date",
           "contract_end": "Contract end (exclusive)",
-          "monthly_subscription": "Monthly subscription incl. tax (EUR)",
+          "monthly_subscription": "Monthly standing charge incl. tax (€)",
           "confirm_ttc": "I confirm prices include all taxes and apply from the effective date",
           "correct_contract": "Correct the version at this exact effective date",
           "allow_unknown": "Accept missing rates, schedule or subscription",
@@ -125,7 +127,9 @@
           "save_sources_only": "Save sources and settings only, without saving a new rate",
           "load_hours": "Load the existing hours at this effective date",
           "clear_hours": "Clear the existing schedule at this effective date",
-          "remove_contract_end": "Remove the contract end date"
+          "remove_contract_end": "Remove the contract end date",
+          "annual_subscription": "Annual standing charge incl. tax (€)",
+          "season_transition": "Local switch time (optional)"
         }
       },
       "finance_tempo": {
@@ -140,7 +144,7 @@
           "offer": "Offer",
           "effective": "Effective date",
           "contract_end": "Contract end (exclusive)",
-          "monthly_subscription": "Monthly subscription incl. tax (EUR)",
+          "monthly_subscription": "Monthly standing charge incl. tax (€)",
           "confirm_ttc": "I confirm prices include all taxes and apply from the effective date",
           "correct_contract": "Correct the version at this exact effective date",
           "allow_unknown": "Accept missing rates or subscription",
@@ -161,7 +165,8 @@
           "payment_plan": "Billing cycle and payment plan",
           "budget": "Monthly budget (EUR)",
           "equipment_graph": "Rooms, categories and sub-meters",
-          "save_sources_only": "Save sources and settings only, without saving a new rate"
+          "save_sources_only": "Save sources and settings only, without saving a new rate",
+          "annual_subscription": "Annual standing charge incl. tax (€)"
         }
       },
       "source_details": {
@@ -191,12 +196,12 @@
           "confirm": "I confirm these sensors measure the stated consumption and do not depend on Eleconomy."
         },
         "data_description": {
-          "confirm": "This check helps avoid using the wrong measurement or counting the same energy twice."
+          "confirm": "Confirm that the meters measure the selected scope. Apparent power in VA is not suitable."
         }
       },
       "general_suggested": {
         "title": "Main consumption",
-        "description": "**Electricity bought from the grid** is what your utility meter measures, and is recommended for bill tracking. **Total household consumption** includes electricity generated and used at home. A cumulative meter (kWh) is preferred. If none is available, active power (W) can estimate energy use. If you choose both, they must cover the same scope.\n\nCompatible sensors to review: {suggestions}.",
+        "description": "**Electricity bought from the grid** is what your utility meter measures, and is recommended for bill tracking. **Total household consumption** includes electricity generated and used at home. A cumulative meter (kWh) is preferred. If none is available, active power (W) can estimate energy use. If you choose both, they must cover the same scope.\n\n- **Cumulative indexes**: {suggested_energy_en}\n- **Active power**: {suggested_power_en}\n\nThese candidates match the listed function, but their measurement scope still needs confirmation.\n\n<!-- {suggested_energy_fr} {suggested_power_fr} -->",
         "data": {
           "scope": "Electricity measured",
           "energy": "Main consumption meter (kWh)",
@@ -204,16 +209,17 @@
           "confirm": "I confirm these sensors measure the stated consumption and do not depend on Eleconomy."
         },
         "data_description": {
-          "confirm": "This check helps avoid using the wrong measurement or counting the same energy twice."
+          "confirm": "Confirm that the meters measure the selected scope. Apparent power in VA is not suitable."
         }
       },
       "equipment": {
         "title": "Equipment (optional)",
-        "description": "Energy: **{detected}** device(s) found, **{compatible}** eligible. You can pick some or all, add equipment manually, or continue without it. Sub-meters identified by Energy are excluded from the import list. Equipment does not add to your main consumption total. Select a meter for each device, not the main meter.",
+        "description": "Energy: **{detected}** detected, **{compatible}** selectable. Check the devices you want or add their sensors manually. Select-all and clear-all apply when you submit this page.",
         "data": {
           "from_energy": "Equipment already set up in Energy",
           "select_all": "Select all eligible equipment",
-          "equipment": "Choose equipment manually"
+          "equipment": "Choose equipment manually",
+          "clear_all": "Clear all selections"
         }
       },
       "contract": {
@@ -225,7 +231,7 @@
       },
       "period_states": {
         "title": "Match states to rates",
-        "description": "For **{period}**, enter the exact states sent by the sensor, one per line. Suggestions only use observed or advertised states. Review them and leave unknown categories blank. For example: `HEURE PLEINE`.",
+        "description": "**{period}** — current state: **{observed}**. Match exact states, one per line. Example: `HC..` under off-peak. Do not guess what a number means (NTARF).",
         "data": {
           "state_base": "State: Base",
           "state_hp": "State: Peak",
@@ -236,52 +242,64 @@
           "state_white_hc": "State: White off-peak",
           "state_red_hp": "State: Red peak",
           "state_red_hc": "State: Red off-peak",
-          "change_period_source": "Go back to source selection"
+          "change_period_source": "Go back to source selection",
+          "edit_aliases": "Enter multiple states per category"
         }
       },
       "initial_prices_base": {
         "title": "Rates and subscription: Single rate — Base",
-        "description": "You can skip this step: missing prices remain unknown. To add rates, enter the supplier and effective date and confirm they include tax. Use a decimal point or comma.",
+        "description": "All fields are optional. To add rates, enter the supplier, date and tax-inclusive amounts. The standing charge is the fixed part of the contract. The monthly debit is the supplier’s payment, not your personal budget. Missing rates leave costs unknown. Without a monthly debit, a debit-based calculation is unavailable. The first day of the next cycle is not part of this cycle.",
         "data": {
           "effective": "Effective date",
           "supplier": "Supplier",
-          "monthly_subscription": "Monthly subscription incl. tax (EUR)",
           "confirm_ttc": "I confirm prices include all taxes and apply from the effective date",
-          "eur_base": "Base incl. tax (EUR/kWh)"
+          "eur_base": "Price per kWh: Base, incl. tax (€)",
+          "supplier_monthly": "Actual monthly debit by your supplier (€)",
+          "cycle_start": "Billing cycle starts",
+          "cycle_end": "First day of the next cycle",
+          "subscription_period": "Standing charge period",
+          "subscription_amount": "Fixed standing charge incl. tax (€)"
         }
       },
       "initial_prices_hphc": {
         "title": "Rates and subscription: Peak / off-peak",
-        "description": "You can skip this step: missing prices remain unknown. To add rates, enter the supplier and effective date and confirm they include tax. Use a decimal point or comma. Add a row for each range. A range can cross midnight.",
+        "description": "All fields are optional. To add rates, enter the supplier, date and tax-inclusive amounts. The standing charge is the fixed part of the contract. The monthly debit is the supplier’s payment, not your personal budget. Missing rates leave costs unknown. Without a monthly debit, a debit-based calculation is unavailable. The first day of the next cycle is not part of this cycle.",
         "data": {
           "effective": "Effective date",
           "supplier": "Supplier",
-          "monthly_subscription": "Monthly subscription incl. tax (EUR)",
           "confirm_ttc": "I confirm prices include all taxes and apply from the effective date",
-          "eur_hp": "Peak incl. tax (EUR/kWh)",
-          "eur_hc": "Off-peak incl. tax (EUR/kWh)",
-          "hc": "Off-peak ranges"
+          "eur_hp": "Price per kWh: peak hours, incl. tax (€)",
+          "eur_hc": "Price per kWh: off-peak hours, incl. tax (€)",
+          "supplier_monthly": "Actual monthly debit by your supplier (€)",
+          "cycle_start": "Billing cycle starts",
+          "cycle_end": "First day of the next cycle",
+          "subscription_period": "Standing charge period",
+          "subscription_amount": "Fixed standing charge incl. tax (€)"
         }
       },
       "initial_prices_tempo": {
         "title": "Rates and subscription: Tempo",
-        "description": "You can skip this step: missing prices remain unknown. To add rates, enter the supplier and effective date and confirm they include tax. Use a decimal point or comma.",
+        "description": "All fields are optional. To add rates, enter the supplier, date and tax-inclusive amounts. The standing charge is the fixed part of the contract. The monthly debit is the supplier’s payment, not your personal budget. Missing rates leave costs unknown. Without a monthly debit, a debit-based calculation is unavailable. The first day of the next cycle is not part of this cycle.",
         "data": {
           "effective": "Effective date",
           "supplier": "Supplier",
-          "monthly_subscription": "Monthly subscription incl. tax (EUR)",
           "confirm_ttc": "I confirm prices include all taxes and apply from the effective date",
-          "eur_blue_hp": "Blue peak (EUR/kWh incl. tax)",
-          "eur_blue_hc": "Blue off-peak (EUR/kWh incl. tax)",
-          "eur_white_hp": "White peak (EUR/kWh incl. tax)",
-          "eur_white_hc": "White off-peak (EUR/kWh incl. tax)",
-          "eur_red_hp": "Red peak (EUR/kWh incl. tax)",
-          "eur_red_hc": "Red off-peak (EUR/kWh incl. tax)"
+          "eur_blue_hp": "Price per kWh: Blue, peak, incl. tax (€)",
+          "eur_blue_hc": "Price per kWh: Blue, off-peak, incl. tax (€)",
+          "eur_white_hp": "Price per kWh: White, peak, incl. tax (€)",
+          "eur_white_hc": "Price per kWh: White, off-peak, incl. tax (€)",
+          "eur_red_hp": "Price per kWh: Red, peak, incl. tax (€)",
+          "eur_red_hc": "Price per kWh: Red, off-peak, incl. tax (€)",
+          "supplier_monthly": "Actual monthly debit by your supplier (€)",
+          "cycle_start": "Billing cycle starts",
+          "cycle_end": "First day of the next cycle",
+          "subscription_period": "Standing charge period",
+          "subscription_amount": "Fixed standing charge incl. tax (€)"
         }
       },
       "extras": {
         "title": "Additional information",
-        "description": "Everything here is optional. Comparison sensors must measure the same scope as your main consumption meter. They do not add to the total. Comparison sensors cover the same consumption as the main meter. A device measures only its own consumption and is not added to the total.",
+        "description": "The budget is your personal spending goal. Outdoor temperature helps compare weather periods. Comparison meters must cover the same scope as the main meter and are never added to its total. Everything is optional.\n\nCheck these suggestions: outdoor temperature {outdoor}; comparison meters {comparisons_suggested}. Without a budget, no personal spending target is tracked.",
         "data": {
           "temperature": "Outdoor temperature",
           "comparisons": "Other measurements for comparison",
@@ -290,86 +308,151 @@
       },
       "review_local_grid_import_base": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Local\n- Electricity measured : Electricity bought from the grid\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Single rate — Base\n- Base : {price_base_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\n<!-- {energy_fr} | {power_fr} | {price_base_fr} | {subscription_fr} | {date_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_local_grid_import_hphc": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Local\n- Electricity measured : Electricity bought from the grid\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Peak / off-peak\n- Peak : {price_hp_en}\n- Off-peak : {price_hc_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n- Off-peak hours : {hours_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\n<!-- {energy_fr} | {power_fr} | {price_hp_fr} | {price_hc_fr} | {subscription_fr} | {date_fr} | {hours_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_local_grid_import_tempo": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Local\n- Electricity measured : Electricity bought from the grid\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Tempo\n- Blue peak : {price_blue_hp_en}\n- Blue off-peak : {price_blue_hc_en}\n- White peak : {price_white_hp_en}\n- White off-peak : {price_white_hc_en}\n- Red peak : {price_red_hp_en}\n- Red off-peak : {price_red_hc_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\n<!-- {energy_fr} | {power_fr} | {price_blue_hp_fr} | {price_blue_hc_fr} | {price_white_hp_fr} | {price_white_hc_fr} | {price_red_hp_fr} | {price_red_hc_fr} | {subscription_fr} | {date_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_local_site_load_base": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Local\n- Electricity measured : Total household consumption\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Single rate — Base\n- Base : {price_base_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\n<!-- {energy_fr} | {power_fr} | {price_base_fr} | {subscription_fr} | {date_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_local_site_load_hphc": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Local\n- Electricity measured : Total household consumption\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Peak / off-peak\n- Peak : {price_hp_en}\n- Off-peak : {price_hc_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n- Off-peak hours : {hours_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\n<!-- {energy_fr} | {power_fr} | {price_hp_fr} | {price_hc_fr} | {subscription_fr} | {date_fr} | {hours_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_local_site_load_tempo": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Local\n- Electricity measured : Total household consumption\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Tempo\n- Blue peak : {price_blue_hp_en}\n- Blue off-peak : {price_blue_hc_en}\n- White peak : {price_white_hp_en}\n- White off-peak : {price_white_hc_en}\n- Red peak : {price_red_hp_en}\n- Red off-peak : {price_red_hc_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\n<!-- {energy_fr} | {power_fr} | {price_blue_hp_fr} | {price_blue_hc_fr} | {price_white_hp_fr} | {price_white_hc_fr} | {price_red_hp_fr} | {price_red_hc_fr} | {subscription_fr} | {date_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_enedis_grid_import_base": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Enedis (experimental)\n- Electricity measured : Electricity bought from the grid\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Single rate — Base\n- Base : {price_base_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\nYou still need to authorize the Enedis gateway.\n\n<!-- {energy_fr} | {power_fr} | {price_base_fr} | {subscription_fr} | {date_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_enedis_grid_import_hphc": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Enedis (experimental)\n- Electricity measured : Electricity bought from the grid\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Peak / off-peak\n- Peak : {price_hp_en}\n- Off-peak : {price_hc_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n- Off-peak hours : {hours_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\nYou still need to authorize the Enedis gateway.\n\n<!-- {energy_fr} | {power_fr} | {price_hp_fr} | {price_hc_fr} | {subscription_fr} | {date_fr} | {hours_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_enedis_grid_import_tempo": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Enedis (experimental)\n- Electricity measured : Electricity bought from the grid\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Tempo\n- Blue peak : {price_blue_hp_en}\n- Blue off-peak : {price_blue_hc_en}\n- White peak : {price_white_hp_en}\n- White off-peak : {price_white_hc_en}\n- Red peak : {price_red_hp_en}\n- Red off-peak : {price_red_hc_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\nYou still need to authorize the Enedis gateway.\n\n<!-- {energy_fr} | {power_fr} | {price_blue_hp_fr} | {price_blue_hc_fr} | {price_white_hp_fr} | {price_white_hc_fr} | {price_red_hp_fr} | {price_red_hc_fr} | {subscription_fr} | {date_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_hybrid_grid_import_base": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Hybrid (experimental)\n- Electricity measured : Electricity bought from the grid\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Single rate — Base\n- Base : {price_base_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\nYou still need to authorize the Enedis gateway.\n\n<!-- {energy_fr} | {power_fr} | {price_base_fr} | {subscription_fr} | {date_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_hybrid_grid_import_hphc": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Hybrid (experimental)\n- Electricity measured : Electricity bought from the grid\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Peak / off-peak\n- Peak : {price_hp_en}\n- Off-peak : {price_hc_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n- Off-peak hours : {hours_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\nYou still need to authorize the Enedis gateway.\n\n<!-- {energy_fr} | {power_fr} | {price_hp_fr} | {price_hc_fr} | {subscription_fr} | {date_fr} | {hours_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_hybrid_grid_import_tempo": {
         "title": "Review setup",
-        "description": "**Collection**\n- Mode : Hybrid (experimental)\n- Electricity measured : Electricity bought from the grid\n- Main meter : {energy_en}\n- Instantaneous power : {power_en}\n- Selected equipment : {equipment}\n\n**Contract and tax-inclusive rates**\n- Rate plan : Tempo\n- Blue peak : {price_blue_hp_en}\n- Blue off-peak : {price_blue_hc_en}\n- White peak : {price_white_hp_en}\n- White off-peak : {price_white_hc_en}\n- Red peak : {price_red_hp_en}\n- Red off-peak : {price_red_hc_en}\n- Monthly subscription : {subscription_en}\n- Effective date : {date_en}\n\n**Optional information**\n- Budget : {budget_en}\n- Comparison sensors : {comparisons}\n- Outdoor temperature : {temperature_en}\n\nYou still need to authorize the Enedis gateway.\n\n<!-- {energy_fr} | {power_fr} | {price_blue_hp_fr} | {price_blue_hc_fr} | {price_white_hp_fr} | {price_white_hc_fr} | {price_red_hp_fr} | {price_red_hc_fr} | {subscription_fr} | {date_fr} | {budget_fr} | {temperature_fr} -->",
+        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
+        }
+      },
+      "connection": {
+        "title": "Enedis gateway (experimental)",
+        "description": "Grant consent using [MyElectricalData V2](https://www.v2.myelectricaldata.fr/) or [Conso API](https://conso.boris.sh/). No network request happens here. The connection is checked after creation. For a one-time file, use History import, including in Local mode.",
+        "data": {
+          "gateway": "Gateway",
+          "meter": "14-digit meter (PRM)",
+          "bearer": "MED client secret or personal Conso API token",
+          "remote_history": "History limit in days (0 = provider maximum)",
+          "consent": "I authorize the selected gateway and confirm this is the same meter as my grid source, if configured"
+        }
+      },
+      "period_confirm": {
+        "title": "Confirm tariff mapping",
+        "description": "**{period}** — current state: {observed}. These are the recognized matches. Dashes are not states.\n\n- Peak: {map_hp}\n- Off-peak: {map_hc}\n- Blue peak: {map_blue_hp}\n- Blue off-peak: {map_blue_hc}\n- White peak: {map_white_hp}\n- White off-peak: {map_white_hc}\n- Red peak: {map_red_hp}\n- Red off-peak: {map_red_hc}",
+        "data": {
+          "mapping_action": "Suggested mapping"
+        }
+      },
+      "calendar_kind": {
+        "title": "Off-peak calendar",
+        "description": "Use your contract's actual hours. With two seasons, each period ends when the next begins.",
+        "data": {
+          "calendar_kind": "Schedule type"
+        }
+      },
+      "offpeak_daily": {
+        "title": "Daily windows",
+        "description": "Add one row per window, including windows that cross midnight. The review shows each period's nominal daily total.\n\nThe French residential peak/off-peak reference is 8 hours per day. This is nominal, not elapsed time on clock-change days. Submit to calculate the total. **Nominal duration by period: {nominal}.**",
+        "data": {
+          "hc": "Off-peak windows",
+          "confirm_unusual": "I confirm this unusual duration matches my contract",
+          "preview_hours": "Calculate the total without leaving this step"
+        }
+      },
+      "offpeak_summer_winter": {
+        "title": "Summer and winter windows",
+        "description": "April 1 and November 1 are editable Enedis suggestions. Only the month and day are used. Add one row per window, including windows that cross midnight. The review shows each period's nominal daily total. Only enter a switch time if you know it. Without a confirmed time, conflicting windows on a switch day remain unknown unless supported by a usable tariff observation.\n\nThe French residential peak/off-peak reference is 8 hours per day. This is nominal, not elapsed time on clock-change days. Submit to calculate the total. **Nominal duration by period: {nominal}.**",
+        "data": {
+          "summer": "Summer starts",
+          "summer_hours": "Summer windows",
+          "winter": "Winter starts",
+          "winter_hours": "Winter windows",
+          "season_transition": "Local switch time (optional)",
+          "confirm_unusual": "I confirm this unusual duration matches my contract",
+          "preview_hours": "Calculate the total without leaving this step"
+        }
+      },
+      "offpeak_custom": {
+        "title": "Custom periods",
+        "description": "Add one row per window, including windows that cross midnight. The review shows each period's nominal daily total. Only enter a switch time if you know it. Without a confirmed time, conflicting windows on a switch day remain unknown unless supported by a usable tariff observation.\n\nThe French residential peak/off-peak reference is 8 hours per day. This is nominal, not elapsed time on clock-change days. Submit to calculate the total. **Nominal duration by period: {nominal}.**",
+        "data": {
+          "seasons": "Periods and windows",
+          "season_transition": "Local switch time (optional)",
+          "confirm_unusual": "I confirm this unusual duration matches my contract",
+          "preview_hours": "Calculate the total without leaving this step"
+        }
+      },
+      "history": {
+        "title": "Recover Home Assistant history",
+        "description": "Latest statistic detected per source: **{available}**. Not detected or incompatible: **{unavailable}**. The first measurement and continuity are not established. The eligible import period also depends on sensor identity.",
+        "data": {
+          "history_range": "Range to import",
+          "history_start": "Custom start date"
         }
       }
     },
@@ -392,7 +475,12 @@
       "retention_gap": "Raw retention must be at least as long as the maximum collection gap.",
       "legacy_multiline": "This category contains a legacy state with a line break. Leave this field unchanged.",
       "energy_unavailable": "Could not read Energy preferences. You can still select equipment manually.",
-      "separate_finance_edit": "Nothing was saved. Save sources or settings on their own first, then save the rates in Configure → Contract, rates and budget."
+      "separate_finance_edit": "Nothing was saved. Save sources or settings on their own first, then save the rates in Configure → Contract, rates and budget.",
+      "scope_changed": "This mode tracks grid import. Select grid meters again; household load sensors were not carried over.",
+      "offpeak_source": "Select a sensor for automatic methods or remove it for methods without a sensor.",
+      "invalid_calendar": "Add valid non-overlapping windows. Start dates must differ and cannot be February 29.",
+      "invalid_history_range": "For a custom range, choose a date before today.",
+      "unusual_hours": "A duration differs from 8 hours a day. Check the windows before confirming."
     },
     "abort": {
       "already_configured": "Eleconomy is already configured.",
@@ -410,7 +498,9 @@
           "equipment_only": "Equipment",
           "tariff_sources": "Tariff sources",
           "finance_only": "Contract, rates and budget",
-          "advanced_only": "Advanced settings"
+          "advanced_only": "Advanced settings",
+          "history_only": "Home Assistant historical recovery",
+          "connect_existing": "Add Enedis to this installation"
         }
       },
       "tariffs": {
@@ -479,7 +569,7 @@
           "offer": "Offer",
           "effective": "Effective date",
           "contract_end": "Contract end (exclusive)",
-          "monthly_subscription": "Monthly subscription incl. tax (EUR)",
+          "monthly_subscription": "Monthly standing charge incl. tax (€)",
           "confirm_ttc": "I confirm the TTC amounts and effective date",
           "correct_contract": "Correct the version at this exact effective date",
           "allow_unknown": "Accept missing rates or subscription",
@@ -488,7 +578,8 @@
           "payment_plan": "Billing cycle and payment plan",
           "budget": "Monthly budget (EUR)",
           "equipment_graph": "Rooms, categories and sub-meters",
-          "save_sources_only": "Save sources and settings only, without saving a new rate"
+          "save_sources_only": "Save sources and settings only, without saving a new rate",
+          "annual_subscription": "Annual standing charge incl. tax (€)"
         }
       },
       "finance_hphc": {
@@ -507,7 +598,7 @@
           "offer": "Offer",
           "effective": "Effective date",
           "contract_end": "Contract end (exclusive)",
-          "monthly_subscription": "Monthly subscription incl. tax (EUR)",
+          "monthly_subscription": "Monthly standing charge incl. tax (€)",
           "confirm_ttc": "I confirm the TTC amounts and effective date",
           "correct_contract": "Correct the version at this exact effective date",
           "allow_unknown": "Accept missing rates, schedule or subscription",
@@ -523,7 +614,9 @@
           "save_sources_only": "Save sources and settings only, without saving a new rate",
           "load_hours": "Load the existing hours at this effective date",
           "clear_hours": "Clear the existing schedule at this effective date",
-          "remove_contract_end": "Remove the contract end date"
+          "remove_contract_end": "Remove the contract end date",
+          "annual_subscription": "Annual standing charge incl. tax (€)",
+          "season_transition": "Local switch time (optional)"
         }
       },
       "finance_tempo": {
@@ -538,7 +631,7 @@
           "offer": "Offer",
           "effective": "Effective date",
           "contract_end": "Contract end (exclusive)",
-          "monthly_subscription": "Monthly subscription incl. tax (EUR)",
+          "monthly_subscription": "Monthly standing charge incl. tax (€)",
           "confirm_ttc": "I confirm the TTC amounts and effective date",
           "correct_contract": "Correct the version at this exact effective date",
           "allow_unknown": "Accept missing rates or subscription",
@@ -559,7 +652,8 @@
           "payment_plan": "Billing cycle and payment plan",
           "budget": "Monthly budget (EUR)",
           "equipment_graph": "Rooms, categories and sub-meters",
-          "save_sources_only": "Save sources and settings only, without saving a new rate"
+          "save_sources_only": "Save sources and settings only, without saving a new rate",
+          "annual_subscription": "Annual standing charge incl. tax (€)"
         }
       },
       "source_details": {
@@ -588,16 +682,17 @@
       },
       "equipment_only": {
         "title": "Equipment (optional)",
-        "description": "Energy: **{detected}** device(s) found, **{compatible}** eligible. You can pick some or all, add equipment manually, or continue without it. Sub-meters identified by Energy are excluded from the import list. Equipment does not add to your main consumption total.",
+        "description": "Energy: **{detected}** detected, **{compatible}** selectable. Check the devices you want or add their sensors manually. Select-all and clear-all apply when you submit this page.",
         "data": {
           "from_energy": "Equipment already set up in Energy",
           "select_all": "Select all eligible equipment",
-          "equipment": "Choose equipment manually"
+          "equipment": "Choose equipment manually",
+          "clear_all": "Clear all selections"
         }
       },
       "period_states": {
         "title": "Match states to rates",
-        "description": "For **{period}**, enter the exact states sent by the sensor, one per line. Suggestions only use observed or advertised states. Review them and leave unknown categories blank. For example: `HEURE PLEINE`.",
+        "description": "**{period}** — current state: **{observed}**. Match exact states, one per line. Example: `HC..` under off-peak. Do not guess what a number means (NTARF).",
         "data": {
           "state_base": "State: Base",
           "state_hp": "State: Peak",
@@ -609,6 +704,14 @@
           "state_red_hp": "State: Red peak",
           "state_red_hc": "State: Red off-peak",
           "change_period_source": "Go back to source selection"
+        }
+      },
+      "history_only": {
+        "title": "Recover Home Assistant history",
+        "description": "Latest statistic detected per source: **{available}**. Not detected or incompatible: **{unavailable}**. The first measurement and continuity are not established. The eligible import period also depends on sensor identity.\n\nLast request: **{done}/{total}** source-days scanned; **{covered}** with intervals, **{missing}** without intervals, **{unsupported}** unsupported sources/segments. Refresh in Reliability.",
+        "data": {
+          "history_range": "Range to import",
+          "history_start": "Custom start date"
         }
       }
     },
@@ -631,7 +734,11 @@
       "retention_gap": "Raw retention must be at least as long as the maximum collection gap.",
       "legacy_multiline": "This category contains a legacy state with a line break. Leave this field unchanged.",
       "energy_unavailable": "Could not read Energy preferences. You can still select equipment manually.",
-      "separate_finance_edit": "Nothing was saved. Save sources or settings on their own first, then save the rates in Configure → Contract, rates and budget."
+      "separate_finance_edit": "Nothing was saved. Save sources or settings on their own first, then save the rates in Configure → Contract, rates and budget.",
+      "scope_changed": "This mode tracks grid import. Select grid meters again; household load sensors were not carried over.",
+      "offpeak_source": "Select a sensor for automatic methods or remove it for methods without a sensor.",
+      "invalid_calendar": "Add valid non-overlapping windows. Start dates must differ and cannot be February 29.",
+      "invalid_history_range": "For a custom range, choose a date before today."
     },
     "abort": {
       "not_admin": "Administrator access is required.",
@@ -667,13 +774,17 @@
     },
     "review_action": {
       "options": {
-        "create": "Confirm",
+        "create": "Create integration",
         "mode": "Change collection mode",
         "general": "Change main consumption",
         "equipment": "Change equipment",
         "contract": "Change contract or tariff sources",
         "prices": "Change prices",
-        "extras": "Change additional information"
+        "extras": "Change additional information",
+        "connection": "Enedis connection",
+        "tariff_sources": "Tariff sources",
+        "calendar": "Off-peak schedule",
+        "history": "Historical recovery"
       }
     },
     "payment_plan": {
@@ -781,6 +892,43 @@
           "name": "End",
           "overview_label": "To {value}"
         }
+      }
+    },
+    "offpeak_method": {
+      "options": {
+        "auto": "Active tariff sensor",
+        "manual": "Manual hours",
+        "both": "Sensor and manual hours",
+        "none": "Not now"
+      }
+    },
+    "calendar_kind": {
+      "options": {
+        "daily": "Same all year",
+        "summer_winter": "Summer / winter seasons",
+        "custom": "Custom periods",
+        "defer": "I don’t know my hours yet — continue without a manual schedule"
+      }
+    },
+    "mapping_action": {
+      "options": {
+        "confirm": "Confirm",
+        "edit": "Edit"
+      }
+    },
+    "history_range": {
+      "options": {
+        "none": "Do not import",
+        "all": "All available history",
+        "year": "Last twelve months",
+        "quarter": "Last three months",
+        "custom": "From a custom date"
+      }
+    },
+    "subscription_period": {
+      "options": {
+        "monthly": "Monthly",
+        "annual": "Annual"
       }
     }
   },

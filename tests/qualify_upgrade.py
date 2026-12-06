@@ -41,13 +41,13 @@ def version_check(package, version):
     assert json.loads((package / "manifest.json").read_text())["version"] == version
 
 
-def extract_beta1(archive, package):
+def extract_release(archive, package, version):
     package.mkdir(parents=True)
     with ZipFile(archive) as zipfile:
         files = set()
         for info in zipfile.infolist():
             path = PurePosixPath(info.filename)
-            if info.is_dir() or path.parts[:3] != ("home-assistant-eleconomy-0.1.0-beta.1", *PACKAGE.parts):
+            if info.is_dir() or path.parts[:3] != (f"home-assistant-eleconomy-{version}", *PACKAGE.parts):
                 continue
             relative = path.parts[3:]
             assert relative and ".." not in relative and relative not in files
@@ -56,8 +56,10 @@ def extract_beta1(archive, package):
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("xb") as file:
                 file.write(zipfile.read(info))
-        assert len(files) == 53
-    version_check(package, "0.1.0-beta.1")
+        assert files and ("manifest.json",) in files
+        if version == "0.1.0-beta.1":
+            assert len(files) == 53
+    version_check(package, version)
 
 
 async def setup(config_dir, case):
@@ -98,7 +100,9 @@ async def setup(config_dir, case):
                for key in ("main", "equipment", "signal")}
     for key in ("main", "equipment"):
         hass.states.async_set(records[key], "100", ENERGY)
-    hass.states.async_set(records["signal"], "A-CUSTOM")
+    # Keep the tariff source identity but not a live Tempo observation that
+    # could append a legitimate new revision during the replacement witness.
+    hass.states.async_set(records["signal"], "unavailable")
     return hass, records, patch.object(HATransport, "get_json", gateway)
 
 
@@ -153,6 +157,60 @@ async def create_beta1(hass, sensors, case):
     return entry
 
 
+async def create_beta2(hass, sensors, case):
+    from custom_components.eleconomy.engine.model import REGIMES
+
+    mode, regime = CASES[case]
+    mgr = hass.config_entries.flow
+    flow = (await mgr.async_init("eleconomy", context={"source": SOURCE_USER}))["flow_id"]
+    steps = [{"mode": mode}]
+    if mode != "enedis":
+        steps.append({"energy": sensors["main"], "confirm": True})
+    steps.extend([{"equipment": [sensors["equipment"]]}, {"regime": regime}])
+    if regime != "base":
+        steps.extend([{"period": sensors["signal"]},
+                      {"state_hp" if regime == "hphc" else "state_blue_hp": "A-CUSTOM"}])
+    prices = {"supplier": "Synthetic fixture", "effective": str(dt_util.now().date() - timedelta(days=4)),
+              "confirm_ttc": True, "monthly_subscription": "25",
+              **{f"eur_{cat}": "0.20" for cat in REGIMES[regime].categories}}
+    if regime == "hphc":
+        prices["hc"] = [{"start": "22:00:00", "end": "06:00:00"}]
+    for form in (*steps, prices, {"budget": "75"}):
+        response = await mgr.async_configure(flow, form)
+        assert not response.get("errors"), response
+    result = await mgr.async_configure(flow, {"next": "create"})
+    if mode != "local":
+        assert result["step_id"] == "remote"
+        result = await mgr.async_configure(flow, {"meter": METER, "bearer": BEARER, "consent": True})
+    entry = result["result"]
+    await hass.async_block_till_done()
+    if mode != "local":
+        runtime = entry.runtime_data
+        today = dt_util.utcnow().astimezone(runtime.store.zone).date()
+        await collect(hass, runtime, today-timedelta(days=1), runtime.scope, 11)
+    opts = hass.config_entries.options
+    flow = (await opts.async_init(entry.entry_id))["flow_id"]
+    await opts.async_configure(flow, {"next_step_id": "advanced_only"})
+    assert (await opts.async_configure(flow, {"raw_hours": 77, "half_days": 91, "history_days": 0,
+                                             "consecutive": 4}))["type"] == "create_entry"
+    await hass.async_block_till_done()
+    flow = (await opts.async_init(entry.entry_id))["flow_id"]
+    await opts.async_configure(flow, {"next_step_id": "finance_only"})
+    if regime == "tempo":
+        # A command writing Tempo revisions is deliberately separate from
+        # group settings in beta.2.
+        finance = {"colors": [{"date": str(dt_util.now().date()-timedelta(days=1)), "color": "white"}]}
+        assert (await opts.async_configure(flow, finance))["type"] == "create_entry"
+        await hass.async_block_till_done()
+        flow = (await opts.async_init(entry.entry_id))["flow_id"]
+        await opts.async_configure(flow, {"next_step_id": "finance_only"})
+    assert (await opts.async_configure(flow, {"equipment_graph": {"devices": [
+        {"entity": sensors["equipment"], "room": "Synthetic room", "category": "Synthetic group", "include": True},
+    ]}}))["type"] == "create_entry"
+    await hass.async_block_till_done()
+    return entry
+
+
 async def collect(hass, runtime, now, scope, expected):
     async with asyncio.timeout(12):
         while True:
@@ -173,15 +231,16 @@ def persisted(path, *, history=False):
                 for name in ("contracts", "contract_revisions", "tempo_revisions")}
 
 
-async def stage(config_dir, case, creating):
-    version_check(config_dir / PACKAGE, "0.1.0-beta.1" if creating else "0.1.0-beta.2")
+async def stage(config_dir, case, creating, source_version, target_version):
+    version_check(config_dir / PACKAGE, source_version if creating else target_version)
     hass, sensors, gateway = await setup(config_dir, case)
     proof = config_dir.parent / f"{case}.json"
     with gateway:
         await hass.async_start()
         try:
             if creating:
-                entry = await create_beta1(hass, sensors, case)
+                create = create_beta2 if source_version.endswith("beta.2") else create_beta1
+                entry = await create(hass, sensors, case)
             else:
                 entry, = hass.config_entries.async_entries("eleconomy")
             runtime = entry.runtime_data
@@ -249,14 +308,14 @@ async def stage(config_dir, case, creating):
             proof.write_text(json.dumps({"id": entry.entry_id, "entry": config, "epochs": runtime.epochs,
                                          "revisions": persisted(runtime.store.path),
                                          "history": persisted(runtime.store.path, history=True)}))
-        print(f"{case}: {'beta.1 arrêt normal et conservation des preuves' if creating else 'beta.2 conservation et collecte, option modifiée'}",
+        print(f"{case}: {'source arrêt normal et conservation des preuves' if creating else 'candidat conservation et collecte, option modifiée'}",
               flush=True)
 
 
 async def finance_crash_stage(config_dir, phase):
     assert config_dir.name == "finance-crash-fixture"
     assert (config_dir / "synthetic-crash-test").read_text() == "disposable"
-    version_check(config_dir / PACKAGE, "0.1.0-beta.2")
+    version_check(config_dir / PACKAGE, json.loads((ROOT / PACKAGE / "manifest.json").read_text())["version"])
     hass, _, gateway = await setup(config_dir, "finance recovery")
     with gateway:
         await hass.async_start()
@@ -327,27 +386,29 @@ def main():
     if {name for _, name in socket.if_nameindex()} != {"lo"}:
         raise SystemExit("Run in a dedicated loopback-only namespace.")
     if sys.argv[1] == "--stage":
-        asyncio.run(stage(Path(sys.argv[2]), sys.argv[3], sys.argv[4] == "before"))
+        asyncio.run(stage(Path(sys.argv[2]), sys.argv[3], sys.argv[4] == "before", *sys.argv[5:7]))
         return
     if sys.argv[1] == "--crash-stage":
         asyncio.run(finance_crash_stage(Path(sys.argv[2]), sys.argv[3]))
         return
     archive, root = (Path(arg).resolve() for arg in sys.argv[1:3])
     crash = "--finance-crash" in sys.argv[3:]
-    cases = [arg for arg in sys.argv[3:] if arg != "--finance-crash"] or CASES
+    source_version = "0.1.0-beta.2" if "--beta2" in sys.argv[3:] else "0.1.0-beta.1"
+    target_version = json.loads((ROOT / PACKAGE / "manifest.json").read_text())["version"]
+    cases = [arg for arg in sys.argv[3:] if arg not in ("--finance-crash", "--beta2")] or CASES
     assert not crash or "base" in cases
     root.mkdir(mode=0o700)
-    print(f"beta.1 tag ZIP SHA-256: {sha256(archive.read_bytes()).hexdigest()}", flush=True)
+    print(f"{source_version} source ZIP SHA-256: {sha256(archive.read_bytes()).hexdigest()}", flush=True)
     for case in cases:
         config = root / case
-        extract_beta1(archive, config / PACKAGE)
+        extract_release(archive, config / PACKAGE, source_version)
         launch = [sys.executable, __file__, "--stage", str(config), case]
-        subprocess.run([*launch, "before"], cwd=root, check=True, timeout=90)
+        subprocess.run([*launch, "before", source_version, target_version], cwd=root, check=True, timeout=90)
         # Only the installed component is replaced. Keep it alongside the
         # fixture, not in the HA config directory; never touch `.storage`.
-        (config / PACKAGE).rename(root / f"{case}-beta1-package")
+        (config / PACKAGE).rename(root / f"{case}-source-package")
         shutil.copytree(ROOT / PACKAGE, config / PACKAGE, ignore=shutil.ignore_patterns("__pycache__"))
-        subprocess.run([*launch, "after"], cwd=root, check=True, timeout=90)
+        subprocess.run([*launch, "after", source_version, target_version], cwd=root, check=True, timeout=90)
     if crash:
         target = root / "finance-crash-fixture"
         shutil.copytree(root / "base", target)

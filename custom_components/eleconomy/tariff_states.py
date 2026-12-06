@@ -52,12 +52,33 @@ def serialize(regime, inputs, saved=None):
     return json.dumps(mapping, sort_keys=True, ensure_ascii=False)
 
 
+def advertised(state):
+    if state is None:
+        return ()
+    options = state.attributes.get("options", ())
+    # Keep only representable, actual or advertised states.
+    return tuple(dict.fromkeys(v for v in [state.state, *(options[:128] if isinstance(options, (list, tuple)) else ())]
+                               if isinstance(v, str) and 0 < len(v) <= 255 and "\n" not in v and "\r" not in v
+                               and v not in ("unknown", "unavailable")))
+
+
+def recognized(state, regime):
+    actual = advertised(state)
+    if not actual or not isinstance(state.attributes.get("options", []), (list, tuple)):
+        return None
+    options = state.attributes.get("options", [])
+    if len(options) > 128 or any(not isinstance(option, str) or option not in actual for option in options):
+        return None
+    fields = suggestions(state, regime)
+    mapping = {alias for aliases in fields.values() for alias in aliases.split("\n") if alias}
+    if mapping == set(actual) and all(fields.values()):
+        return fields
+    return None
+
+
 def suggestions(state, regime):
     if state is None or regime == "base":
         return {}
-    options = state.attributes.get("options", ())
-    # Match only actual states or the sensor's advertised state enumeration.
-    available = [state.state, *(options[:128] if isinstance(options, (list, tuple)) else ())]
 
     def normalized(raw):
         return re.sub(r"[\s_-]+", " ", "".join(
@@ -65,8 +86,7 @@ def suggestions(state, regime):
             if not unicodedata.combining(c))).strip()
 
     mapping = {}
-    for raw in dict.fromkeys(v for v in available if isinstance(v, str) and 0 < len(v) <= 255
-                            and "\n" not in v and "\r" not in v):
+    for raw in advertised(state):
         label = normalized(raw)
         for period, labels in _PERIODS.items():
             if regime == "hphc" and (label in labels or label == {"hp": "hp..", "hc": "hc.."}[period]):

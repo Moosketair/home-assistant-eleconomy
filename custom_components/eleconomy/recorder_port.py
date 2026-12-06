@@ -2,7 +2,7 @@
 
 from decimal import Decimal
 
-from .engine.model import HOUR, Reading, Span, advance, bounds, instant, number, stamp
+from .engine.model import HOUR, Span, advance, bounds, instant, number, stamp
 from .sources import reading
 
 MAX_STATES = 25_000  # per source per civil day; discard the whole overflowing snapshot
@@ -65,22 +65,38 @@ def state_spans(states, source, policy, start, end, runs):
             yield span
 
 
-def statistical_spans(rows, unit, start, end, max_kw: Decimal, since: int):
+def statistics_unit(meta, entity):
+    info = meta.get(entity, (None, {}))[1]
+    unit = info.get("unit_of_measurement")
+    if (info.get("source") == "recorder" and info.get("has_sum")
+            and info.get("unit_class") in ("energy", None) and unit in ("Wh", "kWh", "MWh")):
+        return unit
+    return None
+
+
+def statistical_spans(rows, unit, start, end, max_kw: Decimal, since: int, *, check_reset=False):
     previous = None
+    scale = {"Wh": Decimal("0.001"), "kWh": Decimal(1), "MWh": Decimal(1000)}[unit]
     for row in rows:
         try:
+            if row.get("unit_of_measurement", unit) != unit:
+                raise ValueError("Mixed statistic units")
             at = round(row["start"] * 1_000_000)
             # A normalized HA statistical sum need not be positive (only its delta).
-            value = number(row["sum"]) / (1000 if unit == "Wh" else 1)
-        except (KeyError, TypeError, ValueError):
+            value = number(row["sum"]) * scale
+            state = number(row["state"]) * scale if check_reset else None
+            reset = row.get("last_reset") if check_reset else None
+        except (KeyError, TypeError, ValueError, ArithmeticError):
             previous = None
             continue
-        if (previous is not None and previous.at >= since
-                and at - previous.at == HOUR and start <= at and at + HOUR <= end):
-            delta = value - previous.value
-            if 0 <= delta <= max_kw:
+        if (previous is not None and previous[0] >= since
+                and at - previous[0] == HOUR and start <= at and at + HOUR <= end):
+            delta = value - previous[1]
+            if (0 <= delta <= max_kw and (not check_reset or
+                    (reset == previous[3] and state >= previous[2]
+                     and abs(delta - (state - previous[2])) <= Decimal("0.000001")))):
                 yield Span(at, at + HOUR, delta, "recorder_unverified")
-        previous = Reading(at, value)
+        previous = at, value, state, reset
 
 
 def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False):
@@ -121,16 +137,12 @@ def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False):
     if source.kind == "energy":
         ids = {source.entity}
         meta = get_metadata(hass, statistic_ids=ids)
-        info = meta.get(source.entity, (None, {}))[1]
-        unit = info.get("unit_of_measurement") if (
-            info.get("source") == "recorder" and info.get("has_sum")
-            and info.get("unit_class") in ("energy", None)
-        ) else None
-        if unit in ("Wh", "kWh"):
+        unit = statistics_unit(meta, source.entity)
+        if unit is not None:
             stats = statistics_during_period(
-                hass, instant(start - HOUR), instant(end), ids, "hour", None, {"sum"},
+                hass, instant(start - HOUR), instant(end), ids, "hour", {"energy": unit}, {"sum", "state", "last_reset"},
             ).get(source.entity, ())
-            spans = tuple(statistical_spans(stats, unit, start, end, policy.max_kw, since))
+            spans = tuple(statistical_spans(stats, unit, start, end, policy.max_kw, since, check_reset=True))
             if spans:
                 results["statistics"] = spans
     return results

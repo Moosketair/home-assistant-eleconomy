@@ -35,7 +35,9 @@ def catalog_from(db, zone):
                     (manual.supplier, manual.offer, manual.regime)):
                 continue
             end = min((stop for stop in (requested_end, ceiling, manual.end) if stop is not None), default=None)
-            contract = replace(contract, end=end, hc=manual.hc, seasons=manual.seasons)
+            contract = replace(contract, end=end, hc=manual.hc, seasons=manual.seasons,
+                               season_transition=manual.season_transition,
+                               season_uncertain=manual.season_uncertain)
         contracts.append(contract)
     # Each active start supersedes the previous version, never an implicit
     # resumption after a bounded price expires. Older journal rows stay intact.

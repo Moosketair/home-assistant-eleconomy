@@ -17,7 +17,7 @@
       },
       "tariffs": {
         "title": "Sources tarifaires facultatives",
-        "description": "Facultatif : choisissez l’entité qui indique le tarif actif et/ou des compteurs dont chacun mesure une seule catégorie du contrat. Vérifiez qu’ils mesurent le même périmètre sans recouvrement.",
+        "description": "Un capteur peut indiquer le tarif actif (TIC : LTARF ou PTEC). EAST mesure le soutirage total, pas une catégorie. Les numéros EASF ne disent pas quel tarif ils mesurent. Vérifiez le registre sur le compteur ou la facture avant de l’associer.\n\nIndices EASF repérés par leur nom : {easf}. Sans horaires, certaines prévisions tarifaires sont limitées.",
         "data": {
           "period": "Tarif actuellement actif",
           "base": "Compteur d’énergie : Base",
@@ -28,7 +28,8 @@
           "white_hp": "Compteur d’énergie : Blanc HP",
           "white_hc": "Compteur d’énergie : Blanc HC",
           "red_hp": "Compteur d’énergie : Rouge HP",
-          "red_hc": "Compteur d’énergie : Rouge HC"
+          "red_hc": "Compteur d’énergie : Rouge HC",
+          "offpeak_method": "Méthode de détection des heures creuses"
         }
       },
       "remote": {
@@ -81,7 +82,7 @@
           "offer": "Offre",
           "effective": "Date d’effet",
           "contract_end": "Fin de contrat (exclue)",
-          "monthly_subscription": "Abonnement mensuel TTC (€)",
+          "monthly_subscription": "Abonnement fixe mensuel TTC (€)",
           "confirm_ttc": "Je confirme que les montants sont TTC et applicables à cette date",
           "correct_contract": "Corriger la version à cette date d’effet exacte",
           "allow_unknown": "Accepter des prix ou un abonnement inconnus",
@@ -90,7 +91,8 @@
           "payment_plan": "Cycle de facturation et paiements",
           "budget": "Budget mensuel (€)",
           "equipment_graph": "Pièces, catégories et sous-compteurs",
-          "save_sources_only": "Enregistrer seulement les sources et réglages, sans nouveau barème"
+          "save_sources_only": "Enregistrer seulement les sources et réglages, sans nouveau barème",
+          "annual_subscription": "Abonnement fixe annuel TTC (€)"
         }
       },
       "finance_hphc": {
@@ -109,7 +111,7 @@
           "offer": "Offre",
           "effective": "Date d’effet",
           "contract_end": "Fin de contrat (exclue)",
-          "monthly_subscription": "Abonnement mensuel TTC (€)",
+          "monthly_subscription": "Abonnement fixe mensuel TTC (€)",
           "confirm_ttc": "Je confirme les montants TTC et la date d’effet",
           "correct_contract": "Corriger la version à cette date d’effet exacte",
           "allow_unknown": "Accepter des prix, plages ou un abonnement inconnus",
@@ -125,7 +127,9 @@
           "save_sources_only": "Enregistrer seulement les sources et réglages, sans nouveau barème",
           "load_hours": "Charger les plages existantes à cette date",
           "clear_hours": "Effacer le calendrier existant à cette date",
-          "remove_contract_end": "Supprimer la date de fin du contrat"
+          "remove_contract_end": "Supprimer la date de fin du contrat",
+          "annual_subscription": "Abonnement fixe annuel TTC (€)",
+          "season_transition": "Heure locale de bascule (facultative)"
         }
       },
       "finance_tempo": {
@@ -140,7 +144,7 @@
           "offer": "Offre",
           "effective": "Date d’effet",
           "contract_end": "Fin de contrat (exclue)",
-          "monthly_subscription": "Abonnement mensuel TTC (€)",
+          "monthly_subscription": "Abonnement fixe mensuel TTC (€)",
           "confirm_ttc": "Je confirme les montants TTC et la date d’effet",
           "correct_contract": "Corriger la version à cette date d’effet exacte",
           "allow_unknown": "Accepter des prix ou un abonnement inconnus",
@@ -161,7 +165,8 @@
           "payment_plan": "Cycle de facturation et paiements",
           "budget": "Budget mensuel (€)",
           "equipment_graph": "Pièces, catégories et sous-compteurs",
-          "save_sources_only": "Enregistrer seulement les sources et réglages, sans nouveau barème"
+          "save_sources_only": "Enregistrer seulement les sources et réglages, sans nouveau barème",
+          "annual_subscription": "Abonnement fixe annuel TTC (€)"
         }
       },
       "source_details": {
@@ -191,12 +196,12 @@
           "confirm": "Je confirme que ces capteurs mesurent la consommation indiquée et ne dépendent pas d’Eleconomy."
         },
         "data_description": {
-          "confirm": "Cette vérification évite d’utiliser une mesure qui correspond à autre chose ou de compter deux fois la même énergie."
+          "confirm": "Confirmez que les capteurs mesurent bien le périmètre choisi. La puissance en VA ne convient pas."
         }
       },
       "general_suggested": {
         "title": "Consommation générale",
-        "description": "**Électricité achetée au réseau** : celle que mesure le compteur électrique (Linky, par exemple). C’est le choix conseillé pour suivre les factures. **Consommation totale du logement** : elle inclut l’électricité produite et consommée sur place. Choisissez de préférence un compteur cumulé (kWh). À défaut, une puissance active (W) permet d’estimer l’énergie. Si vous choisissez les deux, ils doivent mesurer le même périmètre.\n\nCapteurs compatibles à vérifier : {suggestions}.",
+        "description": "**Électricité achetée au réseau** : celle que mesure le compteur électrique (Linky, par exemple). C’est le choix conseillé pour suivre les factures. **Consommation totale du logement** : elle inclut l’électricité produite et consommée sur place. Choisissez de préférence un compteur cumulé (kWh). À défaut, une puissance active (W) permet d’estimer l’énergie. Si vous choisissez les deux, ils doivent mesurer le même périmètre.\n\n- **Index cumulés** : {suggested_energy_fr}\n- **Puissance active** : {suggested_power_fr}\n\nCes candidats sont compatibles avec la fonction indiquée, mais leur périmètre reste à vérifier.\n\n<!-- {suggested_energy_en} {suggested_power_en} -->",
         "data": {
           "scope": "Électricité mesurée",
           "energy": "Compteur de consommation générale (kWh)",
@@ -204,16 +209,17 @@
           "confirm": "Je confirme que ces capteurs mesurent la consommation indiquée et ne dépendent pas d’Eleconomy."
         },
         "data_description": {
-          "confirm": "Cette vérification évite d’utiliser une mesure qui correspond à autre chose ou de compter deux fois la même énergie."
+          "confirm": "Confirmez que les capteurs mesurent bien le périmètre choisi. La puissance en VA ne convient pas."
         }
       },
       "equipment": {
         "title": "Équipements (facultatif)",
-        "description": "Énergie : **{detected}** équipement(s) détecté(s), **{compatible}** sélectionnable(s). Vous pouvez choisir des équipements, tous les sélectionner, les ajouter manuellement ou continuer sans en choisir. Les sous-compteurs déclarés dans Énergie sont exclus de la liste d’import, et les appareils ne s’ajoutent pas à la consommation générale. Sélectionnez les capteurs de chaque appareil, pas le compteur général.",
+        "description": "Énergie : **{detected}** détectés, **{compatible}** sélectionnables. Cochez les équipements voulus ou ajoutez leurs capteurs manuellement. Les actions « tout » s’appliquent en validant cette page.",
         "data": {
           "from_energy": "Équipements déjà configurés dans Énergie",
           "select_all": "Sélectionner tous les équipements compatibles",
-          "equipment": "Choisir des équipements manuellement"
+          "equipment": "Choisir des équipements manuellement",
+          "clear_all": "Tout désélectionner"
         }
       },
       "contract": {
@@ -225,7 +231,7 @@
       },
       "period_states": {
         "title": "Associer les états aux tarifs",
-        "description": "Pour **{period}**, saisissez les états exacts envoyés par le capteur, un par ligne. Les suggestions proviennent uniquement des états observés ou annoncés par l’entité. Vérifiez-les et laissez vide ce que vous ne reconnaissez pas. Exemple : `HEURE PLEINE`.",
+        "description": "**{period}** — état actuel : **{observed}**. Associez les états exacts, un par ligne. Exemple : `HC..` dans Heures creuses. Ne devinez pas la signification d’un nombre (NTARF).",
         "data": {
           "state_base": "État : Base",
           "state_hp": "État : Heures pleines",
@@ -236,52 +242,64 @@
           "state_white_hc": "État : Blanc HC",
           "state_red_hp": "État : Rouge HP",
           "state_red_hc": "État : Rouge HC",
-          "change_period_source": "Revenir au choix de la source"
+          "change_period_source": "Revenir au choix de la source",
+          "edit_aliases": "Saisir plusieurs états pour une catégorie"
         }
       },
       "initial_prices_base": {
         "title": "Tarifs et abonnement : Tarif unique — Base",
-        "description": "Vous pouvez passer cette étape : un prix manquant reste inconnu. Pour ajouter un barème, indiquez le fournisseur, la date d’application et confirmez les prix toutes taxes comprises. Saisissez les décimales avec un point ou une virgule.",
+        "description": "Tout est facultatif. Pour un barème, renseignez fournisseur, date et montants TTC. L’abonnement est la part fixe du contrat. La mensualité est le prélèvement du fournisseur, pas votre budget personnel. Sans prix, le coût des périodes concernées reste inconnu. Sans mensualité, le calcul basé sur les prélèvements est indisponible. Le premier jour du cycle suivant n’appartient pas au cycle saisi.",
         "data": {
           "effective": "Date d’effet",
           "supplier": "Fournisseur",
-          "monthly_subscription": "Abonnement mensuel TTC (€)",
           "confirm_ttc": "Je confirme que les montants sont TTC et applicables à cette date",
-          "eur_base": "Base TTC (€/kWh)"
+          "eur_base": "Prix du kWh en Base TTC (€)",
+          "supplier_monthly": "Mensualité prélevée par le fournisseur (€)",
+          "cycle_start": "Début du cycle facturé",
+          "cycle_end": "Premier jour du cycle suivant",
+          "subscription_period": "Périodicité du fixe",
+          "subscription_amount": "Prix fixe de l’abonnement TTC (€)"
         }
       },
       "initial_prices_hphc": {
         "title": "Tarifs et abonnement : Heures pleines / heures creuses",
-        "description": "Vous pouvez passer cette étape : un prix manquant reste inconnu. Pour ajouter un barème, indiquez le fournisseur, la date d’application et confirmez les prix toutes taxes comprises. Saisissez les décimales avec un point ou une virgule. Ajoutez une ligne par plage. Une plage peut traverser minuit.",
+        "description": "Tout est facultatif. Pour un barème, renseignez fournisseur, date et montants TTC. L’abonnement est la part fixe du contrat. La mensualité est le prélèvement du fournisseur, pas votre budget personnel. Sans prix, le coût des périodes concernées reste inconnu. Sans mensualité, le calcul basé sur les prélèvements est indisponible. Le premier jour du cycle suivant n’appartient pas au cycle saisi.",
         "data": {
           "effective": "Date d’effet",
           "supplier": "Fournisseur",
-          "monthly_subscription": "Abonnement mensuel TTC (€)",
           "confirm_ttc": "Je confirme les montants TTC et la date d’effet",
-          "eur_hp": "HP TTC (€/kWh)",
-          "eur_hc": "HC TTC (€/kWh)",
-          "hc": "Plages d’heures creuses"
+          "eur_hp": "Prix du kWh en heures pleines TTC (€)",
+          "eur_hc": "Prix du kWh en heures creuses TTC (€)",
+          "supplier_monthly": "Mensualité prélevée par le fournisseur (€)",
+          "cycle_start": "Début du cycle facturé",
+          "cycle_end": "Premier jour du cycle suivant",
+          "subscription_period": "Périodicité du fixe",
+          "subscription_amount": "Prix fixe de l’abonnement TTC (€)"
         }
       },
       "initial_prices_tempo": {
         "title": "Tarifs et abonnement : Tempo",
-        "description": "Vous pouvez passer cette étape : un prix manquant reste inconnu. Pour ajouter un barème, indiquez le fournisseur, la date d’application et confirmez les prix toutes taxes comprises. Saisissez les décimales avec un point ou une virgule.",
+        "description": "Tout est facultatif. Pour un barème, renseignez fournisseur, date et montants TTC. L’abonnement est la part fixe du contrat. La mensualité est le prélèvement du fournisseur, pas votre budget personnel. Sans prix, le coût des périodes concernées reste inconnu. Sans mensualité, le calcul basé sur les prélèvements est indisponible. Le premier jour du cycle suivant n’appartient pas au cycle saisi.",
         "data": {
           "effective": "Date d’effet",
           "supplier": "Fournisseur",
-          "monthly_subscription": "Abonnement mensuel TTC (€)",
           "confirm_ttc": "Je confirme les montants TTC et la date d’effet",
-          "eur_blue_hp": "Bleu HP TTC (€/kWh)",
-          "eur_blue_hc": "Bleu HC TTC (€/kWh)",
-          "eur_white_hp": "Blanc HP TTC (€/kWh)",
-          "eur_white_hc": "Blanc HC TTC (€/kWh)",
-          "eur_red_hp": "Rouge HP TTC (€/kWh)",
-          "eur_red_hc": "Rouge HC TTC (€/kWh)"
+          "eur_blue_hp": "Prix du kWh en Bleu, heures pleines TTC (€)",
+          "eur_blue_hc": "Prix du kWh en Bleu, heures creuses TTC (€)",
+          "eur_white_hp": "Prix du kWh en Blanc, heures pleines TTC (€)",
+          "eur_white_hc": "Prix du kWh en Blanc, heures creuses TTC (€)",
+          "eur_red_hp": "Prix du kWh en Rouge, heures pleines TTC (€)",
+          "eur_red_hc": "Prix du kWh en Rouge, heures creuses TTC (€)",
+          "supplier_monthly": "Mensualité prélevée par le fournisseur (€)",
+          "cycle_start": "Début du cycle facturé",
+          "cycle_end": "Premier jour du cycle suivant",
+          "subscription_period": "Périodicité du fixe",
+          "subscription_amount": "Prix fixe de l’abonnement TTC (€)"
         }
       },
       "extras": {
         "title": "Informations complémentaires",
-        "description": "Tout est facultatif. Les mesures de comparaison doivent couvrir le même périmètre que la consommation générale. Elles ne s’ajoutent pas au total. Les mesures de comparaison couvrent la même consommation que le compteur général. Un équipement mesure seulement sa propre consommation : il ne s’ajoute pas au total.",
+        "description": "Le budget est votre objectif personnel de dépenses. Une température extérieure sert à comparer les périodes météo. Les capteurs de comparaison mesurent le même périmètre que le compteur général et ne s’ajoutent jamais à son total. Tout est facultatif.\n\nÀ vérifier : température extérieure {outdoor} ; comparaisons {comparisons_suggested}. Sans budget, aucun objectif personnel n’est suivi.",
         "data": {
           "temperature": "Température extérieure",
           "comparisons": "Autres mesures pour comparaison",
@@ -290,86 +308,151 @@
       },
       "review_local_grid_import_base": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Local\n- Électricité mesurée : Électricité achetée au réseau\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Tarif unique — Base\n- Base : {price_base_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\n<!-- {energy_en} | {power_en} | {price_base_en} | {subscription_en} | {date_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_local_grid_import_hphc": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Local\n- Électricité mesurée : Électricité achetée au réseau\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Heures pleines / heures creuses\n- Heures pleines : {price_hp_fr}\n- Heures creuses : {price_hc_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n- Heures creuses : {hours_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\n<!-- {energy_en} | {power_en} | {price_hp_en} | {price_hc_en} | {subscription_en} | {date_en} | {hours_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_local_grid_import_tempo": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Local\n- Électricité mesurée : Électricité achetée au réseau\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Tempo\n- Bleu HP : {price_blue_hp_fr}\n- Bleu HC : {price_blue_hc_fr}\n- Blanc HP : {price_white_hp_fr}\n- Blanc HC : {price_white_hc_fr}\n- Rouge HP : {price_red_hp_fr}\n- Rouge HC : {price_red_hc_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\n<!-- {energy_en} | {power_en} | {price_blue_hp_en} | {price_blue_hc_en} | {price_white_hp_en} | {price_white_hc_en} | {price_red_hp_en} | {price_red_hc_en} | {subscription_en} | {date_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_local_site_load_base": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Local\n- Électricité mesurée : Consommation totale du logement\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Tarif unique — Base\n- Base : {price_base_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\n<!-- {energy_en} | {power_en} | {price_base_en} | {subscription_en} | {date_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_local_site_load_hphc": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Local\n- Électricité mesurée : Consommation totale du logement\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Heures pleines / heures creuses\n- Heures pleines : {price_hp_fr}\n- Heures creuses : {price_hc_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n- Heures creuses : {hours_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\n<!-- {energy_en} | {power_en} | {price_hp_en} | {price_hc_en} | {subscription_en} | {date_en} | {hours_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_local_site_load_tempo": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Local\n- Électricité mesurée : Consommation totale du logement\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Tempo\n- Bleu HP : {price_blue_hp_fr}\n- Bleu HC : {price_blue_hc_fr}\n- Blanc HP : {price_white_hp_fr}\n- Blanc HC : {price_white_hc_fr}\n- Rouge HP : {price_red_hp_fr}\n- Rouge HC : {price_red_hc_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\n<!-- {energy_en} | {power_en} | {price_blue_hp_en} | {price_blue_hc_en} | {price_white_hp_en} | {price_white_hc_en} | {price_red_hp_en} | {price_red_hc_en} | {subscription_en} | {date_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_enedis_grid_import_base": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Enedis (expérimental)\n- Électricité mesurée : Électricité achetée au réseau\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Tarif unique — Base\n- Base : {price_base_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\nIl reste à autoriser la passerelle Enedis.\n\n<!-- {energy_en} | {power_en} | {price_base_en} | {subscription_en} | {date_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_enedis_grid_import_hphc": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Enedis (expérimental)\n- Électricité mesurée : Électricité achetée au réseau\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Heures pleines / heures creuses\n- Heures pleines : {price_hp_fr}\n- Heures creuses : {price_hc_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n- Heures creuses : {hours_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\nIl reste à autoriser la passerelle Enedis.\n\n<!-- {energy_en} | {power_en} | {price_hp_en} | {price_hc_en} | {subscription_en} | {date_en} | {hours_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_enedis_grid_import_tempo": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Enedis (expérimental)\n- Électricité mesurée : Électricité achetée au réseau\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Tempo\n- Bleu HP : {price_blue_hp_fr}\n- Bleu HC : {price_blue_hc_fr}\n- Blanc HP : {price_white_hp_fr}\n- Blanc HC : {price_white_hc_fr}\n- Rouge HP : {price_red_hp_fr}\n- Rouge HC : {price_red_hc_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\nIl reste à autoriser la passerelle Enedis.\n\n<!-- {energy_en} | {power_en} | {price_blue_hp_en} | {price_blue_hc_en} | {price_white_hp_en} | {price_white_hc_en} | {price_red_hp_en} | {price_red_hc_en} | {subscription_en} | {date_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_hybrid_grid_import_base": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Hybride (expérimental)\n- Électricité mesurée : Électricité achetée au réseau\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Tarif unique — Base\n- Base : {price_base_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\nIl reste à autoriser la passerelle Enedis.\n\n<!-- {energy_en} | {power_en} | {price_base_en} | {subscription_en} | {date_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_hybrid_grid_import_hphc": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Hybride (expérimental)\n- Électricité mesurée : Électricité achetée au réseau\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Heures pleines / heures creuses\n- Heures pleines : {price_hp_fr}\n- Heures creuses : {price_hc_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n- Heures creuses : {hours_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\nIl reste à autoriser la passerelle Enedis.\n\n<!-- {energy_en} | {power_en} | {price_hp_en} | {price_hc_en} | {subscription_en} | {date_en} | {hours_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_hybrid_grid_import_tempo": {
         "title": "Récapitulatif",
-        "description": "**Collecte**\n- Mode : Hybride (expérimental)\n- Électricité mesurée : Électricité achetée au réseau\n- Compteur général : {energy_fr}\n- Puissance instantanée : {power_fr}\n- Équipements sélectionnés : {equipment}\n\n**Contrat et prix TTC**\n- Régime : Tempo\n- Bleu HP : {price_blue_hp_fr}\n- Bleu HC : {price_blue_hc_fr}\n- Blanc HP : {price_white_hp_fr}\n- Blanc HC : {price_white_hc_fr}\n- Rouge HP : {price_red_hp_fr}\n- Rouge HC : {price_red_hc_fr}\n- Abonnement mensuel : {subscription_fr}\n- Date d’application : {date_fr}\n\n**Informations facultatives**\n- Budget : {budget_fr}\n- Mesures de comparaison : {comparisons}\n- Température extérieure : {temperature_fr}\n\nIl reste à autoriser la passerelle Enedis.\n\n<!-- {energy_en} | {power_en} | {price_blue_hp_en} | {price_blue_hc_en} | {price_white_hp_en} | {price_white_hc_en} | {price_red_hp_en} | {price_red_hc_en} | {subscription_en} | {date_en} | {budget_en} | {temperature_en} -->",
+        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
+        }
+      },
+      "connection": {
+        "title": "Passerelle Enedis (expérimentale)",
+        "description": "Suivez les instructions de [MyElectricalData V2](https://www.v2.myelectricaldata.fr/) ou de [Conso API](https://conso.boris.sh/) pour autoriser l’accès. Aucun appel n’est effectué ici. La connexion sera vérifiée après création. Pour un fichier ponctuel, utilisez l’import dans Historique, même en mode Local.",
+        "data": {
+          "gateway": "Passerelle",
+          "meter": "Compteur (PRM de 14 chiffres)",
+          "bearer": "Secret client MED ou jeton personnel Conso API",
+          "remote_history": "Historique maximal en jours (0 = maximum de la passerelle)",
+          "consent": "J’autorise cette passerelle et confirme que la source réseau locale, si configurée, mesure le même compteur"
+        }
+      },
+      "period_confirm": {
+        "title": "Confirmer les correspondances",
+        "description": "**{period}** — état actuel : {observed}. Les correspondances ci-dessous sont celles reconnues. Les tirets ne sont pas des états.\n\n- Heures pleines: {map_hp}\n- Heures creuses: {map_hc}\n- Bleu HP: {map_blue_hp}\n- Bleu HC: {map_blue_hc}\n- Blanc HP: {map_white_hp}\n- Blanc HC: {map_white_hc}\n- Rouge HP: {map_red_hp}\n- Rouge HC: {map_red_hc}",
+        "data": {
+          "mapping_action": "Correspondances proposées"
+        }
+      },
+      "calendar_kind": {
+        "title": "Calendrier des heures creuses",
+        "description": "Recopiez les horaires de votre contrat. Pour les deux saisons, chaque période se termine au début de la suivante.",
+        "data": {
+          "calendar_kind": "Type de calendrier"
+        }
+      },
+      "offpeak_daily": {
+        "title": "Plages quotidiennes",
+        "description": "Ajoutez une ligne par plage, même si elle traverse minuit. Le total nominal par période apparaît dans le récapitulatif.\n\nLa référence HP/HC résidentielle française est de 8 h par jour. Il s’agit d’une durée nominale, pas du temps écoulé les jours de changement d’heure. Validez pour calculer le total. **Durée nominale par période : {nominal}.**",
+        "data": {
+          "hc": "Plages d’heures creuses",
+          "confirm_unusual": "Je confirme que cette durée inhabituelle correspond à mon contrat",
+          "preview_hours": "Calculer le total sans quitter cette étape"
+        }
+      },
+      "offpeak_summer_winter": {
+        "title": "Plages d’été et d’hiver",
+        "description": "Le 1er avril et le 1er novembre sont des propositions Enedis, modifiables selon votre contrat. Seuls le mois et le jour sont utilisés. Ajoutez une ligne par plage, même si elle traverse minuit. Le total nominal par période apparaît dans le récapitulatif. Ne saisissez une heure de bascule que si vous la connaissez. Sans heure confirmée, les plages en désaccord le jour de la bascule restent indéterminées, sauf observation tarifaire exploitable.\n\nLa référence HP/HC résidentielle française est de 8 h par jour. Il s’agit d’une durée nominale, pas du temps écoulé les jours de changement d’heure. Validez pour calculer le total. **Durée nominale par période : {nominal}.**",
+        "data": {
+          "summer": "Début de l’été",
+          "summer_hours": "Plages d’été",
+          "winter": "Début de l’hiver",
+          "winter_hours": "Plages d’hiver",
+          "season_transition": "Heure locale de bascule (facultative)",
+          "confirm_unusual": "Je confirme que cette durée inhabituelle correspond à mon contrat",
+          "preview_hours": "Calculer le total sans quitter cette étape"
+        }
+      },
+      "offpeak_custom": {
+        "title": "Périodes personnalisées",
+        "description": "Ajoutez une ligne par plage, même si elle traverse minuit. Le total nominal par période apparaît dans le récapitulatif. Ne saisissez une heure de bascule que si vous la connaissez. Sans heure confirmée, les plages en désaccord le jour de la bascule restent indéterminées, sauf observation tarifaire exploitable.\n\nLa référence HP/HC résidentielle française est de 8 h par jour. Il s’agit d’une durée nominale, pas du temps écoulé les jours de changement d’heure. Validez pour calculer le total. **Durée nominale par période : {nominal}.**",
+        "data": {
+          "seasons": "Périodes et plages",
+          "season_transition": "Heure locale de bascule (facultative)",
+          "confirm_unusual": "Je confirme que cette durée inhabituelle correspond à mon contrat",
+          "preview_hours": "Calculer le total sans quitter cette étape"
+        }
+      },
+      "history": {
+        "title": "Récupérer l’historique Home Assistant",
+        "description": "Dernière statistique détectée par source : **{available}**. Non détectées ou incompatibles : **{unavailable}**. La première mesure et la continuité ne sont pas établies. La période réellement importable dépend aussi de l’identité du capteur.",
+        "data": {
+          "history_range": "Étendue à importer",
+          "history_start": "Date personnalisée"
         }
       }
     },
@@ -392,7 +475,12 @@
       "retention_gap": "La rétention brute doit couvrir le retard maximal d’une mesure.",
       "legacy_multiline": "Cette catégorie contient un ancien état avec un saut de ligne. Laissez ce champ inchangé.",
       "energy_unavailable": "Les préférences Énergie n’ont pas pu être lues. Vous pouvez choisir les équipements manuellement.",
-      "separate_finance_edit": "Rien n’a été enregistré. Validez d’abord les sources ou les réglages seuls, puis le barème dans Configurer → Contrat, tarifs et budget."
+      "separate_finance_edit": "Rien n’a été enregistré. Validez d’abord les sources ou les réglages seuls, puis le barème dans Configurer → Contrat, tarifs et budget.",
+      "scope_changed": "Le nouveau mode suit le réseau. Resélectionnez les capteurs de soutirage : ceux du logement n’ont pas été repris.",
+      "offpeak_source": "Choisissez un capteur pour les méthodes automatiques, ou retirez-le pour les méthodes sans capteur.",
+      "invalid_calendar": "Ajoutez des plages valides sans recouvrement. Les dates de début doivent être distinctes, hors 29 février.",
+      "invalid_history_range": "Choisissez une date antérieure à aujourd’hui pour la période personnalisée.",
+      "unusual_hours": "Une durée diffère de 8 h par jour. Vérifiez les plages avant de confirmer."
     },
     "abort": {
       "already_configured": "Eleconomy est déjà configuré.",
@@ -410,7 +498,9 @@
           "equipment_only": "Équipements",
           "tariff_sources": "Sources tarifaires",
           "finance_only": "Contrat, tarifs et budget",
-          "advanced_only": "Réglages avancés"
+          "advanced_only": "Réglages avancés",
+          "history_only": "Récupération historique Home Assistant",
+          "connect_existing": "Ajouter Enedis à cette installation"
         }
       },
       "tariffs": {
@@ -479,7 +569,7 @@
           "offer": "Offre",
           "effective": "Date d’effet",
           "contract_end": "Fin de contrat (exclue)",
-          "monthly_subscription": "Abonnement mensuel TTC (€)",
+          "monthly_subscription": "Abonnement fixe mensuel TTC (€)",
           "confirm_ttc": "Je confirme les montants TTC et la date d’effet",
           "correct_contract": "Corriger la version à cette date d’effet exacte",
           "allow_unknown": "Accepter des prix ou un abonnement inconnus",
@@ -488,7 +578,8 @@
           "payment_plan": "Cycle de facturation et paiements",
           "budget": "Budget mensuel (€)",
           "equipment_graph": "Pièces, catégories et sous-compteurs",
-          "save_sources_only": "Enregistrer seulement les sources et réglages, sans nouveau barème"
+          "save_sources_only": "Enregistrer seulement les sources et réglages, sans nouveau barème",
+          "annual_subscription": "Abonnement fixe annuel TTC (€)"
         }
       },
       "finance_hphc": {
@@ -507,7 +598,7 @@
           "offer": "Offre",
           "effective": "Date d’effet",
           "contract_end": "Fin de contrat (exclue)",
-          "monthly_subscription": "Abonnement mensuel TTC (€)",
+          "monthly_subscription": "Abonnement fixe mensuel TTC (€)",
           "confirm_ttc": "Je confirme les montants TTC et la date d’effet",
           "correct_contract": "Corriger la version à cette date d’effet exacte",
           "allow_unknown": "Accepter des prix, plages ou un abonnement inconnus",
@@ -523,7 +614,9 @@
           "save_sources_only": "Enregistrer seulement les sources et réglages, sans nouveau barème",
           "load_hours": "Charger les plages existantes à cette date",
           "clear_hours": "Effacer le calendrier existant à cette date",
-          "remove_contract_end": "Supprimer la date de fin du contrat"
+          "remove_contract_end": "Supprimer la date de fin du contrat",
+          "annual_subscription": "Abonnement fixe annuel TTC (€)",
+          "season_transition": "Heure locale de bascule (facultative)"
         }
       },
       "finance_tempo": {
@@ -538,7 +631,7 @@
           "offer": "Offre",
           "effective": "Date d’effet",
           "contract_end": "Fin de contrat (exclue)",
-          "monthly_subscription": "Abonnement mensuel TTC (€)",
+          "monthly_subscription": "Abonnement fixe mensuel TTC (€)",
           "confirm_ttc": "Je confirme les montants TTC et la date d’effet",
           "correct_contract": "Corriger la version à cette date d’effet exacte",
           "allow_unknown": "Accepter des prix ou un abonnement inconnus",
@@ -559,7 +652,8 @@
           "payment_plan": "Cycle de facturation et paiements",
           "budget": "Budget mensuel (€)",
           "equipment_graph": "Pièces, catégories et sous-compteurs",
-          "save_sources_only": "Enregistrer seulement les sources et réglages, sans nouveau barème"
+          "save_sources_only": "Enregistrer seulement les sources et réglages, sans nouveau barème",
+          "annual_subscription": "Abonnement fixe annuel TTC (€)"
         }
       },
       "source_details": {
@@ -588,16 +682,17 @@
       },
       "equipment_only": {
         "title": "Équipements (facultatif)",
-        "description": "Énergie : **{detected}** équipement(s) détecté(s), **{compatible}** sélectionnable(s). Vous pouvez choisir des équipements, tous les sélectionner, les ajouter manuellement ou continuer sans en choisir. Les sous-compteurs déclarés dans Énergie sont exclus de la liste d’import, et les appareils ne s’ajoutent pas à la consommation générale.",
+        "description": "Énergie : **{detected}** détectés, **{compatible}** sélectionnables. Cochez les équipements voulus ou ajoutez leurs capteurs manuellement. Les actions « tout » s’appliquent en validant cette page.",
         "data": {
           "from_energy": "Équipements déjà configurés dans Énergie",
           "select_all": "Sélectionner tous les équipements compatibles",
-          "equipment": "Choisir des équipements manuellement"
+          "equipment": "Choisir des équipements manuellement",
+          "clear_all": "Tout désélectionner"
         }
       },
       "period_states": {
         "title": "Associer les états aux tarifs",
-        "description": "Pour **{period}**, saisissez les états exacts envoyés par le capteur, un par ligne. Les suggestions proviennent uniquement des états observés ou annoncés par l’entité. Vérifiez-les et laissez vide ce que vous ne reconnaissez pas. Exemple : `HEURE PLEINE`.",
+        "description": "**{period}** — état actuel : **{observed}**. Associez les états exacts, un par ligne. Exemple : `HC..` dans Heures creuses. Ne devinez pas la signification d’un nombre (NTARF).",
         "data": {
           "state_base": "État : Base",
           "state_hp": "État : Heures pleines",
@@ -609,6 +704,14 @@
           "state_red_hp": "État : Rouge HP",
           "state_red_hc": "État : Rouge HC",
           "change_period_source": "Revenir au choix de la source"
+        }
+      },
+      "history_only": {
+        "title": "Récupérer l’historique Home Assistant",
+        "description": "Dernière statistique détectée par source : **{available}**. Non détectées ou incompatibles : **{unavailable}**. La première mesure et la continuité ne sont pas établies. La période réellement importable dépend aussi de l’identité du capteur.\n\nDernière demande : **{done}/{total}** jours-source parcourus ; **{covered}** avec des intervalles, **{missing}** sans intervalle, **{unsupported}** sources/segments non exploitables. Actualisez dans Fiabilité.",
+        "data": {
+          "history_range": "Étendue à importer",
+          "history_start": "Date personnalisée"
         }
       }
     },
@@ -631,7 +734,11 @@
       "retention_gap": "La rétention brute doit couvrir le retard maximal d’une mesure.",
       "legacy_multiline": "Cette catégorie contient un ancien état avec un saut de ligne. Laissez ce champ inchangé.",
       "energy_unavailable": "Les préférences Énergie n’ont pas pu être lues. Vous pouvez choisir les équipements manuellement.",
-      "separate_finance_edit": "Rien n’a été enregistré. Validez d’abord les sources ou les réglages seuls, puis le barème dans Configurer → Contrat, tarifs et budget."
+      "separate_finance_edit": "Rien n’a été enregistré. Validez d’abord les sources ou les réglages seuls, puis le barème dans Configurer → Contrat, tarifs et budget.",
+      "scope_changed": "Le nouveau mode suit le réseau. Resélectionnez les capteurs de soutirage : ceux du logement n’ont pas été repris.",
+      "offpeak_source": "Choisissez un capteur pour les méthodes automatiques, ou retirez-le pour les méthodes sans capteur.",
+      "invalid_calendar": "Ajoutez des plages valides sans recouvrement. Les dates de début doivent être distinctes, hors 29 février.",
+      "invalid_history_range": "Choisissez une date antérieure à aujourd’hui pour la période personnalisée."
     },
     "abort": {
       "not_admin": "Un accès administrateur est nécessaire.",
@@ -667,13 +774,17 @@
     },
     "review_action": {
       "options": {
-        "create": "Confirmer",
+        "create": "Créer l’intégration",
         "mode": "Modifier le mode",
         "general": "Modifier la consommation générale",
         "equipment": "Modifier les équipements",
         "contract": "Modifier le contrat ou les sources tarifaires",
         "prices": "Modifier les prix",
-        "extras": "Modifier les informations complémentaires"
+        "extras": "Modifier les informations complémentaires",
+        "connection": "Connexion Enedis",
+        "tariff_sources": "Sources tarifaires",
+        "calendar": "Calendrier heures creuses",
+        "history": "Récupération historique"
       }
     },
     "payment_plan": {
@@ -781,6 +892,43 @@
           "name": "Fin",
           "overview_label": "Jusqu’à {value}"
         }
+      }
+    },
+    "offpeak_method": {
+      "options": {
+        "auto": "Capteur de tarif actif",
+        "manual": "Horaires manuels",
+        "both": "Capteur et horaires manuels",
+        "none": "Pas maintenant"
+      }
+    },
+    "calendar_kind": {
+      "options": {
+        "daily": "Identiques toute l’année",
+        "summer_winter": "Saisons été / hiver",
+        "custom": "Périodes personnalisées",
+        "defer": "Je ne connais pas mes plages — continuer sans horaires manuels"
+      }
+    },
+    "mapping_action": {
+      "options": {
+        "confirm": "Confirmer",
+        "edit": "Modifier"
+      }
+    },
+    "history_range": {
+      "options": {
+        "none": "Ne rien importer",
+        "all": "Tout l’historique disponible",
+        "year": "Les douze derniers mois",
+        "quarter": "Les trois derniers mois",
+        "custom": "Depuis une date personnalisée"
+      }
+    },
+    "subscription_period": {
+      "options": {
+        "monthly": "Mensuelle",
+        "annual": "Annuelle"
       }
     }
   },

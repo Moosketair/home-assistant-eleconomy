@@ -11,7 +11,7 @@ import secrets
 from datetime import datetime
 from decimal import Decimal
 
-from .curves import Interval, local_stamp, normalize, quantity
+from .curves import Interval, WIRE_CLOCK, local_stamp, normalize, quantity
 from .evidence import catalog_from
 from .model import TEMPO_ZONE, day_at
 from .remote_curves import digest, store_curves
@@ -25,6 +25,8 @@ METER = re.compile(r"[0-9]{14}")
 DECIMAL = re.compile(r"[0-9]{1,10}(?:[.,][0-9]{1,9})?")
 DAILY = ("Date", "Valeur (en kWh)")
 CURVE = ("Début", "Fin", "Valeur (en kW)")
+DOWNLOADER = ("debut", "fin", "kW")
+DOWNLOADER_NAME = re.compile(r"historique_conso_([0-9]{14})_[0-9]{4}-[0-9]{2}-[0-9]{2}\.csv")
 FR_DATE = re.compile(r"[0-9]{2}/[0-9]{2}/[0-9]{4}")
 FR_CLOCK = re.compile(FR_DATE.pattern + r" [0-9]{2}:[0-9]{2}:[0-9]{2}(?:[+-][0-9]{2}:[0-9]{2})?")
 
@@ -44,7 +46,13 @@ def _clock(text):
     return local_stamp(clock)
 
 
-def _decode(encoded, today):
+def _downloader_clock(text):
+    if not WIRE_CLOCK.fullmatch(text):
+        raise ValueError("Invalid Conso Downloader timestamp")
+    return local_stamp(datetime.fromisoformat(text))
+
+
+def _decode(encoded, today, name=None):
     if not 0 < len(encoded) <= MAX_ENCODED:
         raise ValueError("CSV size")
     content = base64.b64decode(encoded, validate=True)
@@ -66,9 +74,17 @@ def _decode(encoded, today):
     # PRM only in the Eleconomy extension (never advertised as a native export).
     has_meter = bool(header) and header[-1] == "PRM"
     fmt = header[:-1] if has_meter else header
-    if fmt not in (DAILY, CURVE):
+    if fmt not in (DAILY, CURVE, DOWNLOADER):
         raise ValueError("CSV format not recognized")
     meter = None
+    if fmt == DOWNLOADER:
+        # The producer's payload header is identical for production and
+        # consumption. Require its original consumption filename and PRM.
+        original = DOWNLOADER_NAME.fullmatch(name or "")
+        if original is None or has_meter or sep != ";" or encoding != "UTF-8":
+            raise ValueError("Expected the original consumption CSV")
+        datetime.strptime(name[-14:-4], "%Y-%m-%d")
+        meter = original[1]
     rows = {}
     intervals = []
     count = 0
@@ -89,10 +105,11 @@ def _decode(encoded, today):
                 raise ValueError("Conflicting CSV days")
             rows[day] = val
         else:
-            intervals.append(Interval.average_power(
-                _clock(row[0]), _clock(row[1]),
-                _number(row[2]), "kW", "unqualified",
-            ))
+            clock = _downloader_clock if fmt == DOWNLOADER else _clock
+            start, end = clock(row[0]), clock(row[1])
+            if fmt == DOWNLOADER and end-start != 30*60*1_000_000:
+                raise ValueError("Conso Downloader expects physical half-hours")
+            intervals.append(Interval.average_power(start, end, _number(row[2]), "kW", "unqualified"))
     if intervals:
         days = normalize(intervals)
         rows = {r.day: r for r in days}
@@ -147,14 +164,16 @@ class FileImport:
     def __init__(self):
         self._key = secrets.token_bytes(32)
 
-    def run(self, store, encoded, meter, configured, now, owner, receipt=None):
+    def run(self, store, encoded, meter, configured, now, owner, receipt=None, filename=None):
         if store.zone != TEMPO_ZONE or not METER.fullmatch(meter) or configured not in (None, meter):
             raise ValueError("File meter or scope incompatible")
-        fmt, declared, rows, duplicates, fingerprint, encoding = _decode(encoded, day_at(now, store.zone))
+        fmt, declared, rows, duplicates, fingerprint, encoding = _decode(encoded, day_at(now, store.zone), filename)
         if declared is not None and declared != meter:
             raise ValueError("File meter differs")
         kind = "daily" if fmt == DAILY else "curve"
-        identity = "file_prm_matches" if declared else "user_attestation"
+        # A filename can be renamed; it is not an identifier embedded in the
+        # data. Keep SQLite v10's user-attested classification.
+        identity = "file_prm_matches" if declared and fmt != DOWNLOADER else "user_attestation"
         resolution = [p.end-p.start for r in rows.values() for p in r.intervals] if kind == "curve" else []
         with store.transaction(write=receipt is not None) as db:
             salt = store._setting(db, "remote_salt")
@@ -163,7 +182,7 @@ class FileImport:
                 raise ValueError("History meter differs")
             decisions, snapshot = _plan(db, rows, kind)
             # Compare exactly what was previewed, not just the aggregate counts.
-            basis = json.dumps([fingerprint, owner, meter, configured, bound, snapshot,
+            basis = json.dumps([fingerprint, identity, owner, meter, configured, bound, snapshot,
                                 db.execute("SELECT count(*) FROM contract_revisions").fetchone()[0],
                                 db.execute("SELECT count(*) FROM tempo_revisions").fetchone()[0]],
                                separators=(",", ":")).encode()
@@ -174,6 +193,7 @@ class FileImport:
 
             result = {
                 "kind": kind, "first": min(rows).isoformat(), "last": max(rows).isoformat(),
+                "format": "conso_downloader" if fmt == DOWNLOADER else "enedis_table",
                 "days": len(rows), "gaps": (max(rows)-min(rows)).days+1-len(rows),
                 "intervals": 0 if kind == "daily" else sum(len(day.intervals) for day in rows.values()),
                 "partial_days": 0 if kind == "daily" else sum(not day.complete for day in rows.values()),

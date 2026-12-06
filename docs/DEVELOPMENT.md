@@ -27,6 +27,8 @@ Download the exact `0.1.0-beta.1` source ZIP from its GitHub tag before isolatio
 
 Add `--finance-crash` to also exercise recovery after an abrupt stop of a **separate disposable Core process**. It verifies that a mixed rate and budget edit is rejected without writes and that a rate-only commit survives a stop immediately after SQLite commits, without a duplicate revision or a budget change.
 
+For beta.2 to beta.3, pass `--beta2` with the exact beta.2 tag ZIP (`home-assistant-eleconomy-0.1.0-beta.2` as the archive's top-level directory). Check the entry ID, configuration, local epochs, separate gateway credentials, SQLite v10 and stored revisions before and after replacing the component. Use `python tests/benchmark_history.py /absolute/path/to/new-directory` to measure the SQLite write and consolidation part of a 33-source, three-year history replay separately from Recorder. With the HA test environment and loopback isolation, run `python -m pytest -q -s tests/benchmark_recorder.py` to reproduce the end-to-end Recorder run with 17 sensors and the same number of days.
+
 The separate Container qualification of manual installation and backup recovery was run on disposable instances; it is not part of this CI or included as an automated recipe in this repository. [Compatibility](HA-COMPATIBILITY.md) describes the results and limits, and the [recovery guide](SAUVEGARDE.md) describes the user procedures.
 
 See the [architecture notes](ARCHITECTURE.md), [compatibility](HA-COMPATIBILITY.md), and [licenses and notices](../THIRD-PARTY-NOTICES.md).

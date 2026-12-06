@@ -36,7 +36,7 @@ def finance_input(hass, zone, now, form, selected, sources, ident, *, preserved_
     for key, value in form.items():
         if value in (None, "") or (key == "budget" and value == saved_budget):
             continue
-        if key.startswith("eur_") or key in ("monthly_subscription", "budget"):
+        if key.startswith("eur_") or key in ("monthly_subscription", "annual_subscription", "budget"):
             form[key] = money(value)
     regime, scope = selected["regime"], selected["scope"]
     command = {"id": ident}
@@ -72,7 +72,8 @@ def finance_input(hass, zone, now, form, selected, sources, ident, *, preserved_
         if any(price is None for price in prices.values()) and not form.get("allow_unknown"):
             raise ValueError("Incomplete price grid")
         monthly = form.get("monthly_subscription")
-        if monthly in (None, "") and not form.get("allow_unknown"):
+        annual = form.get("annual_subscription")
+        if monthly in (None, "") and annual in (None, "") and not form.get("allow_unknown"):
             raise ValueError("Monthly subscription not supplied")
         payload = {
             "supplier": form["supplier"], "offer": form.get("offer", ""),
@@ -80,8 +81,14 @@ def finance_input(hass, zone, now, form, selected, sources, ident, *, preserved_
             "prices": prices, "price_origins": origins,
             "end": effective_at(form["contract_end"], zone) if form.get("contract_end") else preserved_end,
         }
+        if annual not in (None, ""):
+            payload["annual"] = str(amount(annual, 12_000_000))
         if regime == "hphc":
             payload.update(hc=form.get("hc"), seasons=object_field(form.get("seasons")))
+            if "season_transition" in form:
+                payload["season_transition"] = form["season_transition"]
+            if form.get("season_uncertain"):
+                payload["season_uncertain"] = True
         contract = Contract.parse(at, 1, regime, payload)
         if regime == "hphc" and not (contract.hc or contract.seasons
                                     or any(s["regime"] == regime and (

@@ -60,10 +60,20 @@ def current_terms(catalog, now, watts, observed):
     result["contract"] = {
         "effective": contract.effective, "revision": contract.revision, "end": contract.end,
         "supplier": contract.supplier, "offer": contract.offer, "regime": contract.regime,
-        "prices": contract.prices, "monthly": contract.monthly, "hc": contract.hc,
+        "prices": contract.prices, "monthly": contract.monthly if contract.annual is None else None,
+        "annual": contract.annual, "hc": contract.hc,
         "seasons": contract.seasons,
         "price_origins": {cat: info.get("kind") for cat, info in (contract.price_origins or {}).items()},
     }
+    if contract.regime == "hphc" and contract.transition_day(day) and (
+        contract.season_uncertain or contract.season_transition is not None
+    ):
+        # The browser must not choose one season for an entire transition day.
+        # Export the model's real civil-day windows, including unknown portions.
+        result["season_day"] = [
+            {"start": left, "end": right, "category": rate.category}
+            for left, right, rate in catalog.slices(day)
+        ]
     prices = tuple(contract.prices.values())
     if rate.price is not None and prices and all(price is not None for price in prices) and min(prices) != max(prices):
         if rate.price == min(prices):
@@ -177,7 +187,7 @@ def _half_hours(store, db, catalog, scope, day, source, now=None):
     if not source or source["pending"] or not source.get("total"):
         return []
     primary = source["total"]
-    if "epoch" not in primary:
+    if "epoch" not in primary or primary.get("origin") == "statistics":
         return []  # no local profile may be passed off as the consolidated series
     slices = catalog.slices(day)
     rows = {at: decode(payload) for at, payload in db.execute(
@@ -285,12 +295,35 @@ def reliability(store, scope, start, end):
         for day in days(start, end):
             report = store.day(day, scope, db=db)
             usable = report and not report["pending"]
+            comparisons = store.differences(scope, day, db=db) if usable else {}
+            total = report["total"] if usable else None
+            origin = total.get("origin") if total else None
+            duration = (report["end"] - report["start"]) if usable else None
+            official = {"myelectricaldata", "conso_api", "myelectricaldata_curve", "conso_api_curve"}
+            measured = {row["epoch"] for row in report["local"] if
+                        row["quality"] == "measured" and row["coverage"] == duration} if usable else set()
+            independent = [value["concordance"] for pair, value in comparisons.items()
+                           if pair.partition("/")[2] in official and value["reference_epoch"] in measured
+                           and total and
+                           (origin in official or value["reference_epoch"] == total.get("epoch"))]
+            verification = ("difference" if "divergent" in independent else
+                            "daily_agreement" if "concordant" in independent else
+                            "partial" if total and total["coverage"] != duration else
+                            "official_only" if origin in official else "unverified" if total else "unavailable")
+            def observed_intervals(row):
+                if row["origin"] != "statistics":
+                    return row
+                return {**row, "statistic_intervals_us": (
+                    None if row["ranges_truncated"] else sum(b-a for a, b in row["ranges"]))}
+
             reports.append({
                 "day": day.isoformat(), "pending": bool(report and report["pending"]),
-                "duration": (report["end"] - report["start"]) if usable else None,
-                "reference": report["total"] if usable else None,
-                "sources": [r for r in report["local"] if r["kind"] in ("energy", "power")] if usable else [],
-                "differences": store.differences(scope, day, db=db) if usable else {},
+                "duration": duration,
+                "reference": observed_intervals(total) if total else None,
+                "verification": verification,
+                "sources": [observed_intervals(r) for r in report["local"]
+                            if r["kind"] in ("energy", "power")] if usable else [],
+                "differences": comparisons,
                 "curve": report.get("curve") if usable else None,
                 "curve_difference_kwh": report.get("curve_difference_kwh") if usable else None,
             })

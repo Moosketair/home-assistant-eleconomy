@@ -9,3 +9,9 @@ Les entités de sources sont choisies par sémantique. Les mesures d’appareils
 Les preuves distantes sont séparées des mesures locales. Une journée distante complète ou une courbe distante complète correctement qualifiée peut servir à la consolidation ; une série incomplète ne déloge pas une journée complète. Les preuves de tarif sont distinctes du total d’énergie. Les horaires déclarés ne sont pas automatiquement des prix ni des périodes applicables. L’import de fichiers commence par un aperçu en lecture : l’administrateur confirme les nouvelles données, avec contrôle d’identité et protection contre doublons et conflits. Voir les [formats d’import](ENEDIS-IMPORT.md) et [passerelles expérimentales](GATEWAYS.md).
 
 La configuration, les identifiants éventuels et le fichier SQLite ne sont pas stockés dans le code installé. Voir [sauvegarde et reprise](SAUVEGARDE.md).
+
+## Bêta 3 — reprise Recorder et contrat
+
+La [récupération historique HA](HISTORY.md) reconstruit uniquement des agrégats journaliers de statistiques horaires, avec provenance `statistics`. Les curseurs par demande et par époque utilisent la table `settings`, sans migration du schéma v10. Profil et curseur sont dans la même transaction d’écriture. Les comparaisons exigent une preuve de couverture mesurée ; les intervalles disponibles de Recorder sont exposés séparément. Ni les statistiques horaires ni les états d’un registre TIC non identifié ne constituent des preuves d’une ventilation.
+
+Un abonnement annuel est enregistré comme montant décimal annuel ; chaque prorata utilise exactement le douzième rationnel dans le modèle mensuel. Les versions historiques sans ce champ conservent leur interprétation. Saisons optionnelles : des débuts de périodes, une heure de transition éventuelle et un drapeau d’incertitude. Les anciennes règles de calendrier sont conservées à la lecture des versions existantes.
