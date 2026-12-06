@@ -317,6 +317,84 @@ async def test_declared_replacement_fences_both_real_recorder_replays(setup_ha, 
     await _browser_capture(hass, url, "replacement-fence")
 
 
+async def test_superseded_continuity_cannot_resume_after_failed_unload(setup_ha, monkeypatch):
+    from custom_components.eleconomy.history import replay
+    from custom_components.eleconomy.runtime import Runtime
+
+    hass, _ = await setup_ha(recorder=True)
+    entity, day = await _meter(hass, monkeypatch)
+    entry = await _install(hass, {"energy": entity})
+    runtime = entry.runtime_data
+    hass.states.async_set(entity, "5000.000000001", ENERGY)
+    hass.states.async_set(entity, "5000.000000002", ENERGY)
+    await hass.async_block_till_done()
+    assert await runtime.stop()  # Flush the direct samples before changing the request.
+    runtime.subscribe()
+
+    def snapshot(store):
+        with store.transaction(write=False) as db:
+            return db.execute("SELECT day, origin, grain, payload FROM profiles ORDER BY day, origin, grain").fetchall()
+
+    direct = [row for row in await hass.async_add_executor_job(snapshot, runtime.store) if row[1] == "live"]
+    assert direct
+    first = asyncio.Event()
+    commit = Runtime.commit_history
+
+    async def pause_after_first_batch(self, operation, *args):
+        result = await commit(self, operation, *args)
+        if operation == self.store.import_history_batch and not first.is_set():
+            first.set()
+            raise asyncio.CancelledError
+        return result
+
+    monkeypatch.setattr(Runtime, "commit_history", pause_after_first_batch)
+    assert (await _repair(hass, entry, entity, day))["type"] == "create_entry"
+    await asyncio.wait_for(first.wait(), 10)
+    await hass.async_block_till_done()
+    old = entry.runtime_data
+    await asyncio.wait_for(asyncio.shield(old.history_task), 10)
+    progress = await hass.async_add_executor_job(old.store.history_progress)
+    assert progress["status"] == "paused" and progress["done"] == 7
+    assert progress["id"] == old.history_request["id"] and old.history_request["continuity"]
+    profiles = await hass.async_add_executor_job(snapshot, old.store)
+    assert [row for row in profiles if row[1] == "live"] == direct
+    assert len([row for row in profiles if row[1] == "statistics"]) == 7
+
+    stop = old.stop
+    refused = asyncio.Event()
+
+    async def refuse_once():
+        monkeypatch.setattr(old, "stop", stop)
+        assert await stop()
+        refused.set()
+        return False
+
+    monkeypatch.setattr(old, "stop", refuse_once)
+    replacement = day+timedelta(days=12)
+    assert (await _repair(hass, entry, entity, replacement, history_identity="replaced"))["type"] == "create_entry"
+    await asyncio.wait_for(refused.wait(), 10)
+    await hass.async_block_till_done()
+    assert entry.runtime_data is old
+    new_request = entry.options["history_request"]
+    assert new_request["id"] != progress["id"] and "continuity" not in new_request
+    if old.history_task is not None:  # The old candidate incorrectly starts this task again.
+        await asyncio.wait_for(asyncio.shield(old.history_task), 10)
+    assert (await hass.async_add_executor_job(old.store.history_progress)) == progress
+    assert await hass.async_add_executor_job(snapshot, old.store) == profiles
+    assert old.history_status == {"id": new_request["id"], "status": "paused"}
+
+    new_hass, _ = await setup_ha(restart_from=hass, recorder=True)
+    current = new_hass.config_entries.async_get_entry(entry.entry_id).runtime_data
+    assert current.epochs == old.epochs
+    await _history_done(new_hass, current)
+    assert current.history_status["id"] == new_request["id"]
+    assert current.history_status["covered"] == 0
+    finished = await new_hass.async_add_executor_job(current.store.history_progress)
+    await replay(current, old.history_request)  # A delayed launch must not replace the new cursor.
+    assert await new_hass.async_add_executor_job(current.store.history_progress) == finished
+    assert await new_hass.async_add_executor_job(snapshot, current.store) == profiles
+
+
 async def test_beta3_tariff_becomes_unavailable_without_a_new_report(setup_ha):
     if "ELECONOMY_PUBLIC_BETA3" not in os.environ:
         pytest.skip("Set ELECONOMY_PUBLIC_BETA3 to the unmodified public integration directory")

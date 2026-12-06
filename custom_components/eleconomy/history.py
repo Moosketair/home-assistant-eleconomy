@@ -249,14 +249,17 @@ async def replay(runtime, request):
         status = "paused"
     except Exception:  # Recorder may fail independently of Eleconomy's live writer.
         status = "failed"
-    if status is None:  # a completed request needs no write on reload
+    if status is None:  # completed or superseded requests need no write
         return
     try:
-        runtime.history_status = await runtime.commit_history(runtime.store.finish_history, request["id"], status)
+        async with runtime.recorder_replay_lock:
+            if runtime.configured_history_request == request:
+                runtime.history_status = await runtime.commit_history(runtime.store.finish_history, request["id"], status)
     except (Exception, asyncio.CancelledError):
         # Never replace the durable cursor with an in-memory copy, including
         # when this status update itself fails or is interrupted.
-        runtime.history_status = {**runtime.history_status, "status": "failed"}
+        if runtime.configured_history_request == request:
+            runtime.history_status = {**runtime.history_status, "status": "failed"}
 
 
 async def _replay(runtime, request):
@@ -264,16 +267,23 @@ async def _replay(runtime, request):
 
     hass, store = runtime.hass, runtime.store
     run = hass.async_add_executor_job
-    job = await run(store.history_progress)
-    if job.get("id") != request["id"]:
-        job = {"id": request["id"], "status": "running", "done": 0, "total": 0,
-               "covered": 0, "missing": 0, "unsupported": 0, "cursors": {}, "sources": {}}
-    elif job["status"] == "complete":
+    # Publishing history options takes this same lock. Check the persisted
+    # request before any write, not just the fence or the runtime snapshot.
+    async with runtime.recorder_replay_lock:
+        if runtime.configured_history_request != request:
+            return
+        job = await run(store.history_progress)
+        if runtime.configured_history_request != request:
+            return
+        if job.get("id") != request["id"]:
+            job = {"id": request["id"], "status": "running", "done": 0, "total": 0,
+                   "covered": 0, "missing": 0, "unsupported": 0, "cursors": {}, "sources": {}}
+        elif job["status"] == "complete":
+            runtime.history_status = job
+            return
+        job["status"] = "running"
         runtime.history_status = job
-        return
-    job["status"] = "running"
-    runtime.history_status = job
-    await runtime.commit_history(store.history_progress, job)
+        await runtime.commit_history(store.history_progress, job)
     instance = get_instance(hass)
     end = date_value(request["end"])
     targets = []
@@ -343,6 +353,8 @@ async def _replay(runtime, request):
             # The legacy replay has the same source/origin/day keys. Keep the
             # read and commit in one ordered section, not just the SQL write.
             async with runtime.recorder_replay_lock:
+                if runtime.configured_history_request != request:
+                    return
                 if runtime.stopping.is_set() or runtime.replacement_since(source) != replacement:
                     return "paused"
                 if entity in runtime.invalid or recorder_identity_binding(hass, source) != binding:
@@ -362,6 +374,8 @@ async def _replay(runtime, request):
                         job["sources"][key] = {**job["sources"][key], "reason": "identity_changed"}
                         job["unsupported"] += 1
                         break
+                if runtime.configured_history_request != request:
+                    return
                 if (runtime.stopping.is_set() or entity in runtime.invalid
                         or recorder_identity_binding(hass, source) != binding):
                     if runtime.stopping.is_set():
@@ -400,5 +414,8 @@ async def _replay(runtime, request):
                 day = stop
     # This can persist counts for a scan with no eligible sources. No batch
     # is outstanding here; `replay` writes only status when interrupted.
-    await runtime.commit_history(store.history_progress, job)
+    async with runtime.recorder_replay_lock:
+        if runtime.configured_history_request != request:
+            return
+        await runtime.commit_history(store.history_progress, job)
     return "complete"

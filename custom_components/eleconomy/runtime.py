@@ -119,6 +119,10 @@ class Runtime:
         request = config.get("history_request") or {}
         return request.get("replacement_since", 0) if source.role in request.get("roles", ()) else 0
 
+    @property
+    def configured_history_request(self):
+        return (self.entry.options or self.entry.data).get("history_request")
+
     async def start(self):
         self.incarnations.configured = self.watches
         now = self.now()
@@ -197,10 +201,17 @@ class Runtime:
         self.worker = self.entry.async_create_background_task(self.hass, self._run(), "Eleconomy writer")
         if self.history_days and tracked and "recorder" in self.hass.config.components:
             self.importer = self.entry.async_create_background_task(self.hass, self._import(), "Eleconomy Recorder")
-        if self.history_request:
+        self.history_task = None
+        requested = self.configured_history_request
+        if requested and self.history_request == requested:
             self.history_task = self.entry.async_create_background_task(
                 self.hass, replay(self, self.history_request), "Eleconomy historical statistics",
             )
+        elif requested:
+            # Unload failed and this runtime resumed collection. A fresh setup
+            # must attach the new request to its configured sources. Do not
+            # resume the old proof or overwrite its durable cursor.
+            self.history_status = {"id": requested["id"], "status": "paused"}
         if self.remote:
             self.remote.subscribe()
         if self.tempo_auto:
