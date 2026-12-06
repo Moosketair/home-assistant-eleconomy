@@ -2,7 +2,7 @@
 
 ## 0.1.0-beta.5
 
-Candidat de stabilisation Local sur `feature/beta-5`. Voir les [contrats de comportement et les limites](releases/0.1.0-beta.5.md). Pas de publication ni de qualification sur une installation personnelle.
+Qualification locale **FAIL** après l’audit initial et deux contre-audits. Sur `e2418f0`, une purge peut encore retirer un coût Recorder établi, et la compaction statistique peut masquer un sous-total pendant le recalcul. Les deux défauts ont été reproduits sur données synthétiques. Le candidat reste local et non publiable. Voir le [bilan public de qualification](releases/0.1.0-beta.5.md). Aucune intervention sur une installation personnelle.
 
 ## 0.1.0-beta.4
 
