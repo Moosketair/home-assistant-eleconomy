@@ -380,7 +380,8 @@ if find_spec("homeassistant"):
         viewer = await browser_tokens(hass,url,"Lecteur Synthétique",GROUP_ID_READ_ONLY)
         dashboard = {"views":[
             {"type":"sections","title":"Recette Sections","path":"recette","sections":[{"type":"grid","cards":[
-                {"type":"custom:eleconomy-card","preset":"consumption","action":"navigate","tab":"resume"},
+                {"type":"custom:eleconomy-card","preset":"consumption","action":"navigate","tab":"resume",
+                 "third_party_extension":{"marker":"keep this setting"}},
                 {"type":"custom:eleconomy-card","preset":"history","period":"month","action":"navigate","tab":"historique"},
                 {"type":"custom:eleconomy-card","preset":"tariff","grid_options":{"columns":3,"rows":"auto"}},
                 {"type":"custom:eleconomy-card","preset":"devices","devices":equipment[:5]},
@@ -404,10 +405,14 @@ if find_spec("homeassistant"):
              {"type":"masonry","title":"Historique sans graphique","path":"sans-graphique","cards":[
                   {"type":"custom:eleconomy-card","preset":"history","period":"month","graph":False},
               ]},
-             {"type":"masonry","title":"Compléments 04","path":"complements","cards":[
+              {"type":"masonry","title":"Compléments 04","path":"complements","cards":[
                  {"type":"custom:eleconomy-card","preset":"budget","indicators":"amounts",
                   "blocks":["budget","historical_delta","background"],"period":"week","period_offset":1},
-             ]},
+              ]},
+              {"type":"masonry","title":"Styles","path":"styles","cards":[
+                  {"type":"custom:eleconomy-card","preset":"consumption","style":style,
+                   "title": f"Style {style}"} for style in ("classic", "premium", "minimal", "technical")
+              ]},
         ]}
         async with ClientSession() as session:
             promoted = await command(session,url,admin["access_token"],{"type":"http/config/promote"})

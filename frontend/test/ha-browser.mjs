@@ -401,6 +401,13 @@ try {
   await noGraph.getByText(/Cumul provisoire.*Relevés jusqu’à/).waitFor();
   assert.equal(await noGraph.locator("eleconomy-bars").count(),0);
   await screenshot(page,"24-historique-sans-graphique");
+  await page.goto(`${url}/eleconomy-recette/styles`);
+  for(const style of ["classic","premium","minimal","technical"]){
+    const styled=page.locator(`eleconomy-card ha-card.${style}`);
+    await styled.getByRole("heading",{name:`Style ${style}`}).waitFor();
+    await styled.locator(".card-body").waitFor();
+  }
+  await screenshot(page,"25-lovelace-quatre-styles");
   await page.goto(`${url}/eleconomy-recette/recette?edit=1`);
   await page.locator("hui-root").waitFor();
   let edit=page.locator("hui-card-edit-mode").first();
@@ -423,10 +430,19 @@ try {
   await preview.locator(".card-body").waitFor();
   assert.equal(await dialog.locator(".element-preview eleconomy-card").count(),1);
   assert.equal(await dialog.locator("eleconomy-card-editor eleconomy-card").count(),0);
+  const editor=dialog.locator("eleconomy-card-editor");
+  await editor.evaluate(el=>el.addEventListener("config-changed",e=>el._lastEditedConfig=e.detail.config));
+  assert.equal(await editor.evaluate(el=>el.raw.third_party_extension.marker),"keep this setting");
+  await editor.getByRole("button",{name:/^Apparence et couleurs|^Appearance and colors/}).click();
+  await editor.locator('input[type="color"]').waitFor();
+  assert.equal(await editor.evaluate(el=>el._lastEditedConfig),undefined);
+  await editor.getByRole("button",{name:/Accueil|Home/}).click();
   const title=dialog.locator("eleconomy-card-editor ha-form").getByRole("textbox",{name:/Titre|Title/});
   await title.fill("Recette : puissance");
   await title.blur();
   await preview.getByRole("heading",{name:"Recette : puissance"}).waitFor();
+  assert.equal(await editor.evaluate(el=>el._lastEditedConfig.third_party_extension.marker),"keep this setting");
+  assert.equal(await editor.evaluate(el=>el._lastEditedConfig.style),undefined);
   await preview.locator(".amount").nth(1).waitFor();
   await screenshot(page,"09-lovelace-editeur");
   const layout=dialog.locator('ha-tab-group-tab[panel="layout"]');

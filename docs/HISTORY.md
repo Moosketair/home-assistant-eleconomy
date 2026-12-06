@@ -2,6 +2,14 @@
 
 ## Français
 
+### Réparer une reprise bêta 3
+
+Dans **Configurer → Récupération historique Home Assistant**, choisissez la période, puis une ou plusieurs sources (aucune sélection signifie toutes). Une nouvelle demande possède son propre curseur, même après un import marqué terminé. Le traitement ne supprime ni agrégat ni collecte directe. Dans **Résumé → Import Home Assistant** ou **Fiabilité → Bilan par source**, contrôlez les dates réellement reprises, les lacunes et le nombre de jours statistiques complets ou partiels. Un jour statistique complet n’est pas une journée de mesure vérifiée, et les jours-source ne s’additionnent pas en jours du logement.
+
+Recorder indexe ces séries par identifiant statistique et le registre HA ne distingue pas la date d’un changement cosmétique de celle d’un changement d’identifiant. Si vous savez que les anciennes statistiques appartiennent **au même appareil et au même périmètre pendant toute la période**, choisissez aussi ces sources dans le champ de continuité et entrez la première date que vous pouvez attester. En cas de doute, n’utilisez pas ce champ. La borne conservatrice reste la règle sans confirmation. La confirmation est limitée à l’époque initiale admissible et à la création connue de l’entité ; elle est liée à l’identité, à l’état du registre et à la série Recorder affichée par le formulaire. Un changement de série ou d’identité oblige à rouvrir le formulaire. La première heure peut rester inconnue si le relevé précédent est en dehors de la période autorisée.
+
+La confirmation ne vérifie pas les kWh. L’origine SQLite reste `statistics`, avec une trace séparée de la continuité déclarée. Si vous avez remplacé un appareil alors qu’il portait le même identifiant, ne confirmez pas sa continuité. Lorsque Home Assistant ne dispose pas d’une date de création fiable ou que cette source a été ajoutée en remplacement après l’installation d’Eleconomy, cette procédure ne récupère pas les statistiques antérieures à la borne applicable.
+
 Lors de l’installation ou via **Configurer → Récupération historique Home Assistant**, choisissez les jours clos à relire : tout l’historique admissible, douze ou trois mois calendaires, depuis une date, ou aucun import. **Fiabilité** affiche la progression et le dernier résultat ; utilisez **Actualiser**. Un jour-source signifie une journée pour une source, pas une journée de la maison. « Avec des intervalles » ne signifie pas « complet ».
 
 - Les compteurs cumulés retenus peuvent être le compteur, les index tarifaires, les équipements ou les comparaisons. Seules les séries horaires Recorder avec somme et unité d’énergie prise en charge (Wh, kWh, MWh) sont importées par ce parcours. Les statistiques de puissance et de température et les séries externes sans identité d’entité ne le sont pas. Les observations de température collectées en direct et le comportement Recorder hérité ne sont pas supprimés.
@@ -12,6 +20,12 @@ Lors de l’installation ou via **Configurer → Récupération historique Home 
 - La vérification Enedis porte au plus sur un total journalier et seulement sur des périmètres et intervalles comparables. L’heure ou l’appareil n’est pas certifié. La fiabilité des dépenses reste distincte. Un agrégat peut mélanger les provenances ; inspectez les jours dans **Fiabilité**. L’import HA n’utilise ni compte Enedis ni Internet. L’[import de fichiers Enedis](ENEDIS-IMPORT.md) est une action différente.
 
 ## English
+
+### Repair a beta.3 import
+
+Under **Configure → Home Assistant historical recovery**, select the date range and any number of sources (empty means all eligible sources). This starts a new resumable request even if beta.3 marked the old one finished; it does not delete data. Use **Summary → Home Assistant import** or **Reliability → Report by source** to check imported dates, gaps and complete or partial statistical days. A complete statistical day is not verified measurement coverage.
+
+Core cannot tell a past display name change from an entity ID change using the registry update date. Only attest continuity if you know the old statistics came from the same physical device and measurement scope throughout the selected time. The attestation is tied to the initial eligible epoch, current registry entry and Recorder series. It cannot reach before the known creation date, backdate a replacement epoch, or change reconstructed statistics into verified measurements. The first interval needs an eligible preceding reading.
 
 During setup or under **Configure → Home Assistant historical recovery**, choose which closed days to read: all eligible history, the last twelve or three calendar months, a custom start date, or no import. **Reliability → Refresh** shows progress and the last result. A source-day is one day for one source. Days with some accepted intervals are not necessarily complete.
 

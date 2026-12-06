@@ -5,7 +5,7 @@ import { chromium } from "playwright-core";
 
 let input = "";
 for await (const chunk of process.stdin) input += chunk;
-const { url, admin, language, captures } = JSON.parse(input);
+const { url, admin, language, captures, proof } = JSON.parse(input);
 const fr = language === "fr";
 const scheme = fr ? "light" : "dark";
 await mkdir(captures, { recursive: true });
@@ -83,6 +83,27 @@ const startSetup = async () => {
   await show(fr ? "Mode de collecte" : "Collection mode");
 };
 try {
+  if (proof) {
+    const panel = p.locator("eleconomy-panel");
+    const contract = proof === "payments";
+    await p.goto(`${url}/eleconomy/${contract ? "contrat" : "fiabilite"}`);
+    if (contract) {
+      await panel.getByText("Versements, hypothèses et couverture").click();
+      await panel.getByText("Prélèvements fixes programmés").waitFor();
+      await panel.getByText("Échéancier", {exact:true}).click();
+      await capture("beta4-onze-echeances");
+    } else if (proof === "persistent") {
+      await panel.getByText("État persistant, pas de rapport récent").waitFor();
+      await capture("beta4-tarif-persistant");
+    } else {
+      await panel.getByText(/Import Home Assistant.*Terminé/).waitFor();
+      if (proof === "after") {
+        await panel.getByText("Bilan par source").click();
+        await panel.getByText(/Continuité déclarée/).waitFor();
+      }
+      await capture(proof === "after" ? "beta4-historique-repare" : "beta3-historique-bloque");
+    }
+  } else {
   await startSetup();
   await choose(0, fr ? "Enedis (expérimental)" : "Enedis (experimental)");
   const [connection] = await Promise.all([
@@ -109,21 +130,22 @@ try {
   await startSetup();
   await next();
 
-  await show(fr ? "Consommation générale" : "Main consumption");
+  await show(fr ? "Sources de mesure · Compteur général" : "Measurement sources · Main meter");
   await entity(0, "sensor.beta2_main");
   await dialog.locator("ha-selector-boolean ha-switch").first().click();
   await dialog.getByText(fr ? /Je confirme que ces capteurs mesurent/ : /I confirm these sensors measure/).waitFor();
   if (fr) await capture("01-confirmation-sources");
   await next();
 
-  await show(fr ? "Équipements (facultatif)" : "Equipment (optional)");
+  await show(fr ? "Sources de mesure · Équipements (facultatif)" : "Measurement sources · Equipment (optional)");
   assert.equal(await dialog.locator("ha-form ha-selector-select").count(), fr ? 1 : 0);
   if (fr) {
     await capture("02-equipements");
-    await dialog.locator("ha-selector-boolean ha-switch").first().click();
+    await dialog.getByText(/Sélectionner tous les équipements compatibles/).waitFor();
+    await dialog.locator("ha-selector-boolean ha-switch").nth(1).click();
   }
   await next();
-  await show(fr ? "Contrat électrique" : "Electricity contract");
+  await show(fr ? "Tarifs et contrat · Type de tarif" : "Rates and contract · Tariff type");
   if (fr) await choose(0, "Heures pleines / heures creuses");
   await next();
   if (fr) {
@@ -240,7 +262,7 @@ try {
   await dialog.getByText(supplier, {exact:false}).waitFor();
   assert.equal(await dialog.locator('a[href*="example.invalid"]').count(), 0);
   if (fr) {
-    const alias = JSON.stringify(" CUSTOM-OFF' [link](https://example.invalid)").replaceAll(" ", "\\u0020");
+    const alias = JSON.stringify(" CUSTOM-OFF' [link](https://example.invalid)").replace('" ', '"\\u0020');
     await dialog.getByText(`${alias} → HC`, {exact:false}).waitFor();
   }
   await capture(fr ? "08-recapitulatif-fr" : "09-recapitulatif-en-mobile");
@@ -280,6 +302,8 @@ try {
       decodeURIComponent(new URL(image.src).pathname).endsWith(`/api/brands/integration/eleconomy/${expected}`);
   }, !fr);
   await installed.getByRole("button", {name: /^(Configurer|Configure)$/}).first().click();
+  await dialog.getByText(fr ? "Compteur électrique" : "Electricity meter", {exact:true}).waitFor();
+  if(fr) await capture("11-menu-options");
   const [remote] = await Promise.all([
     flowResponse("/options/flow/"),
     dialog.getByText(fr ? "Ajouter Enedis à cette installation" : "Add Enedis to this installation", {exact: true}).click(),
@@ -294,7 +318,7 @@ try {
     await show("Collecte : paramètres avancés");
   } else {
     await installed.getByRole("button", {name: "Configure", exact: true}).first().click();
-    await dialog.getByText("Mode and electrical sources", {exact: true}).click();
+     await dialog.getByText("Mode and Enedis connection (full setup)", {exact: true}).click();
     await show("Collection mode");
     await next();
     await show("Reconfigure data mode and sources");
@@ -308,7 +332,8 @@ try {
       p.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.includes("/options/flow/")),
       next(),
     ]);
-    assert.equal((await saved.json()).type, "create_entry");
+     assert.equal((await saved.json()).type, "create_entry");
+   }
   }
 } catch (error) {
   // Only test-local metadata; do not capture auth storage or signed URLs.

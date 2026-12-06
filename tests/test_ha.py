@@ -62,11 +62,12 @@ async def setup_ha(tmp_path):
     watchdog = loop.call_later(20, describe_pending_tasks, loop)
 
     async def factory(*, recorder=False, history=False, browser=False, energy=False, restart_from=None,
-                      after_stop=None, zone="UTC", package=SOURCE):
+                      after_stop=None, zone="UTC", package=SOURCE, fixture_dir=None):
         if restart_from is None:
-            config_dir = tmp_path / f"ha-{len(instances)}"
-            shutil.copytree(package, config_dir / "custom_components" / "eleconomy",
-                            ignore=shutil.ignore_patterns("__pycache__"))
+            config_dir = fixture_dir or tmp_path / f"ha-{len(instances)}"
+            target = config_dir / "custom_components" / "eleconomy"
+            if not target.is_dir():
+                shutil.copytree(package, target, ignore=shutil.ignore_patterns("__pycache__"))
         else:
             config_dir = Path(restart_from.config.config_dir)
             await restart_from.async_stop(force=True)
@@ -1459,12 +1460,12 @@ async def test_budget_edit_keeps_plan_and_equipment_requires_new_attestation(set
     assert entry.runtime_data.active_equipment_graph()[1] != before
 
 
-async def test_actual_admin_permissions_and_minimal_diagnostics(setup_ha):
+async def test_actual_admin_permissions_and_anonymized_diagnostics(setup_ha):
     hass, url = await setup_ha()
     admin = await token(hass, "Synthetic Admin", GROUP_ID_ADMIN)
     viewer = await token(hass, "Synthetic Viewer", None)
     sensor = "sensor.test_restricted_input"
-    hass.states.async_set(sensor, "999", ENERGY)
+    hass.states.async_set(sensor, "987654.321", {**ENERGY, "friendly_name": "Sensitive fixture address"})
     async with ClientSession() as session:
         assert not any(state["entity_id"] == sensor for state in (
             await command(session, url, viewer, {"type": "get_states"}))["result"])
@@ -1507,11 +1508,13 @@ async def test_actual_admin_permissions_and_minimal_diagnostics(setup_ha):
         async with session.get(url + relative, headers=admin_headers) as response:
             assert response.status == 200
             exported = await response.json(content_type=None)
-            assert sensor not in json.dumps(exported)
+            for value in (sensor, "987654.321", "Sensitive fixture address", hass.config.config_dir):
+                assert value not in json.dumps(exported["data"])
             assert set(exported["data"]) == {
-                "mode", "loaded", "schema", "storage_error", "recorder_error", "overflow",
-                "source_needs_reconfirmation", "recalculation_pending", "history_correction_needs_review",
+                "versions", "loaded", "operation", "storage", "history", "sources",
             }
+            assert exported["data"]["storage"]["schema"] == 10
+            assert exported["data"]["storage"]["quick_check"] == "ok"
         old = entry.runtime_data
         async with session.post(form_url, headers=admin_headers,
                                 json={"handler": "eleconomy", "entry_id": entry.entry_id}) as r:
