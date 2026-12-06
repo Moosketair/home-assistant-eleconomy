@@ -240,6 +240,83 @@ async def test_declared_replacement_only_tightens_recorder_fence(setup_ha, monke
     assert row["identity_since"] >= runtime.history_request["replacement_since"]
 
 
+async def test_declared_replacement_fences_both_real_recorder_replays(setup_ha, monkeypatch):
+    from custom_components.eleconomy import runtime as runtime_module
+
+    hass, url = await setup_ha(recorder=True, browser=bool(os.environ.get("ELECONOMY_PROOF_BROWSER")))
+    midnight = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    today = midnight.date()
+    with monkeypatch.context() as patch:
+        patch.setattr(er, "utcnow", lambda: midnight-timedelta(days=10))
+        entity = er.async_get(hass).async_get_or_create("sensor", "fixture", "replacement_bound").entity_id
+    hass.states.async_set(entity, "5000", ENERGY)
+    entry = await _install(hass, {"energy": entity})
+    old = entry.runtime_data
+    hass.states.async_set(entity, "5000.000000001", ENERGY)
+    hass.states.async_set(entity, "5000.000000002", ENERGY)
+    await hass.async_block_till_done()
+    assert await old.stop()
+    old.subscribe()
+
+    def profiles(store, origin):
+        with store.transaction(write=False) as db:
+            return db.execute("SELECT day, payload FROM profiles WHERE origin=? AND grain='day' ORDER BY day",
+                              (origin,)).fetchall()
+
+    direct = await hass.async_add_executor_job(profiles, old.store, "live")
+    assert direct and not await hass.async_add_executor_job(profiles, old.store, "statistics")
+    async_import_statistics(hass, {
+        "has_sum": True, "mean_type": StatisticMeanType.NONE, "name": None, "source": "recorder",
+        "statistic_id": entity, "unit_of_measurement": "kWh", "unit_class": "energy",
+    }, [{"start": midnight-timedelta(days=8)+timedelta(hours=h), "sum": h, "state": 1000+h}
+        for h in range(8*24)])
+    await _flush_recorder(hass)
+    with monkeypatch.context() as patch:
+        patch.setattr(er, "utcnow", lambda: midnight-timedelta(days=9))
+        er.async_get(hass).async_update_entity(entity, name="Synthetic replaced meter")
+    await _flush_recorder(hass)
+    # Model a legacy saved catch-up setting and let the repair-triggered
+    # reload start both loops. No earlier snapshot has imported these days.
+    hass.config_entries.async_update_entry(entry, options={**(entry.options or entry.data), "history_days": 6})
+    legacy_seen = asyncio.Event()
+    reads = []
+    fetch = runtime_module.fetch
+
+    def probe(ha, source, policy, day, zone, raw, since, tariff):
+        result = fetch(ha, source, policy, day, zone, raw, since, tariff)
+        reads.append((day, since, sum(map(len, result.values()))))
+        if day == today-timedelta(days=6):
+            ha.loop.call_soon_threadsafe(legacy_seen.set)
+        return result
+
+    monkeypatch.setattr(runtime_module, "fetch", probe)
+    replaced = today-timedelta(days=4)
+    first_full_day = replaced+timedelta(days=1)
+    fence = bounds(first_full_day, old.store.zone)[0]
+    from custom_components.eleconomy.sources import recorder_identity_since
+    assert 0 < recorder_identity_since(hass, old.sources[entity]) < fence
+    for action in ("replaced", "unknown"):
+        legacy_seen.clear()
+        reads.clear()
+        reply = await _repair(hass, entry, entity, replaced, history_identity=action)
+        assert reply["type"] == "create_entry", reply.get("errors")
+        await hass.async_block_till_done()
+        runtime = entry.runtime_data
+        assert runtime.epochs == old.epochs
+        await _history_done(hass, runtime)
+        await asyncio.wait_for(legacy_seen.wait(), 10)
+        async with runtime.recorder_replay_lock:
+            kept = await hass.async_add_executor_job(profiles, runtime.store, "statistics")
+            assert kept and min(date.fromisoformat(day) for day, _ in kept) == first_full_day, (
+                reads, runtime.history_status)
+            assert reads and all(since >= fence for _, since, _ in reads)
+            assert any(n > 0 for _, _, n in reads)
+            assert await hass.async_add_executor_job(profiles, runtime.store, "live") == direct
+            reported = next(iter(runtime.history_status["sources"].values()))
+            assert reported["identity_since"] == fence and reported["identity_proof"] == "declared_replacement"
+    await _browser_capture(hass, url, "replacement-fence")
+
+
 async def test_beta3_tariff_becomes_unavailable_without_a_new_report(setup_ha):
     if "ELECONOMY_PUBLIC_BETA3" not in os.environ:
         pytest.skip("Set ELECONOMY_PUBLIC_BETA3 to the unmodified public integration directory")

@@ -359,6 +359,8 @@ export class Panel extends LitElement {
        <p>${manageLink(l,this.t("Relancer la récupération par source","Retry recovery by source"))}</p>
        ${Object.entries(rows).map(([key,r])=>{
          const s=c.sources.find(s=>s.epoch===Number(key.split(":")[0]));
+         const proof=r.identity_proof==="declared_replacement"?this.t("Remplacement déclaré","Declared replacement"):
+           r.identity_proof==="administrator"?this.t("Continuité déclarée","Continuity attested"):this.t("Borne du registre","Registry boundary");
          return html`<div class="source-line"><b>${sourceName(s,l)}${r.tariff_day?" · Tempo 06 h–06 h":""}</b>
            <span>${reasons[r.reason]??missing(l)}</span>
            ${r.retained_first&&r.retained_last?html`<span>
@@ -372,13 +374,13 @@ export class Panel extends LitElement {
            <details><summary>${this.t("Détail des lectures et des écritures","Read and write details")}</summary>
           ${r.first && r.last?html`<small>${this.t("Lecture","Read")} · ${civilDate(r.first,l)} – ${civilDate(r.last,l)} ·
             ${r.complete_days} ${this.t("jours complets","complete days")} · ${r.partial_days} ${this.t("partiels","partial")}
-            · ${fmt(r.kwh,"kWh",l,3)} · ${r.identity_proof==="administrator"?this.t("Continuité déclarée","Continuity attested"):this.t("Borne du registre","Registry boundary")}</small>`:nothing}
+              · ${fmt(r.kwh,"kWh",l,3)} · ${proof}</small>`:nothing}
           ${r.retained_first&&r.retained_last?html`<small>${this.t("Retenu","Kept")} · ${civilDate(r.retained_first,l)} –
             ${civilDate(r.retained_last,l)} · ${fmt(r.retained_kwh,"kWh",l,3)} ·
             ${r.written_days??0} ${this.t("jours écrits","days written")} · ${r.unchanged_days??0} ${this.t("inchangés","unchanged")}</small>`:nothing}
           ${r.rejected_days?html`<small>${r.rejected_days} ${this.t("jours relus mais écartés","days reread but rejected")}</small>`:nothing}
           ${r.latest_statistic?html`<small>${this.t("Dernière statistique détectée","Latest statistic detected")} · ${civilDate(r.latest_statistic,l)}</small>`:nothing}
-          ${r.identity_since?html`<small>${this.t("Borne d’identité","Identity boundary")} · ${clock(r.identity_since,l,c.zone,true,true)}</small>`:nothing}
+           ${r.identity_since?html`<small>${proof} · ${clock(r.identity_since,l,c.zone,true,true)}</small>`:nothing}
           ${r.earlier_excluded?html`<small>${this.t("Les statistiques antérieures à cette borne ne sont pas importées.",
             "Statistics before this boundary are not imported.")}</small>`:nothing}
           ${r.missing_days?html`<small>${r.missing_days} ${this.t("jours sans intervalle","days without intervals")}

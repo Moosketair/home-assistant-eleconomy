@@ -304,7 +304,9 @@ async def _replay(runtime, request):
             reports[key] = {"role": source.role, "reason": "identity_changed"}
             job["unsupported"] += 1
             continue
-        fence = await run(store.history_fence, epoch, max(attested or since, request.get("replacement_since", 0)))
+        replacement = runtime.replacement_since(source)
+        initial_fence = attested or since
+        fence = await run(store.history_fence, epoch, max(initial_fence, replacement))
         if fence is None:
             reports[key] = {"role": source.role, "reason": "identity_limit"}
             job["unsupported"] += 1
@@ -320,7 +322,8 @@ async def _replay(runtime, request):
                 "role": source.role, "tariff_day": bool(hour), "reason": "pending", "first": None, "last": None,
                 "complete_days": 0, "partial_days": 0, "missing_days": 0, "gaps": [], "gaps_truncated": False,
                 "identity_since": fence, "latest_statistic": day_at(latest, zone, hour).isoformat() if latest else None,
-                "identity_proof": "administrator" if fence < since else "registry_boundary",
+                "identity_proof": ("declared_replacement" if replacement > initial_fence and fence == replacement
+                                   else "administrator" if fence < since else "registry_boundary"),
                 "earlier_excluded": fence > binding[1]
                 and (not request["first"] or date_value(request["first"]) < day_at(fence, zone, hour)),
             }
@@ -333,14 +336,14 @@ async def _replay(runtime, request):
                 continue
             reports.setdefault(key, initial)
             job["total"] += max(0, (last-first).days)
-            targets.append((entity, source, epoch, binding, reason, signature, fence, zone, hour,
+            targets.append((entity, source, epoch, binding, reason, signature, fence, replacement, zone, hour,
                             last, max(first, offset), key))
-    for entity, source, epoch, binding, reason, signature, fence, zone, hour, last, day, key in targets:
+    for entity, source, epoch, binding, reason, signature, fence, replacement, zone, hour, last, day, key in targets:
         while day < last:
             # The legacy replay has the same source/origin/day keys. Keep the
             # read and commit in one ordered section, not just the SQL write.
             async with runtime.recorder_replay_lock:
-                if runtime.stopping.is_set():
+                if runtime.stopping.is_set() or runtime.replacement_since(source) != replacement:
                     return "paused"
                 if entity in runtime.invalid or recorder_identity_binding(hass, source) != binding:
                     job["sources"][key] = {**job["sources"][key], "reason": "identity_changed"}

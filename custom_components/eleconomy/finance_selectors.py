@@ -8,7 +8,7 @@ from .engine.tariffs import ONE_DAY, date_value
 
 from .finance_fields import (hour_string, money, object_selector as _object, season_selector, seasonal_rows,
                              transition_minute)
-from .finance_flow import encode_payment_plan, object_field, payment_plan_field
+from .finance_flow import encode_payment_plan, object_field, payment_plan_field, validate_paid_dates
 from .onboarding import choices, entities
 
 
@@ -74,9 +74,8 @@ def payment_changes(user_input, settings, today):
         raw["payments"] = []
         for row in user_input["payments"]:
             value = row.get("amount")
-            if row["status"] == "paid" and date_value(row["date"]) > today:
-                raise ValueError("Future instalment cannot be marked paid")
             raw["payments"].append({**row, "amount": money(value) if value not in (None, "") else None})
+    validate_paid_dates(raw, today)
     raw = update_payment_plan(previous, raw, confirm=user_input.get("confirm_billing_link", False))
     return {
         "finance_plan": plan_settings({**raw, "budget": old_form.get("budget")}),

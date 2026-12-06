@@ -40,6 +40,21 @@ def encode_payment_plan(plan):
     return encoded
 
 
+def saved_payment_plan(settings):
+    """Treat the saved editable plan as authoritative when it exists."""
+    form = settings.get("finance_plan_form", {})
+    if "payment_plan" not in form:
+        return settings.get("finance_plan", {})
+    return plan_settings({**payment_plan_field(form["payment_plan"]), "budget": form.get("budget")})
+
+
+def validate_paid_dates(plan, today):
+    """A date arriving later does not turn a future declaration into a receipt."""
+    for row in plan.get("payments", []):
+        if row["status"] == "paid" and date_value(row["date"]) > today:
+            raise ValueError("Future instalment cannot be marked paid")
+
+
 def finance_input(hass, zone, now, form, selected, sources, ident, *, preserved_end=None):
     # Native forms can resubmit the suggested budget during a tariff-only
     # save. Do not reinterpret or rewrite an unchanged beta.1 value.
@@ -126,6 +141,8 @@ def finance_input(hass, zone, now, form, selected, sources, ident, *, preserved_
         fields = {**selected.get("finance_plan_form", {}),
                   **{key: form[key] for key in ("payment_plan", "budget") if key in form}}
         plan = payment_plan_field(fields.get("payment_plan"))
+        if "payment_plan" in form and fields["payment_plan"] != selected.get("finance_plan_form", {}).get("payment_plan"):
+            validate_paid_dates(plan, day_at(now, zone))
         if "budget" in fields:
             plan["budget"] = fields["budget"]
         editable["finance_plan"] = plan_settings(plan)

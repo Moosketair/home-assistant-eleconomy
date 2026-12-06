@@ -348,3 +348,117 @@ async def test_recorder_can_suggest_exact_complement_without_guessing_an_index(s
     assert markers["state_hc"].description["suggested_value"] == " HEURE CREUSE "
     assert "CREUSE" in answer["description_placeholders"]["recorded"]
     assert "3" not in answer["description_placeholders"]["recorded"]
+
+
+async def _submit_options(hass, entry, step, values):
+    options = hass.config_entries.options
+    ident = (await options.async_init(entry.entry_id))["flow_id"]
+    opened = await options.async_configure(ident, {"next_step_id": step})
+    assert opened["type"] == "form", opened
+    return await options.async_configure(ident, values)
+
+
+@pytest.mark.asyncio
+async def test_budget_does_not_restore_retired_link_after_failed_unload(setup_ha, monkeypatch):
+    from custom_components.eleconomy.engine.forecast import overview
+    from custom_components.eleconomy.ui_data import dashboard, simulation
+    from tests.test_beta4_ha import _install
+    from tests.test_ha import ENERGY
+
+    hass, _ = await setup_ha()
+    meter = "sensor.r1_meter"
+    hass.states.async_set(meter, "100", ENERGY)
+    entry = await _install(hass, {"energy": meter})
+    runtime = entry.runtime_data
+    rows = [{"date": "2027-01-05", "status": "planned", "amount": "150"}]
+    reply = await _submit_options(hass, entry, "payments_only", {
+        "billing_start": "2026-03-01", "billing_last_day": "2027-02-28",
+        "payments": rows, "confirm_billing_link": True,
+    })
+    assert reply["type"] == "create_entry", reply.get("errors")
+    assert runtime.finance_plan["billing_binding"]
+
+    stop = runtime.stop
+    refused = asyncio.Event()
+
+    async def fail_once():
+        monkeypatch.setattr(runtime, "stop", stop)
+        assert await stop()
+        refused.set()
+        return False
+
+    monkeypatch.setattr(runtime, "stop", fail_once)
+    changed = {**rows[0], "date": "2027-02-05"}
+    reply = await _submit_options(hass, entry, "finance_only", {"payment_plan": {
+        "start": "2026-03-01", "end": "2027-03-01", "payments": [*rows, changed],
+    }})
+    assert reply["type"] == "create_entry", reply.get("errors")
+    await asyncio.wait_for(refused.wait(), 10)
+    await hass.async_block_till_done()
+    assert entry.runtime_data is runtime
+    assert entry.options["finance_plan"]["billing_binding"] is None
+    assert runtime.finance_plan == entry.options["finance_plan"]
+
+    reply = await _submit_options(hass, entry, "budget_only", {"budget": "149,90"})
+    assert reply["type"] == "create_entry", reply.get("errors")
+    stored = entry.options["finance_plan"]
+    editable = plan_settings({**payment_plan_field(entry.options["finance_plan_form"]["payment_plan"]), "budget": "149.90"})
+    assert stored == editable and stored["billing_binding"] is None
+    resumed, _ = await setup_ha(restart_from=hass)
+    new_entry = resumed.config_entries.async_get_entry(entry.entry_id)
+    r = new_entry.runtime_data
+    assert r.finance_plan == editable
+    scope = "grid_import"
+    for fn, args, key in (
+        (dashboard, (r.finance_plan, r.now()), "settlement"),
+        (overview, (r.finance_plan,), "settlement"),
+        (simulation, (r.finance_plan, "150"), "trial"),
+    ):
+        outcome = (await resumed.async_add_executor_job(fn, r.finance, scope, TODAY, *args))[key]
+        assert outcome["cycle_not_linked"] and outcome["settlement"] is None and outcome["replacement"] is None
+
+
+@pytest.mark.asyncio
+async def test_both_native_payment_forms_refuse_a_future_paid_declaration(setup_ha, monkeypatch):
+    from homeassistant.util import dt as dt_util
+    from custom_components.eleconomy.engine.model import stamp
+    from custom_components.eleconomy.runtime import Runtime
+    from tests.test_beta4_ha import _install
+    from tests.test_ha import ENERGY
+
+    now = dt_util.utcnow()
+    clock = [now]
+    monkeypatch.setattr(Runtime, "now", staticmethod(lambda: stamp(clock[0])))
+    hass, _ = await setup_ha()
+    meter = "sensor.r1_meter"
+    hass.states.async_set(meter, "100", ENERGY)
+    entry = await _install(hass, {"energy": meter})
+    today = now.date()
+    tomorrow = today+timedelta(days=1)
+    last = tomorrow+timedelta(days=10)
+    row = {"date": str(tomorrow), "status": "planned", "amount": "150"}
+    ready = await _submit_options(hass, entry, "payments_only", {
+        "billing_start": str(today), "billing_last_day": str(last), "payments": [row], "confirm_billing_link": True,
+    })
+    assert ready["type"] == "create_entry"
+    original = entry.options
+    paid = [{**row, "status": "paid"}]
+    for step, values in (
+        ("payments_only", {"payments": paid}),
+        ("finance_only", {"payment_plan": {"start": str(today), "end": str(last+timedelta(days=1)),
+                                         "payments": paid}}),
+    ):
+        reply = await _submit_options(hass, entry, step, values)
+        assert reply["type"] == "form" and reply.get("errors") == {"base": "invalid_finance"}, step
+        assert entry.options is original
+    clock[0] += timedelta(days=1)
+    payment_day = clock[0].date()
+    r = entry.runtime_data
+    assert r.finance_plan["payments"][0]["status"] == "planned"
+    assert settlement(COST, r.finance_plan, payment_day)["paid"] == 0
+    confirmed = await _submit_options(hass, entry, "finance_only", {"payment_plan": {
+        "start": str(today), "end": str(last+timedelta(days=1)), "payments": paid,
+    }})
+    assert confirmed["type"] == "create_entry"
+    await hass.async_block_till_done()
+    assert settlement(COST, entry.runtime_data.finance_plan, payment_day)["paid"] == 150

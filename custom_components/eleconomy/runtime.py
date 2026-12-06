@@ -19,7 +19,7 @@ from .automatic_rates import read_publication
 from .engine.model import HOUR, TEMPO_ZONE, Reading, Source, Thresholds, bounds, day_at, instant, stamp
 from .engine.periods import RECENT_REPORT, valid_until
 from .engine.store import Policy, Store
-from .finance_flow import graph_source_terms
+from .finance_flow import graph_source_terms, saved_payment_plan
 from .gateway_secrets import load_gateway, remove_gateway
 from .history import replay
 from .incarnations import incarnations
@@ -76,7 +76,7 @@ class Runtime:
         self.file_import = FileImport()
         self.file_lock = asyncio.Lock()
         self.finance_command = config.get("finance_command")
-        self.finance_plan = config.get("finance_plan", {})
+        self._finance_snapshot = config, saved_payment_plan(config)
         self.equipment_graph = config.get("equipment_graph", {})
         self.equipment_aliases = config.get("equipment_aliases", {})
         self.graph_epochs = {}
@@ -99,6 +99,26 @@ class Runtime:
     def now():
         return stamp(dt_util.utcnow())
 
+    @property
+    def finance_plan(self):
+        # A failed device reload can leave this runtime active. A payment edit
+        # is independent of the collection subscriptions; never serve or save
+        # a plan from before the latest committed options.
+        config = self.entry.options or self.entry.data
+        if config is not self._finance_snapshot[0]:
+            self._finance_snapshot = config, saved_payment_plan(config)
+        return self._finance_snapshot[1]
+
+    def replacement_since(self, source):
+        config = self.entry.options or self.entry.data
+        replacements = config.get("history_replacements")
+        if replacements is not None:
+            return replacements.get(source.identity, 0)
+        # The first unpublished R1 candidate stored the restriction only on
+        # its pending request. It can only tighten the matching roles.
+        request = config.get("history_request") or {}
+        return request.get("replacement_since", 0) if source.role in request.get("roles", ()) else 0
+
     async def start(self):
         self.incarnations.configured = self.watches
         now = self.now()
@@ -115,7 +135,8 @@ class Runtime:
             await self.hass.async_add_executor_job(self.finance.apply, self.finance_command)
         history_start = now - ((self.history_days + 1) * 24 * HOUR if self.history_days else 0)
         history_by_role = {
-            source.role: max(history_start, recorder_identity_since(self.hass, source) or now)
+            source.role: max(history_start, recorder_identity_since(self.hass, source) or now,
+                             self.replacement_since(source))
             for source in self.sources.values()
         }
         self.epochs = await self.hass.async_add_executor_job(
@@ -416,9 +437,6 @@ class Runtime:
                 for entity, source in self.sources.items():
                     if self.stopping.is_set():
                         return
-                    since = recorder_identity_since(self.hass, source)
-                    if entity in self.invalid or since is None:
-                        continue
                     try:
                         windows = [(day, self.store.zone, False)]
                         if source.regime == "tempo" and source.kind == "energy":
@@ -427,13 +445,19 @@ class Runtime:
                             async with self.recorder_replay_lock:
                                 if self.stopping.is_set():
                                     return
+                                registered = recorder_identity_since(self.hass, source)
+                                if entity in self.invalid or registered is None:
+                                    break
+                                replacement = self.replacement_since(source)
+                                since = max(registered, replacement)
                                 results = await instance.async_add_executor_job(
                                     fetch, self.hass, source, self.store.policy, label, zone,
                                     not instance.auto_purge or offset <= instance.keep_days + 1, since, tariff,
                                 )
                                 if self.stopping.is_set():
                                     return
-                                if entity in self.invalid or recorder_identity_since(self.hass, source) != since:
+                                if (entity in self.invalid or recorder_identity_since(self.hass, source) != registered
+                                        or self.replacement_since(source) != replacement):
                                     break
                                 for origin, spans in results.items():
                                     await self.commit_history(

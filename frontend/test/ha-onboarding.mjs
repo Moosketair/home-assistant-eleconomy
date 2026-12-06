@@ -93,6 +93,12 @@ try {
       await show("Importer ou réparer l’historique Home Assistant");
       await dialog.getByText("Que savez-vous des appareils sélectionnés ?").first().waitFor();
       await capture("r1-continuite-formulaire");
+    }else if(proof==="replacement-fence"){
+      await p.goto(`${url}/eleconomy/fiabilite`);
+      await panel.getByText("Bilan par source").click();
+      await panel.getByText("Détail des lectures et des écritures",{exact:true}).first().click();
+      await panel.getByText(/Remplacement déclaré/).first().waitFor();
+      await capture("r1-remplacement-borne");
     }else if(proof.startsWith("tariff-")){
       const expected=proof==="tariff-reported"?"Rapport récent du capteur dans Home Assistant":
         "Selon les horaires saisis, sans confirmation du capteur";

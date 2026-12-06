@@ -43,7 +43,7 @@ async def async_get_config_entry_diagnostics(hass, entry):
             row["history"] = {}
             if report.get("reason") in HISTORY_REASONS:
                 row["history"]["reason"] = report["reason"]
-            if report.get("identity_proof") in ("administrator", "registry_boundary"):
+            if report.get("identity_proof") in ("administrator", "registry_boundary", "declared_replacement"):
                 row["history"]["identity_proof"] = report["identity_proof"]
             fence = report.get("identity_since")
             if type(fence) is int and 0 < fence <= now:

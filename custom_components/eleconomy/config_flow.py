@@ -19,7 +19,7 @@ from .engine.gateways import Credentials
 from .engine.model import REGIMES, day_at, stamp
 from .engine.remote_sync import GATEWAYS, RemoteLedger
 from .engine.tariffs import amount, effective_at
-from .finance_flow import finance_input, payment_plan_field
+from .finance_flow import finance_input, payment_plan_field, saved_payment_plan
 from .finance_fields import annual_last_day, contract_at, hour_selector, money, object_selector
 from .finance_selectors import finance_selectors, payment_changes, payment_suggestions, payments_fields, saved_fields, to_legacy_form
 from .gateway_secrets import remove_gateway, store_gateway
@@ -668,7 +668,7 @@ class _Steps:
                 if calendar is not None and calendar.contract.regime == "hphc":
                     calendar.preserve_unchanged(legacy)
                 changes = finance_input(self.hass, zone,
-                                        stamp(dt_util.utcnow()), legacy,
+                                        runtime.now() if runtime else stamp(dt_util.utcnow()), legacy,
                                         {**settings, "regime": regime},
                                         settings["sources"], getattr(self, "_finance_id", settings["confirmation"]),
                                         preserved_end=preserved_end)
@@ -813,7 +813,17 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
                 async with self.config_entry.setup_lock:
                     if self._form_stale() or runtime is not self._runtime() or runtime.stopping.is_set():
                         return self.async_abort(reason="configuration_changed")
-                    return self._finish({**self._previous, "history_request": request})
+                    async with runtime.recorder_replay_lock:
+                        if self._form_stale() or runtime is not self._runtime() or runtime.stopping.is_set():
+                            return self.async_abort(reason="configuration_changed")
+                        replacements = dict(self._previous.get("history_replacements", {}))
+                        for source in runtime.sources.values():
+                            old = runtime.replacement_since(source)
+                            new = request.get("replacement_since", 0) if source.role in request.get("roles", ()) else 0
+                            if fence := max(old, new):
+                                replacements[source.identity] = fence
+                        return self._finish({**self._previous, "history_request": request,
+                                             **({"history_replacements": replacements} if replacements else {})})
         preview, _ = await history_preview(self.hass, tuple(runtime.sources.values()))
         self._history_bindings = bindings
         return self.async_show_form(
@@ -972,21 +982,21 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
         if user_input is not None:
             try:
                 form = dict(self._previous.get("finance_plan_form", {}))
-                plan = dict(runtime.finance_plan)
+                plan = dict(self._previous.get("finance_plan", {}))
                 if user_input.get("budget") not in (None, ""):
                     form["budget"] = plan["budget"] = str(amount(money(user_input["budget"])))
                 else:
                     form.pop("budget", None)
                     plan.pop("budget", None)
-            except (TypeError, ValueError):
+                settings = {**self._previous, "finance_plan_form": form, "finance_plan": plan}
+                settings["finance_plan"] = saved_payment_plan(settings)
+            except (KeyError, TypeError, ValueError):
                 errors["base"] = "invalid_extras"
             else:
                 async with self.config_entry.setup_lock:
                     if self._form_stale() or runtime is not self._runtime() or runtime.stopping.is_set():
                         return self.async_abort(reason="configuration_changed")
-                    self.hass.config_entries.async_update_entry(
-                        self.config_entry, options={**self._previous, "finance_plan_form": form, "finance_plan": plan})
-                    runtime.finance_plan = plan
+                    self.hass.config_entries.async_update_entry(self.config_entry, options=settings)
                     return self.async_create_entry(title="", data=None)
         return self.async_show_form(
             step_id="budget_only", errors=errors, last_step=True,
@@ -1028,7 +1038,6 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
                     self.hass.config_entries.async_update_entry(
                         self.config_entry, options={**self._previous, **changes},
                     )
-                    runtime.finance_plan = changes["finance_plan"]
                     return self.async_create_entry(title="", data=None)
         return self._payments_form(user_input if user_input is not None else payment_suggestions(self._previous), errors)
 
