@@ -64,11 +64,19 @@ def payment_changes(user_input, settings, today):
                 day = date_value(value)
                 raw[key] = (day + ONE_DAY if key == "end" else day).isoformat()
     if schedule := user_input.get("schedule"):
-        raw["schedule"] = {**schedule, "amount": money(schedule["amount"])}
+        previous = raw.get("schedule") or {}
+        replacement = {**schedule, "amount": money(schedule["amount"])}
         for field in ("day", "count"):
             if not float(schedule[field]).is_integer():
                 raise ValueError("Expected whole days and counts")
-            raw["schedule"][field] = int(schedule[field])
+            replacement[field] = int(schedule[field])
+        # A confirmation concerns this schedule and this billing period.
+        # Keep it when updating an amount or acknowledging individual debits,
+        # not when the schedule covers a different set of expected dates.
+        if any((previous.get(key) or None) != (replacement.get(key) or None)
+               for key in ("first", "day", "count", "balance_date")):
+            raw.pop("billing_link", None)
+        raw["schedule"] = replacement
     if "payments" in user_input:
         raw["payments"] = []
         for row in user_input["payments"]:
@@ -76,9 +84,6 @@ def payment_changes(user_input, settings, today):
             if row["status"] == "paid" and date_value(row["date"]) > today:
                 raise ValueError("Future instalment cannot be marked paid")
             raw["payments"].append({**row, "amount": money(value) if value not in (None, "") else None})
-    if "schedule" in raw and legacy_dates and not user_input.get("confirm_billing_link"):
-        # A newly entered schedule is not the former itemized plan.
-        raw.pop("billing_link", None)
     if user_input.get("confirm_billing_link"):
         if not raw.get("start") or not raw.get("end") or not ("schedule" in raw or "payments" in raw):
             raise ValueError("An existing payment plan and both billing dates are required")

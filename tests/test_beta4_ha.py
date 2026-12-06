@@ -355,6 +355,17 @@ async def test_new_billing_period_requires_payment_plan_confirmation_and_retains
         "schedule": {"first": "2026-03-05", "day": 5, "count": 11, "amount": "150"},
     }, {}, today)
     assert settlement(Fraction(1800), original["finance_plan"], today)["settlement"] == 150
+    replacement = {"first": "2027-03-05", "day": 5, "count": 11, "amount": "150"}
+    rescheduled = payment_changes({"schedule": replacement}, original, today)
+    assert rescheduled["finance_plan"]["start"] == original["finance_plan"]["start"]
+    result = settlement(Fraction(1800), rescheduled["finance_plan"], today)
+    assert result["cycle_not_linked"] and result["settlement"] is None and result["replacement"] is None
+    acknowledged = payment_changes({
+        "schedule": {"first": "2026-03-05", "day": 5.0, "count": 11.0, "amount": "150"},
+        "payments": [{"date": "2026-03-05", "status": "paid", "amount": "150"}],
+    }, original, date(2026, 3, 5))
+    result = settlement(Fraction(1800), acknowledged["finance_plan"], date(2026, 3, 5))
+    assert result["paid"] == 150 and result["settlement"] == 150 and not result.get("cycle_not_linked")
     changed = payment_changes({"billing_start": "2027-03-01", "billing_last_day": "2028-02-29"}, original, today)
     assert changed["finance_plan"]["payments"] == original["finance_plan"]["payments"]
     result = settlement(Fraction(1800), changed["finance_plan"], today)
