@@ -23,11 +23,14 @@ async def async_setup(hass, config):
     from .api import financial, history
     from .frontend import Assets
     from .import_http import ImportView
-    from .ui_api import interface
+    from .ui_api import interface, subscribe
+    from .maintenance_api import maintenance
 
     websocket_api.async_register_command(hass, history)
     websocket_api.async_register_command(hass, financial)
     websocket_api.async_register_command(hass, interface)
+    websocket_api.async_register_command(hass, subscribe)
+    websocket_api.async_register_command(hass, maintenance)
     hass.http.register_view(Assets(hass))
     hass.http.register_view(ImportView(hass))
     return True
@@ -48,6 +51,7 @@ async def async_setup_entry(hass, entry):
     except (KeyError, OSError, sqlite3.Error, ValueError):
         raise ConfigEntryNotReady("Eleconomy storage or settings unavailable; history not reset") from None
     entry.runtime_data = runtime
+    runtime.notify("plan")
     try:
         await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     except BaseException:
@@ -68,12 +72,15 @@ async def async_unload_entry(hass, entry):
     from .frontend import unregister
 
     runtime = entry.runtime_data
-    if not await runtime.stop():
-        runtime.subscribe()
-        return False
-    if not await hass.config_entries.async_unload_platforms(entry, ["sensor"]):
-        runtime.subscribe()
-        return False
+    async with runtime.maintenance_lock:
+        if not await runtime.stop():
+            if not runtime.factory_pending:
+                runtime.subscribe()
+            return False
+        if not await hass.config_entries.async_unload_platforms(entry, ["sensor"]):
+            if not runtime.factory_pending:
+                runtime.subscribe()
+            return False
     del entry.runtime_data
     # A reload is unload + setup; tearing down the panel in between makes HA
     # navigate away from the open tab. Only an explicit disable or removal

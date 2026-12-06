@@ -958,7 +958,9 @@
       "options": {
         "paid": "Paid",
         "planned": "Planned",
-        "skipped": "Cancelled"
+        "skipped": "Cancelled",
+        "refused": "Rejected",
+        "deferred": "Deferred (add the new date separately)"
       }
     },
     "tempo_color": {

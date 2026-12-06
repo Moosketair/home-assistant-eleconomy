@@ -58,7 +58,8 @@ async def async_get_config_entry_diagnostics(hass, entry):
         "versions": versions, "loaded": True,
         "operation": {key: database[key] for key in (
             "mode", "storage_error", "recorder_error", "overflow", "source_needs_reconfirmation",
-            "recalculation_pending", "history_correction_needs_review",
+            "recalculation_pending", "history_correction_needs_review", "recalculation_pending_days",
+            "maintenance_status", "recalculation_failures", "publication_age_seconds",
         ) if key in database},
         "storage": {key: integrity[key] for key in ("schema", "database_bytes", "sqlite_version", "quick_check")
                     if key in integrity},

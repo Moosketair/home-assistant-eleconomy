@@ -15,10 +15,8 @@ from .engine.tariffs import ONE_DAY, amount
 
 def consumption_status(row):
     """Coverage of kWh is independent of prices and subscription."""
-    if row.get("pending"):
-        return "pending"
     if row["kwh"] is None:
-        return "unavailable"
+        return "pending" if row.get("pending") else "unavailable"
     if row.get("open") and row["through"] is not None and row["coverage_us"] == row["through"]-row["since"] > 0:
         return "provisional"
     if row["coverage_us"] != row["day_us"]:
@@ -172,7 +170,10 @@ def chart_row(row, label):
     """Only stack categories that add to the selected value before rounding."""
     kwh, energy, fixed, total = (row[k] for k in ("kwh", "energy", "subscription", "total"))
     quantities, costs = row["categories_kwh"], row["category_cost"]
-    kwh_stack = quantities if kwh is not None and sum(quantities.values()) == kwh else {}
+    if row.get("index_status") == "residual" and kwh is not None:
+        kwh_stack = {**quantities, "unallocated": row["index_difference_kwh"]}
+    else:
+        kwh_stack = quantities if kwh is not None and sum(quantities.values()) == kwh else {}
     cost_stack = costs if energy is not None and sum(costs.values()) == energy else {}
     total_stack = ({**(cost_stack or {"energy": energy}), "subscription": fixed}
                    if total is not None and energy is not None and fixed is not None
@@ -195,7 +196,7 @@ def _half_hours(store, db, catalog, scope, day, source, now=None):
     if not source or source["pending"] or not source.get("total"):
         return []
     primary = source["total"]
-    if "epoch" not in primary or primary.get("origin") == "statistics":
+    if "epoch" not in primary or primary.get("origin") in ("statistics", "mixed"):
         return []  # no local profile may be passed off as the consolidated series
     slices = catalog.slices(day)
     rows = {at: decode(payload) for at, payload in db.execute(
@@ -302,7 +303,7 @@ def reliability(store, scope, start, end):
     with store.transaction(write=False) as db:
         for day in days(start, end):
             report = store.day(day, scope, db=db)
-            usable = report and not report["pending"]
+            usable = report and not report.get("invalidated") and "total" in report
             comparisons = store.differences(scope, day, db=db) if usable else {}
             total = report["total"] if usable else None
             origin = total.get("origin") if total else None
@@ -316,13 +317,14 @@ def reliability(store, scope, start, end):
                            (origin in official or value["reference_epoch"] == total.get("epoch"))]
             verification = ("difference" if "divergent" in independent else
                             "daily_agreement" if "concordant" in independent else
-                            "partial" if total and total["coverage"] != duration else
+                             "partial" if total and total["coverage"] + total.get("statistical_coverage", 0) != duration else
                             "official_only" if origin in official else "unverified" if total else "unavailable")
             def observed_intervals(row):
-                if row["origin"] != "statistics":
+                if row["origin"] not in ("statistics", "mixed"):
                     return row
                 return {**row, "statistic_intervals_us": (
-                    None if row["ranges_truncated"] else sum(b-a for a, b in row["ranges"]))}
+                    row.get("statistical_coverage", None if row["ranges_truncated"] else
+                            sum(b-a for a, b in row["ranges"])))}
 
             reports.append({
                 "day": day.isoformat(), "pending": bool(report and report["pending"]),

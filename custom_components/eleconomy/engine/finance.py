@@ -4,6 +4,7 @@ from collections import defaultdict
 from datetime import date
 from decimal import Decimal
 from fractions import Fraction
+from hashlib import sha256
 import json
 from typing import NamedTuple
 
@@ -121,8 +122,22 @@ def _local_allocation(db, day, total, start, end, slices):
     candidates = [_allocate(slices, [(left, right, kwh)])]
     if candidates[0][0] is not None and candidates[0][1] == kwh:
         return candidates[0]
+    if origin == "mixed":
+        measured = _local_allocation(db, day, total["measured"], start, end, slices)
+        if recorder := total.get("recorder_prefix"):
+            raw = recorder.get("cells")
+            prefix = (_allocate(slices, ((a, b, Decimal(v)) for a, b, v in raw)) if raw
+                      else _local_allocation(db, day, recorder, start, end, slices))
+            measured = _sum_allocations(measured, prefix)
+        statistical = _allocate(slices, ((a, b, Decimal(v)) for a, b, v in total["statistical_cells"]))
+        return _sum_allocations(measured, statistical)
     if origin == "statistics":
-        return candidates[0]  # never price the old synthetic half-hour split
+        row = db.execute("""SELECT payload FROM profiles
+            WHERE day=? AND epoch=? AND origin='statistics' AND grain='day'""",
+            (day.isoformat(), epoch)).fetchone()
+        cells = json.loads(row[0]).get("cells", ()) if row else ()
+        # No guesses from beta.4's daily sum or its older synthetic halves.
+        return _allocate(slices, ((a, b, Decimal(v)) for a, b, v in cells)) if cells else candidates[0]
     args = (day.isoformat(), epoch, origin)
     for (payload,) in db.execute(
         "SELECT payload FROM finance_evidence WHERE day=? AND epoch=? AND origin=? ORDER BY basis DESC", args,
@@ -140,7 +155,46 @@ def _local_allocation(db, day, total, start, end, slices):
     if halves:
         candidates.append(_allocate(slices, halves))
     return max((c for c in candidates if sum(c[2].values(), ZERO) <= kwh),
-               key=lambda c: (c[1], sum(c[2].values(), ZERO), c[0] is not None))
+                key=lambda c: (c[1], sum(c[2].values(), ZERO), c[0] is not None))
+
+
+def _sum_allocations(first, second):
+    a, b = first[0], second[0]
+    costs = None if a is None and b is None else (a or Fraction()) + (b or Fraction())
+
+    def merge(x, y):
+        return {key: x.get(key, 0) + y.get(key, 0) for key in x.keys() | y.keys()}
+
+    return costs, first[1] + second[1], merge(first[2], second[2]), merge(first[3], second[3])
+
+
+def _rate_fingerprint(slices):
+    return sha256(dump([
+        (a, b, r.category, r.price, r.segment, (r.contract.effective, r.contract.revision) if r.contract else None)
+        for a, b, r in slices
+    ]).encode()).hexdigest()
+
+
+def freeze_local(db, catalog, day, views):
+    """Keep enough evidence for the last published value, not new profile data."""
+    start, end = bounds(day, catalog.zone)
+    slices = catalog.slices(day)
+    fingerprint = _rate_fingerprint(slices)
+    for view in views.values():
+        total = view.get("total")
+        if not total or "epoch" not in total:
+            continue
+        cost, priced, cats, detail = _local_allocation(db, day, total, start, end, slices)
+        view["frozen_allocation"] = [fingerprint, cost, priced, cats, detail]
+
+
+def _frozen_allocation(source_day, slices):
+    frozen = source_day.get("frozen_allocation")
+    if not frozen or frozen[0] != _rate_fingerprint(slices):
+        return None
+    _, cost, priced, cats, detail = frozen
+    return (Fraction(cost) if cost is not None else None, Decimal(priced),
+            {k: Decimal(v) for k, v in cats.items()}, {k: Fraction(v) for k, v in detail.items()})
 
 
 def _decimal_allocation(allocated):
@@ -176,13 +230,15 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
         "local_reference": None, "unpriced_kwh": None, "unallocated_kwh": None,
         "tariff_status": "unknown", "valuation": "equipment_at_contract_price" if equipment else "purchase",
         "regime": None, "epoch": None, "tariff_conflict": None,
+        "direct_coverage_us": 0, "statistical_coverage_us": 0,
+        "index_difference_kwh": None, "index_status": None,
     }
     regimes_day = {rate.contract.regime if rate.contract else None for _, _, rate in slices}
     if len(regimes_day) == 1:
         result["regime"] = next(iter(regimes_day))
     if source_day and source_day["pending"]:
         result["pending"] = True
-    total = source_day.get("total") if source_day and not source_day["pending"] else None
+    total = source_day.get("total") if source_day and not source_day.get("invalidated") else None
     ranges = total.get("ranges", ()) if total else ()
     continuous = False
     if open_at is not None:
@@ -198,9 +254,16 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
     if total:
         kwh = Decimal(total["value"])
         result.update(kwh=kwh, coverage_us=total["coverage"],
-                      origin=total["origin"], quality=total["quality"], epoch=total.get("epoch"))
+                      origin=total["origin"], quality=total["quality"], epoch=total.get("epoch"),
+                      direct_coverage_us=total.get("direct_coverage", total["coverage"] if total["origin"] == "live" else 0),
+                      statistical_coverage_us=total.get("statistical_coverage", sum(b-a for a, b in ranges)
+                                                        if total["origin"] == "statistics" else 0))
         official = total["quality"] == "consolidated" or total.get("kind") == "curve"
-        if total.get("kind") == "curve":
+        frozen = _frozen_allocation(source_day, slices) if result["pending"] else None
+        allow_finance = not result["pending"] or (not official and frozen is not None)
+        if result["pending"]:
+            allocated = frozen or (None, ZERO, {}, {})
+        elif total.get("kind") == "curve":
             # Even the flat-rate shortcut uses the exact total after all
             # intervals have expired. Decimal kWh is a projection for display.
             allocated = _decimal_allocation(
@@ -210,7 +273,7 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
             allocated = (_allocate(slices, [(start, end, kwh)]) if official else
                          _local_allocation(db, day, total, start, end, slices))
         proof = source_day.get("curve_proof")
-        if proof and allocated[1] != kwh:
+        if proof and not result["pending"] and allocated[1] != kwh:
             curve_cost = _curve_allocation(db, day, proof, slices)
             if (curve_cost[1], sum(curve_cost[2].values(), ZERO)) > (
                 allocated[1], sum(allocated[2].values(), ZERO),
@@ -218,15 +281,16 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
                 allocated = curve_cost
         value, priced, cats, detail = allocated
         complete_measure = total["coverage"] == end-start
-        if kwh == ZERO and complete_measure and all(r.contract for _, _, r in slices):
+        if allow_finance and kwh == ZERO and complete_measure and all(r.contract for _, _, r in slices):
             value = Fraction()  # zero consumption actually established
-        elif kwh == ZERO and continuous and all(r.price is not None for a, _, r in slices if a < ranges[0][1]):
+        elif allow_finance and kwh == ZERO and continuous and all(
+                r.price is not None for a, _, r in slices if a < ranges[0][1]):
             # A covered zero costs zero even if its measurement crosses a
             # tariff boundary. Do not assign a category or infer missing kWh.
             value = Fraction()
         # Indexes may describe the primary local consumption, but never silently
         # turn independent local observations into a subset of the official total.
-        index_rows = source_day["tariff_local"] if not equipment else {}
+        index_rows = source_day["tariff_local"] if not equipment and allow_finance else {}
         references = total.get("reference_epochs") if official else None
         if references is not None:
             index_rows = {cat: row for cat, row in index_rows.items() if row["epoch"] in references}
@@ -234,8 +298,17 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
             regimes = {row["regime"] for row in index_rows.values()}
             if len(regimes) == 1:
                 regime = next(iter(regimes))
+                full_domain = [[start, end]]
+                complete_statistics = (
+                    regime == "hphc" and not official and total.get("role") == "energy"
+                    and not total.get("ranges_truncated")
+                    and list(map(list, ranges)) == full_domain and (complete_measure or
+                         total["coverage"] + result["statistical_coverage_us"] == end-start)
+                    and all(r["origin"] == "statistics" and not r["ranges_truncated"]
+                            and list(map(list, r["ranges"])) == full_domain for r in index_rows.values())
+                )
                 if (set(index_rows) == set(REGIMES[regime].categories)
-                        and all(r["coverage"] == end-start for r in index_rows.values())):
+                        and (complete_statistics or all(r["coverage"] == end-start for r in index_rows.values()))):
                     ikwh = {cat: Decimal(r["value"]) for cat, r in index_rows.items()}
                     # Indexes can be validated against a calendar that contains
                     # other categories: the measured category, not time, selects price.
@@ -251,13 +324,27 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
                             result["local_reference"] = {"kwh": iq, "priced_kwh": ip,
                                                          "categories_kwh": ikwh, "energy": iv,
                                                          "difference_kwh": kwh - iq}
+                        elif complete_statistics:
+                            difference = kwh-iq
+                            result.update(index_difference_kwh=difference, index_kwh=iq,
+                                          index_categories_kwh=ikwh,
+                                          index_status="unmatched")
+                            # Comparison is an admissibility check, not
+                            # evidence assigning this residual to a category.
+                            if ZERO <= difference <= min(Decimal(".5"), kwh * Decimal(".10")):
+                                result["index_status"] = "matched" if not difference else "residual"
+                                # An index set proves its own cost. Never add
+                                # the total-meter allocation to it.
+                                value, priced, cats, detail = iv, ip, ikwh, icost
+                            else:
+                                value, priced, cats, detail = None, ZERO, {}, {}
                         elif complete_measure:
                             if iq != kwh or any(cats[cat] > ikwh.get(cat, ZERO) for cat in cats):
                                 result["tariff_conflict"] = {"index_kwh": iq, "index_categories_kwh": ikwh,
                                                              "index_energy": iv}
                             elif ip >= priced and (iv is not None or not kwh):
                                 value, priced, cats, detail = iv if kwh else Fraction(), ip, ikwh, icost
-        if official and result["local_reference"] is None and not equipment:
+        if official and result["local_reference"] is None and not equipment and not result["pending"]:
             locals_ = [r for r in source_day["local"] if r["role"] in ("energy", "power")
                        and (references is None or r["epoch"] in references)]
             if locals_:
@@ -268,8 +355,11 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
                 result["local_reference"] = {"kwh": lq, "priced_kwh": lp,
                                              "categories_kwh": lc, "energy": local_cost,
                                              "difference_kwh": kwh - lq if local["coverage"] == end-start else None}
+        if kwh > ZERO and priced == ZERO:
+            value = None  # a priced zero interval is not a useful expense subtotal
         energy_status = ("estimated" if total["quality"].startswith("estimated") else "complete"
-                         ) if value is not None and complete_measure and priced == kwh else (
+                         ) if (value is not None and complete_measure and priced == kwh and not result["pending"]
+                               and result["index_status"] is None) else (
                              "partial" if value is not None else "unavailable")
         result.update(energy=value, priced_kwh=priced, categories_kwh=cats, category_cost=detail,
                       energy_status=energy_status, unpriced_kwh=kwh-priced,
@@ -335,7 +425,9 @@ def observed_summary(closed, current):
             "closed_total": closed["total"], "includes_today": False,
             "status": "partial", "total": None,
             "origin": current["origin"], "quality": current["quality"],
-            "coverage_us": current["coverage_us"], "day_us": current["day_us"]}
+            "coverage_us": current["coverage_us"], "day_us": current["day_us"],
+            "direct_coverage_us": current["direct_coverage_us"],
+            "statistical_coverage_us": current["statistical_coverage_us"]}
     for plural, key in (("origins", "origin"), ("qualities", "quality")):
         data[plural] = sorted(set(closed[plural]) | ({current[key]} if current[key] else set()))
     data["estimated"] = any(q.startswith("estimated") for q in data["qualities"])

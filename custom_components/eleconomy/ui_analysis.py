@@ -272,7 +272,7 @@ def export_csv(finance, scope, start, end, now, equipment, french):
     output = StringIO(newline="")
     writer = csv.writer(output, delimiter=";" if french else ",")
     writer.writerow(("date", "scope", "metric", "unit", "value", "status", "origin", "quality",
-                     "coverage_us", "day_us"))
+                      "coverage_us", "day_us", "direct_coverage_us", "statistical_coverage_us", "pending"))
 
     def value(number, unit):
         if number is None:
@@ -289,10 +289,16 @@ def export_csv(finance, scope, start, end, now, equipment, french):
                 def write(metric, unit, number, status, quality=r["quality"], origin=r["origin"],
                           coverage=r["coverage_us"]):
                     writer.writerow((label_day, label, metric, unit, value(number, unit), status, origin, quality,
-                                     coverage, r["day_us"]))
+                                      coverage, r["day_us"], r["direct_coverage_us"] if coverage is not None else "",
+                                      r["statistical_coverage_us"] if coverage is not None else "", int(r["pending"])))
 
                 write("consumption", "kWh", r["kwh"], consumption_status(r))
                 write("energy_cost", "EUR", r["energy"], r["energy_status"])
+                if r["kwh"] is not None:
+                    write("priced_consumption", "kWh", r["priced_kwh"], r["energy_status"])
+                    write("unpriced_consumption", "kWh", r["unpriced_kwh"], r["energy_status"])
+                if r["index_difference_kwh"] is not None:
+                    write("meter_minus_tariff_indexes", "kWh", r["index_difference_kwh"], r["index_status"])
                 if asset == scope:
                     write("subscription", "EUR", r["subscription"],
                           "complete" if r["subscription_complete"] else "partial",

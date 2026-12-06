@@ -7,13 +7,14 @@ from fractions import Fraction
 
 from .evidence import catalog_from
 from .finance import day_cost, days, observed_summary, rounded, summarize
-from .model import REGIMES, bounds
+from .model import REGIMES
 from .tariffs import ONE_DAY, amount, date_value
 
 
 PLAN_METADATA = frozenset({"billing_link", "billing_binding"})
 MAX_PAYMENT_ROWS = 366
 MAX_GENERATED_ROWS = 24
+OMITTED = frozenset({"skipped", "refused", "deferred"})
 
 
 def _billing_terms(plan):
@@ -23,7 +24,7 @@ def _billing_terms(plan):
     return {
         "cycle": [plan["start"], plan["end"]],
         "balance": (plan.get("schedule") or {}).get("balance_date"),
-        "dates": sorted(row["date"] for row in plan["payments"] if row["status"] != "skipped"),
+        "dates": sorted(row["date"] for row in plan["payments"] if row["status"] not in OMITTED),
     }
 
 
@@ -138,18 +139,22 @@ def plan_settings(raw):
         keep = row.get("keep", False)
         # Dates outside consumption, or outside the generated calendar, may be
         # legitimate. They cannot affect settlement without attestation.
-        if (at in seen or status not in ("paid", "planned", "skipped")
-                or (status == "skipped" and (keep or value is not None))
+        if (at in seen or status not in ("paid", "planned", *OMITTED)
+                or (status in OMITTED and (keep or value is not None))
                 or type(keep) is not bool or (keep and status == "paid") or (value is None and status == "paid")):
             raise ValueError("Duplicate or incompatible payment")
         seen.add(at)
         records[at] = {"date": at.isoformat(), "status": status, "keep": keep,
                        "amount": str(amount(value)) if value is not None else
                        generated.get(at, {}).get("amount") if status == "planned" else None}
-        if schedule is not None and status != "skipped" and (
+        if schedule is not None and status not in OMITTED and (
             at not in generated or keep or Fraction(records[at]["amount"]) != Fraction(fixed)
         ):
             records[at]["modified"] = True
+    if schedule is not None and balance_date is not None and any(
+        at == balance_date and row["status"] not in OMITTED for at, row in records.items()
+    ):
+        raise ValueError("A fixed instalment cannot replace settlement")
     result["payments"] = [records[day] for day in sorted(records)]
     return result
 
@@ -159,24 +164,36 @@ def settlement(total, plan, as_of):
            "rounding_balance": None, "paid": None, "planned": None, "remaining_installments": None}
     if "payments" not in plan:
         return out
-    paid, planned, kept = Fraction(), Fraction(), Fraction()
+    confirmed, presumed, planned, kept = Fraction(), Fraction(), Fraction(), Fraction()
     count = 0
     plan_known = kept_known = paid_known = True
+    states = {}
     for row in plan["payments"]:
         at = date.fromisoformat(row["date"])
-        if row["status"] == "skipped":
+        if row["status"] in OMITTED:
+            states[row["date"]] = row["status"]
             continue
         if row["status"] == "paid":
             if at > as_of:
                 paid_known = False
+                states[row["date"]] = "check_date"
             else:
-                paid += Fraction(row["amount"])
+                confirmed += Fraction(row["amount"])
+                states[row["date"]] = "confirmed"
             continue
-        if at < as_of:
-            paid_known = False  # a past planned payment must be reconciled, not counted as paid
-            continue
-        count += not row["keep"]
         value = row["amount"] if row["amount"] is not None else plan.get("monthly")
+        if at < as_of:
+            if value is not None:
+                presumed += Fraction(value)
+                states[row["date"]] = "presumed"
+            else:
+                paid_known = False
+                states[row["date"]] = "unknown_amount"
+            continue
+        # On the local debit date it remains scheduled unless explicitly
+        # confirmed. Nothing here claims a bank posting time.
+        states[row["date"]] = "today" if at == as_of else "scheduled"
+        count += not row["keep"]
         if value is None:
             plan_known = False
             kept_known &= not row["keep"]
@@ -184,14 +201,17 @@ def settlement(total, plan, as_of):
             planned += Fraction(value)
             if row["keep"]:
                 kept += Fraction(value)
-    out.update(confirmed_paid=paid if any(row["status"] == "paid" and date.fromisoformat(row["date"]) <= as_of
-                                          for row in plan["payments"]) else None,
+    linked = _covers(_confirmed_terms(plan), _billing_terms(plan))
+    out.update(confirmed_paid=confirmed if "confirmed" in states.values() else None,
+               presumed_paid=presumed if "presumed" in states.values() else None,
                future_planned=planned if plan_known else None,
-               unresolved_past=not paid_known)
-    if not _covers(_confirmed_terms(plan), _billing_terms(plan)):
+               next_payment=next((d for d, status in states.items() if status in ("today", "scheduled")), None),
+               payment_states=states, unresolved_past=not paid_known)
+    if not linked:
         return {**out, "cycle_not_linked": True}
     if not paid_known:
         return out
+    paid = confirmed + presumed
     out.update(paid=paid, planned=planned if plan_known else None, remaining_installments=count)
     if total is None:
         return out

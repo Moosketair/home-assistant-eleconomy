@@ -183,6 +183,7 @@ class FileImport:
             decisions, snapshot = _plan(db, rows, kind)
             # Compare exactly what was previewed, not just the aggregate counts.
             basis = json.dumps([fingerprint, identity, owner, meter, configured, bound, snapshot,
+                                store._reset_state(db).get("era", 0),
                                 db.execute("SELECT count(*) FROM contract_revisions").fetchone()[0],
                                 db.execute("SELECT count(*) FROM tempo_revisions").fetchone()[0]],
                                separators=(",", ":")).encode()

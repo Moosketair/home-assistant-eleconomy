@@ -17,6 +17,7 @@ from typing import Iterable
 from zoneinfo import ZoneInfo
 
 from .evidence import add_evidence, catalog_from, evidence_row, observe_tempo, pack, span_evidence
+from .intervals import compact, supplement, union
 from .model import (
     HALF, HOUR, REGIMES, TEMPO_ZONE, ZERO, Profile, Reading, Source, Span, Thresholds,
     advance, bounds, compare, day_at, fragments, number,
@@ -44,6 +45,18 @@ def decode(payload: str) -> Profile:
 
 def encode(profile: Profile) -> str:
     return dump(asdict(profile))
+
+
+def pack_statistics(profile, cells, *, archived=False):
+    return dump({**asdict(profile), "cells": cells, "archived": archived})
+
+
+def publication(payload, pending):
+    row = json.loads(payload) if payload else {}
+    if row.get("invalidated"):
+        row = {}
+    row.pop("frozen_allocation", None)
+    return {**row, "pending": bool(pending)}
 
 
 @dataclass(frozen=True)
@@ -221,14 +234,15 @@ class Store:
                 continue
             if key == "mode" and self.managed and mode_day:
                 self._set(db, "mode_day", mode_day)
-                db.execute("UPDATE work SET generation=generation+1 WHERE day>=?", (mode_day,))
+                self._dirty(db, (r[0] for r in db.execute(
+                    "SELECT day FROM work WHERE day>=?", (mode_day,)).fetchall()))
             elif stored is not None:
                 raise ValueError("Existing store uses another timezone or mode")
             self._set(db, key, value)
         rules = dump(asdict(self.thresholds))
         if self._setting(db, "thresholds") != rules:
             self._set(db, "thresholds", rules)
-            db.execute("UPDATE work SET generation=generation+1")
+            self._dirty(db, (r[0] for r in db.execute("SELECT day FROM work").fetchall()))
 
     def initialize(self, mode_day=None) -> None:
         self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -241,6 +255,13 @@ class Store:
             if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
                 raise ValueError("WAL not supported by this database location")
 
+    def seed_retention(self, now):
+        # Bound older statistical proof from the first import batch; the
+        # worker subsequently advances this floor only when purging.
+        with self.transaction() as db:
+            if self._setting(db, "half_floor") is None:
+                self._set(db, "half_floor", (day_at(now, self.zone)-timedelta(days=self.policy.half_days)).isoformat())
+
     @staticmethod
     def _setting(db, key: str) -> str | None:
         row = db.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
@@ -251,11 +272,17 @@ class Store:
         db.execute("INSERT OR REPLACE INTO settings VALUES (?,?)", (key, value))
 
     @staticmethod
-    def _dirty(db, days: Iterable[str]) -> None:
+    def _dirty(db, days: Iterable[str], *, preserve=False) -> None:
+        labels = [(day,) for day in sorted(set(days))]
+        if not preserve:
+            # Keep the prior materialization internally for generation checks
+            # and diagnostics; it is no longer a usable publication.
+            db.executemany("UPDATE daily SET payload=json_set(payload,'$.invalidated',1) WHERE day=?", labels)
+            db.executemany("DELETE FROM differences WHERE day=?", labels)
         db.executemany(
             """INSERT INTO work(day,generation) VALUES (?,1)
                ON CONFLICT(day) DO UPDATE SET generation=generation+1""",
-            ((day,) for day in sorted(set(days))),
+            labels,
         )
 
     @staticmethod
@@ -286,6 +313,7 @@ class Store:
                     suspended_entities[name] = max(suspended, suspended_entities.get(name, suspended))
             result = {}
             unchanged = set()
+            invalidated = False
             for role, (epoch, payload, approved, suspended) in previous.items():
                 point = db.execute("SELECT at FROM checkpoint WHERE epoch=?", (epoch,)).fetchone()
                 if point and point[0] > now:
@@ -293,6 +321,7 @@ class Store:
                 if role in blocked_at and selected.get(role) == payload:
                     barrier = max(blocked_at[role], suspended if suspended is not None else -1)
                     db.execute("UPDATE epochs SET suspended=? WHERE id=?", (barrier, epoch))
+                    invalidated |= suspended != barrier
                     unchanged.add(role)
                     continue
                 authorized = (bool(confirmation) and approved != confirmation
@@ -309,6 +338,7 @@ class Store:
                 ):
                     unchanged.add(role)
                 else:
+                    invalidated = True
                     db.execute("UPDATE epochs SET closed=? WHERE id=?", (now, epoch))
                     db.execute("DELETE FROM checkpoint WHERE epoch=?", (epoch,))
                     db.execute("DELETE FROM settings WHERE key=?", (f"incarnation:{epoch}",))
@@ -338,6 +368,8 @@ class Store:
                 result[role] = epoch
                 db.execute("INSERT OR REPLACE INTO checkpoint VALUES (?,?,NULL,NULL)", (epoch, now))
             self._set(db, "configured", "1")
+            if invalidated or (previous and selected.keys() != previous.keys()):
+                self._invalidate_existing(db, (day_at(now, self.zone).isoformat(),))
         return result
 
     def suspended_roles(self) -> set[str]:
@@ -388,6 +420,7 @@ class Store:
             catalog = None
             states = {}
             days = set()
+            invalidated = set()
             floor = self._setting(db, "half_floor")
             for epoch, reading in events:
                 if epoch not in states:
@@ -403,6 +436,7 @@ class Store:
                     db.execute("UPDATE epochs SET suspended=? WHERE id=?", (at, epoch))
                     states[epoch] = source, opened, closed, at, Reading(at, None)
                     self._health(db, "source_needs_reconfirmation")
+                    invalidated.add(day_at(at, self.zone).isoformat())
                     continue
                 if suspended is not None:
                     continue
@@ -486,7 +520,14 @@ class Store:
                 ((ep, point.at, None if point.value is None else str(point.value), point.reset)
                  for ep, (_, _, closed, _, point) in states.items() if closed is None and point is not None),
             )
-            self._dirty(db, days)
+            self._dirty(db, days - invalidated, preserve=True)
+            self._dirty(db, days & invalidated)
+            self._invalidate_existing(db, invalidated - days)
+
+    def _invalidate_existing(self, db, labels):
+        self._dirty(db, (label for label in labels if db.execute(
+            "SELECT 1 FROM work WHERE day=?", (label,),
+        ).fetchone()))
 
     def history_fence(self, epoch, since):
         """Only sources selected on first setup can be backdated explicitly."""
@@ -496,9 +537,55 @@ class Store:
                 return None
             return since if self._setting(db, f"history_bootstrap:{epoch}") else max(opened, since)
 
+    def reset_state(self):
+        with self.transaction(write=False) as db:
+            return self._reset_state(db)
+
+    @classmethod
+    def _reset_state(cls, db):
+        return json.loads(cls._setting(db, "maintenance_reset") or "{}")
+
+    def erase_energy(self, at, operation, retired_request=None, rebuild=None):
+        """Erase only this database's product data; fence all in-flight generations."""
+        if operation not in ("erase_now", "erase_rebuild", "factory"):
+            raise ValueError("Invalid maintenance operation")
+        with self.transaction() as db:
+            db.execute("PRAGMA secure_delete=ON")
+            previous = self._reset_state(db)
+            for table in (
+                "curve_detail", "curve_days", "file_days", "index_readings", "official_origins", "revisions",
+                "differences", "daily", "work", "profiles", "historical_changes", "finance_evidence",
+                "unallocated", "checkpoint", "health", "bucket_quality", "tariff_periods",
+            ):
+                db.execute(f"DELETE FROM {table}")
+            db.execute("DELETE FROM tempo_revisions WHERE origin IS NOT 'manual'")
+            db.execute("""DELETE FROM settings WHERE key GLOB 'cursor:*' OR key GLOB 'history_continuity:*'
+                OR key IN ('ha_history_job','tempo_history','maintenance_rebuild','last_publication')""")
+            for key, raw in db.execute("SELECT key,value FROM settings WHERE key GLOB 'remote_state:*'").fetchall():
+                state = json.loads(raw)
+                keep = {k: state[k] for k in ("next", "serial", "credential_id", "identity") if k in state}
+                keep["serial"] = keep.get("serial", 0) + 1
+                self._set(db, key, dump(keep))
+            if operation == "factory":
+                for table in ("epochs", "contract_revisions", "contracts", "tempo_revisions", "finance_commands", "settings"):
+                    db.execute(f"DELETE FROM {table}")
+            else:
+                # Break every direct interval at the cut, including on reload.
+                db.execute("INSERT INTO checkpoint SELECT id,?,NULL,NULL FROM epochs WHERE closed IS NULL", (at,))
+            result = {"era": previous.get("era", 0) + 1, "at": at, "operation": operation,
+                      "retired": retired_request, "rebuild": rebuild}
+            self._set(db, "maintenance_reset", dump(result))
+            return result
+
+    def _automatic_floor(self, db):
+        reset = self._reset_state(db)
+        return reset["at"] if reset.get("operation") in ("erase_now", "factory") else 0
+
     def history_progress(self, progress=None):
         with self.transaction(write=progress is not None) as db:
             if progress is not None:
+                if self._reset_state(db).get("retired") == progress.get("id") and progress.get("id") is not None:
+                    return {}
                 self._set(db, "ha_history_job", dump(progress))
                 return progress
             return json.loads(self._setting(db, "ha_history_job") or "{}")
@@ -508,6 +595,8 @@ class Store:
         if len(batches) > 7:
             raise ValueError("Historical batch too large")
         with self.transaction() as db:
+            if self._reset_state(db).get("retired") == progress["id"]:
+                raise ValueError("Retired history request")
             attested = False
             outcomes = {}
             for label, spans in sorted(batches.items()):
@@ -568,6 +657,8 @@ class Store:
                          and not source.identity.startswith("unregistered:")
                          and self._setting(db, f"history_bootstrap:{epoch}") is not None)
             limit = bootstrap_since if bootstrap else opened
+            if _db is None:
+                limit = max(limit, self._automatic_floor(db))
             floor = self._setting(db, "half_floor")
             existing_half = db.execute(
                 "SELECT 1 FROM profiles WHERE day=? AND epoch=? AND origin=? AND grain='half' LIMIT 1",
@@ -581,6 +672,13 @@ class Store:
                 grains = ("day", "half") if floor is None or label >= floor or existing_half else ("day",)
             profiles = {}
             evidence = {}
+            cells = []
+            raw_prefix = Profile()
+            raw_cells = []
+            live = (db.execute("""SELECT payload FROM profiles WHERE day=? AND epoch=?
+                AND origin='live' AND grain='day'""", (label, epoch)).fetchone()
+                if origin == "recorder" and not tariff and source.kind == "energy" else None)
+            first_live = decode(live[0]).ranges[0][0] if live else None
             catalog = (catalog_from(db, self.zone) if not tariff and origin == "recorder"
                        and source.kind in ("energy", "power")
                        and not source.role.startswith(("tariff:", "comparison:")) else None)
@@ -595,11 +693,33 @@ class Store:
                 first = span.start if first is None else first
                 for _, grain, bucket, part in self._profiles(span, source.regime, grains):
                     profiles.setdefault((grain, bucket), Profile()).add(part)
+                    if grain == "day" and origin == "statistics":
+                        cells.append((part.start, part.end, part.value))
+                    if grain == "day" and first_live is not None and part.end <= first_live:
+                        raw_prefix.add(part)
+                        raw_cells.append((part.start, part.end, part.value))
                     if grain == "day" and catalog and catalog.contracts:
                         span_evidence(evidence, catalog, day, part)
             if not profiles:
                 return finish("rejected")  # an empty/failed Recorder read is not a withdrawal
             updates = {key: encode(value) for key, value in profiles.items()}
+            if cells:
+                # Old periods keep just economically homogeneous blocks and
+                # the boundaries needed for the non-overlapping supplement.
+                archived = floor is not None and label < floor
+                if archived:
+                    cells = self._compact_statistics(db, label, epoch, cells)
+                updates[(main_grain, start)] = pack_statistics(
+                    profiles[(main_grain, start)], cells, archived=archived,
+                )
+            elif raw_cells:
+                # Recorder's exact deltas before the first live interval can
+                # be compacted without preserving every native state.
+                updates[(main_grain, start)] = dump({
+                    **asdict(profiles[(main_grain, start)]),
+                    "prefix": asdict(raw_prefix),
+                    "prefix_cells": compact(raw_cells, catalog.slices(day) if catalog else (), ()),
+                })
             grain_filter = ("grain='tariff'" if tariff else "grain='day'" if origin == "statistics"
                             else "grain IN ('day','half')")
             existing = {(grain, bucket): payload for grain, bucket, payload in db.execute(
@@ -617,6 +737,20 @@ class Store:
                     db.execute("DELETE FROM finance_evidence WHERE day=? AND epoch=? AND origin=?", key_fin[:3])
                     if evidence:
                         db.execute("INSERT INTO finance_evidence VALUES (?,?,?,?,?)", (*key_fin, pack(evidence)))
+                    state = db.execute("SELECT generation=done FROM work WHERE day=?", (label,)).fetchone()
+                    if state == (1,):
+                        # The energy projection is unchanged. Replace the
+                        # frozen allocation atomically with the new proof.
+                        from .finance import freeze_local
+
+                        views = {scope: json.loads(raw) for scope, raw in db.execute(
+                            "SELECT scope,payload FROM daily WHERE day=? AND scope=?", (label, source.scope),
+                        )}
+                        freeze_local(db, catalog, day, views)
+                        db.executemany("UPDATE daily SET payload=? WHERE day=? AND scope=?",
+                                       ((dump(value), label, scope) for scope, value in views.items()))
+                    else:
+                        self._dirty(db, (label,))
                     return finish("written", retained_value)
                 return finish("unchanged", retained_value)
             old_day = existing.get((main_grain, start))
@@ -627,7 +761,7 @@ class Store:
             )):
                 self._health(db, "historical_snapshot_reduced")
                 return finish("rejected")
-            if old_day and old_day != new_day:
+            if old_day and decode(old_day) != decode(new_day):
                 # Store the superseded aggregate, not a second copy of the input states.
                 db.execute("""INSERT INTO historical_changes(day,epoch,origin,previous,updated,grain)
                                VALUES (?,?,?,?,?,?)""", (label, epoch, origin, old_day, new_day, main_grain))
@@ -643,7 +777,10 @@ class Store:
                 db.execute("DELETE FROM finance_evidence WHERE day=? AND epoch=? AND origin=?", key_fin[:3])
                 if evidence:
                     db.execute("INSERT INTO finance_evidence VALUES (?,?,?,?,?)", (*key_fin, pack(evidence)))
-            self._dirty(db, (label,))
+            previous_cells = json.loads(old_day).get("cells", []) if old_day and cells else []
+            appended = (bool(previous_cells) and not tariff and not archived
+                        and json.loads(new_day)["cells"][:len(previous_cells)] == previous_cells)
+            self._dirty(db, (label,), preserve=old_day is None or appended)
             return finish("written", retained_value)
 
     def apply_official(self, rows: Iterable[OfficialDay], *, cursor_key: str = "",
@@ -665,6 +802,8 @@ class Store:
                 if value is not None and value < 0:
                     raise ValueError("Invalid official energy")
                 day = item.day.isoformat()
+                if item.start < self._automatic_floor(db):
+                    continue
                 params = day, item.scope
                 same = db.execute(
                     "SELECT kwh,complete,withdrawn FROM revisions WHERE day=? AND scope=? AND revision=?",
@@ -700,17 +839,22 @@ class Store:
         cursor, rows = provider.read(scope, start, end, as_of, after, limit)
         return self.apply_official(rows, cursor_key=key, after=after, cursor=cursor)
 
-    def pending(self, limit: int = 100) -> list[str]:
+    def pending(self, limit: int = 100, *, first: str | None = None) -> list[str]:
         if not 1 <= limit <= 1000:
             raise ValueError("Invalid work limit")
         with self.transaction(write=False) as db:
-            return [r[0] for r in db.execute(
-                "SELECT day FROM work WHERE done<generation ORDER BY day LIMIT ?", (limit,),
-            )]
+            head = (db.execute("SELECT day FROM work WHERE day=? AND done<generation", (first,)).fetchall()
+                    if first else [])
+            tail = db.execute(
+                "SELECT day FROM work WHERE done<generation AND day IS NOT ? ORDER BY day LIMIT ?",
+                (first, limit-len(head)),
+            )
+            return [day for day, in [*head, *tail]]
 
     def recalculate(self, day: str, before_publish=None) -> bool:
         bounds_day = bounds(date.fromisoformat(day), self.zone)
         with self.transaction(write=False) as db:
+            reset = self._setting(db, "maintenance_reset")
             state = db.execute("SELECT generation,done FROM work WHERE day=?", (day,)).fetchone()
             if state is None or state[0] == state[1]:
                 return False
@@ -744,13 +888,22 @@ class Store:
             if self.managed and mode_day:
                 if mode == "enedis" and day < mode_day:
                     mode = "hybrid"
-        views, differences = self._calculate(bounds_day, raw, official, rules, mode, self.managed, remote_epochs,
-                                             curves, imported)
+            views, differences = self._calculate(bounds_day, raw, official, rules, mode, self.managed, remote_epochs,
+                                                 curves, imported)
+            # Freeze only the allocation from this input snapshot. While live
+            # data are appended, read paths must not use new proof for old kWh.
+            if mode != "enedis":
+                from .finance import freeze_local
+
+                catalog = catalog_from(db, self.zone)
+                if catalog.contracts:
+                    freeze_local(db, catalog, date.fromisoformat(day), views)
         if before_publish is not None:
             before_publish()
         with self.transaction() as db:
             # The check, publication and acknowledgement are one writer transaction.
-            if db.execute("SELECT generation,done FROM work WHERE day=?", (day,)).fetchone() != state:
+            if (self._setting(db, "maintenance_reset") != reset
+                    or db.execute("SELECT generation,done FROM work WHERE day=?", (day,)).fetchone() != state):
                 return False
             db.execute("DELETE FROM daily WHERE day=?", (day,))
             db.execute("DELETE FROM differences WHERE day=?", (day,))
@@ -762,6 +915,36 @@ class Store:
             db.execute("UPDATE work SET done=? WHERE day=?", (generation, day))
         return True
 
+    def queue_recalculation(self, start, end, at):
+        """Mark already recorded days only. No imports and no source mutations."""
+        with self.transaction() as db:
+            job = self._maintenance_status(db)
+            if job.get("status") == "running":
+                return job
+            args = (start or "", end or "9999")
+            asked = db.execute("UPDATE work SET generation=generation+1 WHERE day>=? AND day<?", args).rowcount
+            job = {"start": start, "end": end, "requested_at": at, "scheduled_days": asked}
+            if not asked:
+                job["completed_at"] = at
+            self._set(db, "maintenance_rebuild", dump(job))
+            return self._maintenance_status(db)
+
+    def _maintenance_status(self, db):
+        job = json.loads(self._setting(db, "maintenance_rebuild") or "{}")
+        global_pending = db.execute("SELECT count(*) FROM work WHERE done<generation").fetchone()[0]
+        if job:
+            job["remaining_days"] = 0 if job.get("completed_at") else db.execute(
+                "SELECT count(*) FROM work WHERE done<generation AND day>=? AND day<?",
+                (job["start"] or "", job["end"] or "9999"),
+            ).fetchone()[0]
+            job["status"] = "running" if job["remaining_days"] else "complete"
+        return {"status": "idle", **job, "recalculation_pending_days": global_pending,
+                "last_publication": int(self._setting(db, "last_publication") or 0) or None}
+
+    def maintenance_status(self):
+        with self.transaction(write=False) as db:
+            return self._maintenance_status(db)
+
     @staticmethod
     def _calculate(day_bounds, raw, official, rules, mode, managed=False, remote_epochs=(),
                    curves=(), imported=None):
@@ -770,20 +953,53 @@ class Store:
         grouped = defaultdict(dict)
         for epoch, src, origin, payload in raw:
             p = decode(payload)
-            grouped[(epoch, src)][origin] = p
+            grouped[(epoch, src)][origin] = p, (json.loads(payload) if origin != "live" else {})
         scopes = defaultdict(list)
         for (epoch, payload), alternatives in grouped.items():
             src = Source(**json.loads(payload))
-            # Direct observation takes precedence once present: polling history
-            # must not silently fill gaps detected by live state reports.
-            origin, p = max(alternatives.items(), key=lambda row: ORIGINS[row[0]])
-            scopes[src.scope].append({
+            origin = max(alternatives, key=ORIGINS.get)
+            p, _ = alternatives[origin]
+            stats = alternatives.get("statistics")
+            backfill = None
+            prefix_cells = ()
+            if origin == "live" and src.kind == "energy" and "recorder" in alternatives:
+                recorder, raw = alternatives["recorder"]
+                if recorder.ranges and recorder.ranges[-1][1] <= p.ranges[0][0]:
+                    backfill = recorder
+                elif raw.get("prefix"):
+                    prefix = decode(dump(raw["prefix"]))
+                    if prefix.ranges[-1][1] <= p.ranges[0][0]:
+                        backfill, prefix_cells = prefix, raw["prefix_cells"]
+            proven_ranges = union([*p.ranges, *(backfill.ranges if backfill else ())])
+            # A different epoch, scope or sensor is never a supplement.
+            cells, stat_ranges, extra = supplement(
+                Profile(ranges=proven_ranges) if origin != "statistics" else None, stats[0], stats[1].get("cells", ()),
+            ) if (
+                stats and src.kind == "energy" and p.covered < duration) else ([], [], ZERO)
+            ranges = union([*proven_ranges, *stat_ranges])
+            row = {
                 "role": src.role, "epoch": epoch, "kind": src.kind, "origin": origin,
                 "regime": src.regime,
                 "quality": p.quality, "value": str(p.amount), "coverage": p.covered,
-                "ranges": p.ranges[:MAX_API_RANGES], "ranges_truncated": len(p.ranges) > MAX_API_RANGES,
+                "ranges": ranges[:MAX_API_RANGES], "ranges_truncated": len(ranges) > MAX_API_RANGES,
                 "alternatives": sorted(alternatives),
-            })
+                "direct_coverage": p.covered if origin == "live" else 0,
+                "statistical_coverage": sum(b-a for a, b in stat_ranges),
+            }
+            if (cells or backfill) and origin != "statistics":
+                row.update(origin="mixed", quality="mixed_unverified" if cells else p.quality,
+                           value=str(p.amount + extra + (backfill.amount if backfill else ZERO)),
+                           coverage=p.covered + (backfill.covered if backfill else 0),
+                           measured={**row, "ranges": p.ranges[:MAX_API_RANGES],
+                                     "ranges_truncated": len(p.ranges) > MAX_API_RANGES},
+                           statistical_cells=cells)
+                if backfill:
+                    row["recorder_prefix"] = {
+                        "epoch": epoch, "origin": "recorder", "ranges": backfill.ranges,
+                        "coverage": backfill.covered, "ranges_truncated": False, "value": str(backfill.amount),
+                        "cells": prefix_cells,
+                    }
+            scopes[src.scope].append(row)
         remotes = {row[0]: row[1:] for row in official}
         views, differences = {}, []
         external = {"grid_import"} if curves or imported else set()
@@ -792,8 +1008,8 @@ class Store:
             primary = "energy" if any(r["role"] == "energy" for r in local) else "power"
             candidates = [r for r in local if r["role"] in ("energy", "power")
                           or r["role"].startswith("equipment:")]
-            best = max(candidates, key=lambda r: (r["coverage"] == duration,
-                       r["role"] == primary, r["coverage"], r["epoch"]), default=None)
+            best = max(candidates, key=lambda r: (r["coverage"] + r["statistical_coverage"] == duration,
+                       r["role"] == primary, r["coverage"] + r["statistical_coverage"], r["epoch"]), default=None)
             remote = remotes.get(scope)
             official_valid = remote and remote[4] is not None and not remote[6] and remote[5] is not None
             curve = preferred_curve(curves) if scope == "grid_import" else None
@@ -843,6 +1059,10 @@ class Store:
             detail = {}
             for row in sorted(tariff, key=lambda r: (r["coverage"], r["epoch"])):
                 detail[row["role"].split(":", 1)[1]] = row
+            # Equal temporal proof alone must not combine indexes from two
+            # contradictory epochs of the same role.
+            if len(detail) != len(tariff):
+                detail = {}
             residual = None
             regimes = {row["regime"] for row in detail.values()}
             remote_aligned = official_valid and (not remote[8] or all(r["epoch"] in remote_epochs for r in detail.values()))
@@ -886,9 +1106,38 @@ class Store:
             "SELECT key FROM settings WHERE key GLOB 'remote_epoch:*' AND value=?", (meter,),
         )}
 
-    def maintain(self, now: int, limit: int = 100) -> tuple[int, int]:
-        done = sum(self.recalculate(day) for day in self.pending(limit))
-        return done, self.purge(now)
+    def maintain(self, now: int, limit: int = 100, *, published=None) -> tuple[int, int]:
+        # Reserve one slot for the civil day in progress. The oldest jobs
+        # still get every other slot even under continuous direct collection.
+        first = day_at(now, self.zone).isoformat() if limit > 1 else None
+        done = [day for day in self.pending(limit, first=first) if self.recalculate(day)]
+        if done:
+            with self.transaction() as db:
+                self._set(db, "last_publication", str(now))
+                job = json.loads(self._setting(db, "maintenance_rebuild") or "{}")
+                if job and not job.get("completed_at") and not db.execute(
+                    "SELECT 1 FROM work WHERE done<generation AND day>=? AND day<? LIMIT 1",
+                    (job["start"] or "", job["end"] or "9999"),
+                ).fetchone():
+                    self._set(db, "maintenance_rebuild", dump({**job, "completed_at": now}))
+        if published is not None:
+            published.extend(done)
+        return len(done), self.purge(now)
+
+    def _compact_statistics(self, db, label, epoch, cells, catalog=None):
+        profiles = dict(db.execute(
+            """SELECT origin,payload FROM profiles WHERE day=? AND epoch=? AND grain='day'
+               AND origin IN ('live','recorder')""", (label, epoch),
+        ))
+        ranges = decode(profiles["live"]).ranges if "live" in profiles else []
+        if raw := profiles.get("recorder"):
+            recorder = decode(raw)
+            if not ranges or recorder.ranges[-1][1] <= ranges[0][0]:
+                ranges = [*ranges, *recorder.ranges]
+            elif prefix := json.loads(raw).get("prefix"):
+                ranges = [*ranges, *prefix["ranges"]]
+        catalog = catalog or catalog_from(db, self.zone)
+        return compact(cells, catalog.slices(date.fromisoformat(label)), ranges)
 
     def purge(self, now: int) -> int:
         floor = (day_at(now, self.zone) - timedelta(days=self.policy.half_days)).isoformat()
@@ -902,6 +1151,22 @@ class Store:
                    AND EXISTS (SELECT 1 FROM daily JOIN epochs AS e ON e.id=p.epoch
                                 WHERE day=p.day AND scope=json_extract(e.source,'$.scope'))"""
             catalog = catalog_from(db, self.zone)
+            previous_floor = self._setting(db, "half_floor")
+            if previous_floor is None or previous_floor < floor:
+                republish = set()
+                for day, epoch, bucket, payload in db.execute(
+                    """SELECT day,epoch,bucket,payload FROM profiles
+                       WHERE day>=? AND day<? AND grain='day' AND origin='statistics'
+                       AND json_extract(payload,'$.archived')=0""", (previous_floor or "", floor),
+                ).fetchall():
+                    original = json.loads(payload)["cells"]
+                    cells = self._compact_statistics(db, day, epoch, original, catalog)
+                    db.execute("UPDATE profiles SET payload=? WHERE day=? AND grain='day' AND epoch=? "
+                               "AND origin='statistics' AND bucket=?",
+                               (pack_statistics(decode(payload), cells, archived=True), day, epoch, bucket))
+                    if len(cells) < len(original):
+                        republish.add(day)
+                self._dirty(db, republish, preserve=True)
             if catalog.contracts:
                 profiles = db.execute("SELECT p.day,p.epoch,p.origin,p.payload" + eligible + """
                     AND EXISTS (SELECT 1 FROM epochs WHERE id=p.epoch
@@ -948,7 +1213,7 @@ class Store:
         if not 0 < (end - start).days <= 3660:
             raise ValueError("History range out of bounds")
         with self.transaction(write=False) as db:
-            return {day: {**json.loads(payload), "pending": bool(pending)}
+            return {day: publication(payload, pending)
                     for day, payload, pending in db.execute(
                         """SELECT d.day,payload,generation<>done FROM daily AS d JOIN work AS w ON d.day=w.day
                            WHERE scope=? AND d.day>=? AND d.day<? ORDER BY d.day""",
@@ -965,7 +1230,7 @@ class Store:
             for key in (day.isoformat()[:7], str(day.year)):
                 item = totals[key]
                 item["expected_days"] += 1
-                if row and not row["pending"] and row["total"]:
+                if row and row.get("total"):
                     total = row["total"]
                     if total["coverage"] == row["end"] - row["start"]:
                         item["covered_kwh"] += Decimal(total["value"])
@@ -1045,14 +1310,18 @@ class Store:
 
     def day_report(self, day: date, scope: str) -> dict:
         with self.transaction(write=False) as db:
-            return {"day": self.day(day, scope, db=db), "differences": self.differences(scope, day, db=db),
+            raw = self.day(day, scope, db=db)
+            public = publication(dump(raw), raw["pending"]) if raw else None
+            return {"day": public, "differences": self.differences(scope, day, db=db),
                     "detail": self.detail(day, scope, db=db)}
 
     def diagnostics(self) -> dict:
         with self.transaction(write=False) as db:
-            return {"schema": SCHEMA, "recalculation_pending": db.execute(
-                "SELECT EXISTS(SELECT 1 FROM work WHERE done<>generation)").fetchone()[0] == 1,
-                    "history_correction_needs_review": db.execute(
+            job = self._maintenance_status(db)
+            return {"schema": SCHEMA, "recalculation_pending": job["recalculation_pending_days"] > 0,
+                    "recalculation_pending_days": job["recalculation_pending_days"],
+                    "maintenance_status": job["status"], "last_publication": job["last_publication"],
+                     "history_correction_needs_review": db.execute(
                         "SELECT EXISTS(SELECT 1 FROM health WHERE reason='historical_snapshot_reduced')",
                       ).fetchone()[0] == 1}
 

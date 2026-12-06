@@ -38,6 +38,7 @@ async def history(hass, connection, msg):
     if entry is None or entry.domain != DOMAIN or runtime is None or runtime.stopping.is_set():
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry not loaded")
         return
+    reset = runtime.history_reset
     scope = msg.get("scope", runtime.scope)
     try:
         if msg.get("assets"):
@@ -73,7 +74,8 @@ async def history(hass, connection, msg):
     except (OSError, sqlite3.Error):
         connection.send_error(msg["id"], const.ERR_UNKNOWN_ERROR, "Eleconomy storage unavailable")
         return
-    if runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime:
+    if (runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
+            or runtime.history_reset is not reset):
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
         return
     connection.send_result(msg["id"], result)
@@ -113,6 +115,7 @@ async def financial(hass, connection, msg):
     if entry is None or entry.domain != DOMAIN or runtime is None or runtime.stopping.is_set():
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry not loaded")
         return
+    reset = runtime.history_reset
     view = msg["view"]
     scope = msg.get("scope", runtime.scope)
     try:
@@ -160,7 +163,8 @@ async def financial(hass, connection, msg):
     except (OSError, sqlite3.Error):
         connection.send_error(msg["id"], const.ERR_UNKNOWN_ERROR, "Eleconomy storage unavailable")
         return
-    if runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime:
+    if (runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
+            or runtime.history_reset is not reset):
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
         return
     if view == "equipment" and (graph, bindings) != runtime.active_equipment_graph():

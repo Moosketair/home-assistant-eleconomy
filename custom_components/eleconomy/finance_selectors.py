@@ -27,7 +27,7 @@ def payments_fields():
             "amount": text, "balance_date": date,
         }, required=("first", "day", "count", "amount")),
         "payments": _object("payments", {
-            "date": date, "status": choices(("paid", "planned", "skipped"), "payment_status"),
+            "date": date, "status": choices(("paid", "planned", "skipped", "refused", "deferred"), "payment_status"),
             "amount": text, "keep": selector.BooleanSelector(),
         }, multiple=True, label="date", required=("status",)),
     }
@@ -91,7 +91,7 @@ def finance_selectors():
         "payment_plan": _object("payment_plan", {
             "start": date, "end": date, "monthly": text,
             "payments": _object("payments", {
-                "date": date, "status": choices(("paid", "planned", "skipped"), "payment_status"),
+                "date": date, "status": choices(("paid", "planned", "skipped", "refused", "deferred"), "payment_status"),
                 "amount": text, "keep": boolean,
             }, multiple=True, label="date"),
         }),

@@ -116,28 +116,31 @@ def statistical_spans(rows, unit, start, end, max_kw: Decimal, since: int, *, ch
         previous = at, value, state, reset
 
 
-def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False):
+def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False, *, until=None):
     """Runs on Recorder's executor. Never accesses SQL tables or writes HA history."""
     from homeassistant.components.recorder.history import get_significant_states
     from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
     from homeassistant.components.recorder import get_instance
 
     start, end = bounds(day, zone, 6 if tariff else 0)
+    if until is not None:
+        end = min(end, until)
     results = {}
-    if since >= end:
+    if max(start, since) >= end:
         return results
     if raw_days and source.kind != "period":
         manager = get_instance(hass).recorder_runs_manager
         # Core has no public bounded enumeration of internal restarts. Only
         # use intervals fully inside a known uninterrupted Recorder run.
         current, first = manager.current, manager.first
-        runs = [(stamp(current.start), end)]
-        if first.end:
+        runs = [(stamp(current.start), end)] if current is not None else []
+        if first is not None and first.end:
             runs.append((stamp(first.start), stamp(first.end)))
         # Bound each Recorder query to one physical hour. Keep one actual copy
         # of samples at shared boundaries (the HA helper uses strict endpoints).
         states = []
-        for at in range(start, end, HOUR):
+        earliest = start + max(0, (since-start)//HOUR)*HOUR
+        for at in range(earliest, end, HOUR):
             if not any(left < min(end, at + HOUR) and right >= at for left, right in runs):
                 continue
             stop = min(end, at + HOUR)
@@ -163,3 +166,7 @@ def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False):
             if spans:
                 results["statistics"] = spans
     return results
+
+
+def fetch_current(hass, source, policy, day, zone, raw, since, until):
+    return fetch(hass, source, policy, day, zone, raw, since, until=until)

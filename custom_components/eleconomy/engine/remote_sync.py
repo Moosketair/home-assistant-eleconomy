@@ -9,7 +9,7 @@ import secrets
 
 from .gateways import ConsoAPI, MyElectricalData
 from .evidence import catalog_from
-from .model import HOUR, TEMPO_ZONE, day_at
+from .model import HOUR, TEMPO_ZONE, bounds, day_at
 from .remote_curves import store_curves
 from .tariffs import ONE_DAY
 
@@ -90,6 +90,10 @@ class RemoteLedger:
             interval = 24 * HOUR
             history = self.history_days or 1095
             floor = today - history*ONE_DAY
+            cutoff = self.store._automatic_floor(db)
+            if cutoff:
+                first = day_at(cutoff, TEMPO_ZONE)
+                floor = max(floor, first + ONE_DAY if bounds(first, TEMPO_ZONE)[0] < cutoff else first)
             end = today
             backfill = False
             if kind is None:
@@ -129,6 +133,8 @@ class RemoteLedger:
             else:
                 kind = kind or ("daily" if now < state.get("curve_retry", 0) else "curve")
             start = max(floor, end - (max_days if backfill and kind == "daily" else 7)*ONE_DAY)
+            if start >= end:
+                return None
             serial = state.get("serial", 0) + 1
             request = [str(start), str(end), backfill, kind]
             state.update(serial=serial, next=now+interval, attempted=now, request=request, operation=kind)
@@ -218,6 +224,7 @@ class RemoteLedger:
                     # request in the same reservation, even when the response is empty.
                     state["curve_retry"] = now+48*HOUR
             elif window.kind == "index":
+                rows = [r for r in rows if r[0] >= self.store._automatic_floor(db)]
                 db.executemany("INSERT OR IGNORE INTO index_readings VALUES (?,?,?,?,?,?,?,?,?)", rows)
                 state["index_count"] = len(rows)
                 if rows:

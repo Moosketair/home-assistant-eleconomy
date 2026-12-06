@@ -9,6 +9,7 @@ import voluptuous as vol
 from homeassistant.components import websocket_api as ws
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.websocket_api import const
+from homeassistant.core import callback
 
 from .api import _wire
 from .engine.equipment import analysis, roots, separate_branches
@@ -16,6 +17,7 @@ from .engine.evidence import catalog_from
 from .engine.model import HOUR, day_at, stamp
 from .engine.tariffs import ONE_DAY, date_value, effective_at
 from .recorder_port import power_samples
+from .runtime import UPDATE_EVENT
 from .sources import DOMAIN, reading, recorder_identity_since
 from .ui_analysis import background, calendar_detail, calendar_month, comparison, export_csv
 from .ui_data import current_terms, dashboard, device_period, reliability, simulation, timeline
@@ -39,6 +41,23 @@ def _safe_source(runtime, src):
     name = src.entity
     return (name not in runtime.invalid and runtime._identity_matches(src)
             and (name not in runtime.watches or runtime._proof_matches(name)))
+
+
+@ws.websocket_command({vol.Required("type"): f"{DOMAIN}/subscribe"})
+@callback
+def subscribe(hass, connection, msg):
+    """Entry-scoped invalidation hints only; all data still use ACL-checked reads."""
+    if not connection.user.is_admin:
+        connection.send_error(msg["id"], const.ERR_UNAUTHORIZED, "Administrator required")
+        return
+
+    @callback
+    def changed(event):
+        if connection.user.is_admin:
+            connection.send_event(msg["id"], event.data)
+
+    connection.subscriptions[msg["id"]] = hass.bus.async_listen(UPDATE_EVENT, changed)
+    connection.send_result(msg["id"])
 
 
 def _live_power(runtime, source, now):
@@ -89,7 +108,8 @@ def _context(runtime, now):
                                                    "invalid_statistics", "no_history", "rejected_snapshot")
                                  for row in runtime.history_status.get("sources", {}).values()),
         "recorder_ok": ("recorder" in runtime.hass.config.components
-                        and get_instance(runtime.hass).is_alive() and not runtime.recorder_failed),
+                         and get_instance(runtime.hass).is_alive()
+                         and not (runtime.recorder_failed or runtime.current_recorder_failed)),
     }
 
 
@@ -166,6 +186,7 @@ async def interface(hass, connection, msg):
     if entry is None or entry.domain != DOMAIN or runtime is None or runtime.stopping.is_set():
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry not loaded")
         return
+    reset = runtime.history_reset
     now = runtime.now()
     today = day_at(now, runtime.store.zone)
     scope = runtime.scope
@@ -280,7 +301,8 @@ async def interface(hass, connection, msg):
                     return
                 result = await execute(runtime.finance.edit_tariff, edit["action"],
                                        effective_at(at, runtime.store.zone) if isinstance(at, str) else at,
-                                       list(edit["expected"]), edit["fields"], edit["confirmed"], runtime.now())
+                                        list(edit["expected"]), edit["fields"], edit["confirmed"], runtime.now())
+            runtime.notify("plan")
         else:
             result = await execute(simulation, runtime.finance, scope, today, runtime.finance_plan, msg["monthly"])
     except (ValueError, OverflowError):
@@ -289,7 +311,8 @@ async def interface(hass, connection, msg):
     except (OSError, sqlite3.Error):
         connection.send_error(msg["id"], const.ERR_UNKNOWN_ERROR, "Eleconomy storage unavailable")
         return
-    if runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime:
+    if (runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
+            or runtime.history_reset is not reset):
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
         return
     if graph is not None and graph != _equipment_graph(runtime):

@@ -21,9 +21,9 @@ from .engine.periods import RECENT_REPORT, valid_until
 from .engine.store import Policy, Store
 from .finance_flow import graph_source_terms, saved_payment_plan
 from .gateway_secrets import load_gateway, remove_gateway
-from .history import replay
+from .history import history_request, replay
 from .incarnations import incarnations
-from .recorder_port import fetch
+from .recorder_port import fetch, fetch_current
 from .remote_port import RemoteSync, tempo_schedule
 from .sources import reading, recorder_identity_since, registry_identity
 
@@ -31,6 +31,8 @@ _LOGGER = logging.getLogger(__name__)
 QUEUE_SIZE = 8192
 BATCH_SIZE = 512
 INTERVAL = 30
+CURRENT_RECOVERY_INTERVAL = 15 * 60
+UPDATE_EVENT = "eleconomy_update"
 
 
 class Runtime:
@@ -42,6 +44,7 @@ class Runtime:
         self.scope = config["scope"]
         self.history_days = config["history_days"]
         self.history_request = config.get("history_request")
+        self.history_reset = {}
         self.offpeak_method = config.get("offpeak_method")
         self.period_reports = {}
         self.history_status = {}
@@ -85,15 +88,21 @@ class Runtime:
         self.queue = deque()
         self.wake = asyncio.Event()
         self.stopping = asyncio.Event()
+        self.maintenance_lock = asyncio.Lock()
+        self.maintenance_confirmation = None
+        self.factory_pending = False
         self.unsub = []
         self.latest_power = None
         self.invalid = set()
         self.invalid_since = {}
         self.failed = False
         self.recorder_failed = False
+        self.current_recorder_failed = False
+        self.recalculation_failures = 0
         self.overflow = False
-        self.worker = self.importer = None
+        self.worker = self.importer = self.current_importer = None
         self.tick = True
+        self.update_timer = None
 
     @staticmethod
     def now():
@@ -121,12 +130,20 @@ class Runtime:
 
     @property
     def configured_history_request(self):
-        return (self.entry.options or self.entry.data).get("history_request")
+        current = (self.entry.options or self.entry.data).get("history_request")
+        if current and current["id"] != self.history_reset.get("retired"):
+            return current
+        return self.history_reset.get("rebuild")
 
     async def start(self):
         self.incarnations.configured = self.watches
         now = self.now()
         await self.hass.async_add_executor_job(self.store.initialize, str(day_at(now, self.store.zone)))
+        await self.hass.async_add_executor_job(self.store.seed_retention, now)
+        self.history_reset = await self.hass.async_add_executor_job(self.store.reset_state)
+        if self.history_reset.get("operation") == "factory":
+            raise ValueError("Eleconomy reset pending entry removal")
+        self.history_request = self.configured_history_request
         if self.remote_config:
             data = await load_gateway(self.hass, self.remote_config["credential_id"])
             if data is not None:
@@ -137,7 +154,8 @@ class Runtime:
             await remove_gateway(self.hass, self.retired_gateway)
         if self.finance_command:
             await self.hass.async_add_executor_job(self.finance.apply, self.finance_command)
-        history_start = now - ((self.history_days + 1) * 24 * HOUR if self.history_days else 0)
+        history_start = (now - (self.history_days + 1) * 24 * HOUR if self.history_days else
+                         bounds(day_at(now, self.store.zone), self.store.zone)[0])
         history_by_role = {
             source.role: max(history_start, recorder_identity_since(self.hass, source) or now,
                              self.replacement_since(source))
@@ -199,8 +217,13 @@ class Runtime:
             self.hass.async_add_shutdown_job(HassJob(self._shutdown)),
         ]
         self.worker = self.entry.async_create_background_task(self.hass, self._run(), "Eleconomy writer")
-        if self.history_days and tracked and "recorder" in self.hass.config.components:
-            self.importer = self.entry.async_create_background_task(self.hass, self._import(), "Eleconomy Recorder")
+        if tracked and "recorder" in self.hass.config.components:
+            if any(source.kind == "energy" for source in tracked.values()):
+                self.current_importer = self.entry.async_create_background_task(
+                    self.hass, self._import_current(), "Eleconomy current-day recovery",
+                )
+            if self.history_days:
+                self.importer = self.entry.async_create_background_task(self.hass, self._import(), "Eleconomy Recorder")
         self.history_task = None
         requested = self.configured_history_request
         if requested and self.history_request == requested:
@@ -362,6 +385,23 @@ class Runtime:
                 self.latest_power = (point if point.value is not None
                                      and point.value <= self.store.policy.max_kw else None)
         self.wake.set()
+        if source.role in ("power", "period") or point.invalidate:
+            self.notify("live")
+
+    @callback
+    def notify(self, kind, **metadata):
+        if self.stopping.is_set():
+            return
+        if kind != "live":
+            self.hass.bus.async_fire(UPDATE_EVENT, {"entry_id": self.entry.entry_id, "kind": kind, **metadata})
+        elif self.update_timer is None:
+            self.update_timer = self.hass.loop.call_later(1, self._publish_live)
+
+    @callback
+    def _publish_live(self):
+        self.update_timer = None
+        if not self.stopping.is_set():
+            self.hass.bus.async_fire(UPDATE_EVENT, {"entry_id": self.entry.entry_id, "kind": "live"})
 
     def active_power(self):
         point = self.latest_power
@@ -408,12 +448,16 @@ class Runtime:
             if self.tick or now >= next_tick or self.stopping.is_set():
                 self.tick = False
                 next_tick = now + INTERVAL
+                published = []
                 try:
-                    await self.hass.async_add_executor_job(self.store.maintain, self.now())
+                    await self.hass.async_add_executor_job(partial(self.store.maintain, self.now(), published=published))
                 except (OSError, sqlite3.Error, ValueError):
                     self._error()
+                    self.recalculation_failures += 1
                 else:
                     self.failed = False
+                if published:
+                    self.notify("days", days=published)
                 if self.automatic_rate and not self.stopping.is_set():
                     try:
                         publication = read_publication(self.hass, self.automatic_rate, self.store.zone, self.now())
@@ -427,8 +471,68 @@ class Runtime:
                         self.rate_status = "unavailable"
                     else:
                         self.rate_status = "available" if accepted else "refused"
+                        if accepted:
+                            self.notify("live")
             if self.stopping.is_set() and not self.queue:
                 return True
+
+    async def _recover_window(self, instance, source, day, zone, tariff, raw, *, until=None):
+        async with self.recorder_replay_lock:
+            entity = source.entity
+            if self.stopping.is_set() or entity in self.invalid:
+                return
+            registered = recorder_identity_since(self.hass, source)
+            if registered is None:
+                return
+            replacement = self.replacement_since(source)
+            since = max(registered, replacement)
+            args = (self.hass, source, self.store.policy, day, zone, raw, since)
+            results = await (instance.async_add_executor_job(fetch, *args, tariff) if until is None else
+                             instance.async_add_executor_job(fetch_current, *args, until))
+            if (self.stopping.is_set() or entity in self.invalid
+                    or recorder_identity_since(self.hass, source) != registered
+                    or self.replacement_since(source) != replacement):
+                return
+            for origin, spans in results.items():
+                await self.commit_history(
+                    partial(self.store.import_day, self.epochs[source.role], day, origin, spans,
+                            tariff, bootstrap_since=since),
+                )
+
+    async def _import_current(self):
+        """One bounded raw read at startup/day change, then hourly statistics."""
+        from homeassistant.components.recorder import get_instance
+
+        try:
+            instance = get_instance(self.hass)
+        except KeyError:
+            self.current_recorder_failed = True
+            return
+        last = None
+        while not self.stopping.is_set():
+            end = self.now()
+            day = day_at(end, self.store.zone)
+            failed = False
+            for source in self.sources.values():
+                if self.stopping.is_set():
+                    return
+                if source.kind != "energy":
+                    continue
+                try:
+                    await self._recover_window(instance, source, day, self.store.zone, False,
+                                               day != last, until=end)
+                except Exception:  # Recorder is optional.
+                    failed = True
+            self.current_recorder_failed = failed
+            if not failed:
+                last = day
+            self.tick = True
+            self.wake.set()
+            try:
+                async with asyncio.timeout(CURRENT_RECOVERY_INTERVAL):
+                    await self.stopping.wait()
+            except TimeoutError:
+                pass
 
     async def _import(self):
         from homeassistant.components.recorder import get_instance
@@ -445,7 +549,7 @@ class Runtime:
             failed = False
             for offset in range(1, (self.history_days if full else min(3, self.history_days)) + 1):
                 day = end - timedelta(days=offset)
-                for entity, source in self.sources.items():
+                for source in self.sources.values():
                     if self.stopping.is_set():
                         return
                     try:
@@ -453,28 +557,10 @@ class Runtime:
                         if source.regime == "tempo" and source.kind == "energy":
                             windows.append((tempo_end - timedelta(days=offset), TEMPO_ZONE, True))
                         for label, zone, tariff in windows:
-                            async with self.recorder_replay_lock:
-                                if self.stopping.is_set():
-                                    return
-                                registered = recorder_identity_since(self.hass, source)
-                                if entity in self.invalid or registered is None:
-                                    break
-                                replacement = self.replacement_since(source)
-                                since = max(registered, replacement)
-                                results = await instance.async_add_executor_job(
-                                    fetch, self.hass, source, self.store.policy, label, zone,
-                                    not instance.auto_purge or offset <= instance.keep_days + 1, since, tariff,
-                                )
-                                if self.stopping.is_set():
-                                    return
-                                if (entity in self.invalid or recorder_identity_since(self.hass, source) != registered
-                                        or self.replacement_since(source) != replacement):
-                                    break
-                                for origin, spans in results.items():
-                                    await self.commit_history(
-                                        partial(self.store.import_day, self.epochs[source.role], label, origin, spans,
-                                                tariff, bootstrap_since=since),
-                                    )
+                            await self._recover_window(
+                                instance, source, label, zone, tariff,
+                                not instance.auto_purge or offset <= instance.keep_days + 1,
+                            )
                     except Exception:  # Recorder is optional, including on unsupported Core versions.
                         failed = True
             if failed and not self.recorder_failed:
@@ -511,17 +597,55 @@ class Runtime:
         # Core enumerates its shutdown jobs before cancelling background tasks.
         # Yield before stop() removes this registration from that list.
         await asyncio.sleep(0)
-        if not await self.stop():
-            _LOGGER.error("Eleconomy could not flush remaining samples before Home Assistant shutdown")
+        async with self.maintenance_lock:
+            if not await self.stop():
+                _LOGGER.error("Eleconomy could not flush remaining samples before Home Assistant shutdown")
+
+    async def erase(self, operation):
+        """Drain every integration writer before the durable cut. Caller owns entry/setup locks."""
+        try:
+            if not await self.stop():
+                raise ValueError("Could not stop collection")
+            at = self.now()
+            options = self.entry.options or self.entry.data
+            retired = (options.get("history_request") or {}).get("id")
+            rebuilt = (history_request({"history_range": "all"}, day_at(at, self.store.zone))
+                       if operation == "erase_rebuild" else None)
+            self.history_reset = await self.hass.async_add_executor_job(
+                self.store.erase_energy, at, operation, retired, rebuilt,
+            )
+            self.factory_pending = operation == "factory"
+            self.history_request = self.configured_history_request
+            self.history_status = {}
+            self.latest_power = None
+            self.period_reports.clear()
+            from .engine.file_import import FileImport
+
+            self.file_import = FileImport()
+            if self.factory_pending:
+                # Check errors here: Core intentionally logs/swallow failures in
+                # async_remove_entry hooks. No remote account or source is deleted.
+                for reference in (options.get("remote", {}).get("credential_id"), options.get("retired_gateway")):
+                    if reference:
+                        await remove_gateway(self.hass, reference)
+        finally:
+            if not self.factory_pending:
+                self.subscribe()
+                self.notify("plan")
 
     async def stop(self):
         for unsubscribe in self.unsub:
             unsubscribe()
         self.unsub.clear()
         self.stopping.set()
+        if self.update_timer is not None:
+            self.update_timer.cancel()
+            self.update_timer = None
         self.wake.set()
         if self.importer:
             await asyncio.gather(self.importer, return_exceptions=True)
+        if self.current_importer:
+            await asyncio.gather(self.current_importer, return_exceptions=True)
         if self.history_task:
             await asyncio.gather(self.history_task, return_exceptions=True)
         if self.remote:
@@ -537,6 +661,10 @@ class Runtime:
             database = await self.hass.async_add_executor_job(self.store.diagnostics)
         except (OSError, sqlite3.Error, ValueError):
             database = {"storage_read_failed": True}
+        publication = database.pop("last_publication", None)
+        if publication is not None:
+            database["publication_age_seconds"] = max(0, (self.now()-publication)//1_000_000)
         return {"mode": self.store.mode, "storage_error": self.failed,
-                "recorder_error": self.recorder_failed, "overflow": self.overflow,
+                "recorder_error": self.recorder_failed or self.current_recorder_failed, "overflow": self.overflow,
+                "recalculation_failures": self.recalculation_failures,
                 "source_needs_reconfirmation": bool(self.invalid), **database}
