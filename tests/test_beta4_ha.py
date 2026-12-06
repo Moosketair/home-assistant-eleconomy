@@ -3,6 +3,7 @@
 import asyncio
 from datetime import date, timedelta
 from decimal import Decimal
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -13,12 +14,13 @@ pytest.importorskip("homeassistant")
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import (
-    StatisticMeanType, async_import_statistics, get_last_statistics,
+    StatisticMeanType, async_import_statistics, get_last_statistics, get_metadata,
 )
+from homeassistant.components.recorder.tasks import SynchronizeTask
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from custom_components.eleconomy.engine.model import HOUR, stamp
+from custom_components.eleconomy.engine.model import HOUR, Source, Span, bounds, stamp
 from custom_components.eleconomy.ui_api import _context
 from tests.test_ha import ENERGY, POWER, init, prepare_initial, setup_ha
 
@@ -36,6 +38,15 @@ async def _history_done(hass, runtime):
     await asyncio.wait_for(asyncio.shield(runtime.history_task), 15)
     assert runtime.history_status["status"] == "complete"
     await hass.async_add_executor_job(runtime.store.maintain, runtime.now())
+
+
+async def _flush_recorder(hass):
+    # A dequeued statistics task may still be writing when Core sees an
+    # empty event queue. Queue an explicit test barrier behind the write.
+    await hass.async_block_till_done()
+    done = hass.loop.create_future()
+    get_instance(hass).queue_task(SynchronizeTask(done))
+    await asyncio.wait_for(done, 10)
 
 
 async def _browser_capture(hass, url, proof):
@@ -79,7 +90,7 @@ async def _meter(hass, monkeypatch, change="name"):
     }, [{"start": first + timedelta(hours=h), "sum": h+1, "state": 1000+h+1}
         for h in range(-1, 92*24)])
     recorder = get_instance(hass)
-    await recorder.async_block_till_done()
+    await _flush_recorder(hass)
     if change == "rename":
         updated = registry.async_update_entity(entity, new_entity_id="sensor.renamed_meter")
         entity = updated.entity_id
@@ -97,7 +108,7 @@ async def _meter(hass, monkeypatch, change="name"):
         updated = registry.async_update_entity(
             entity, **({"name": "Synthetic household meter"} if change == "name" else {"icon": "mdi:counter"}),
         )
-    await recorder.async_block_till_done()
+    await _flush_recorder(hass)
     latest = await recorder.async_add_executor_job(get_last_statistics, hass, 1, entity, False, {"sum"})
     assert latest[entity][0]["sum"] == 92 * 24  # the series still exists under the active statistic ID
     assert updated.modified_at > first + timedelta(days=91)
@@ -115,6 +126,32 @@ async def test_cosmetic_change_requires_attestation_for_older_statistics(setup_h
     assert row is None or row["total"] is None
     if "ELECONOMY_PUBLIC_BETA3" not in os.environ:
         assert next(iter(runtime.history_status["sources"].values()))["reason"] == "identity_limit"
+
+
+async def test_recorder_rename_collision_does_not_authorize_an_existing_other_series(setup_ha, monkeypatch):
+    hass, _ = await setup_ha(recorder=True)
+    original, day = await _meter(hass, monkeypatch)
+    occupied = "sensor.fixture_occupied_statistic"
+    instance = get_instance(hass)
+    start = dt_util.as_utc(dt_util.parse_datetime(f"{day.isoformat()}T00:00:00+00:00"))
+    async_import_statistics(hass, {
+        "has_sum": True, "mean_type": StatisticMeanType.NONE, "name": None, "source": "recorder",
+        "statistic_id": occupied, "unit_of_measurement": "kWh", "unit_class": "energy",
+    }, [{"start": start+timedelta(hours=h), "sum": h*9, "state": 500+h*9} for h in range(24)])
+    await _flush_recorder(hass)
+    before = await instance.async_add_executor_job(lambda: get_metadata(hass, statistic_ids={original, occupied}))
+    assert before[original][0] != before[occupied][0]
+    registry = er.async_get(hass)
+    registry.async_update_entity(original, new_entity_id=occupied)
+    hass.states.async_remove(original)
+    hass.states.async_set(occupied, "5000", ENERGY)
+    await _flush_recorder(hass)
+    after = await instance.async_add_executor_job(lambda: get_metadata(hass, statistic_ids={original, occupied}))
+    assert after[occupied][0] == before[occupied][0] and after[original][0] == before[original][0]
+    entry = await _install(hass, {"energy": occupied}, history={"history_range": "all"})
+    await _history_done(hass, entry.runtime_data)
+    assert entry.runtime_data.history_status["covered"] == 0
+    assert next(iter(entry.runtime_data.history_status["sources"].values()))["reason"] == "identity_limit"
 
 
 async def _repair(hass, entry, entity, day, **params):
@@ -229,6 +266,43 @@ async def test_live_hphc_persistence_transition_and_power_gap(setup_ha, monkeypa
     assert runtime.active_period(clock[0]) is None
 
 
+async def test_tempo_reports_do_not_cross_06_or_22_or_a_core_restart(setup_ha, monkeypatch):
+    from custom_components.eleconomy.runtime import Runtime
+
+    def at(hour, minute=0):
+        return stamp(dt_util.parse_datetime(f"2026-12-06T{hour:02}:{minute:02}:00+01:00"))
+
+    clock = [at(5, 50)]
+    monkeypatch.setattr(Runtime, "now", staticmethod(lambda: clock[0]))
+    hass, _ = await setup_ha(zone="Europe/Paris")
+    meter = "sensor.fixture_meter"
+    period = er.async_get(hass).async_get_or_create("sensor", "fixture", "tempo_period").entity_id
+    hass.states.async_set(meter, "100", ENERGY)
+    hass.states.async_set(period, "unknown", timestamp=clock[0]/1_000_000)
+    entry = await _install(hass, {"energy": meter, "regime": "tempo"}, tariffs={
+        "period": period, "state_blue_hp": "BLEU JOUR", "state_blue_hc": "BLEU NUIT",
+    })
+    runtime = entry.runtime_data
+    hass.states.async_set(period, "BLEU NUIT", timestamp=clock[0]/1_000_000)
+    await hass.async_block_till_done()
+    assert runtime.active_period(at(5, 59)) == "blue_hc" and runtime.active_period(at(6)) is None
+    clock[0] = at(6)
+    hass, _ = await setup_ha(restart_from=hass, zone="Europe/Paris")
+    runtime = hass.config_entries.async_get_entry(entry.entry_id).runtime_data
+    hass.states.async_set(period, "BLEU JOUR", {"restored": True}, timestamp=clock[0]/1_000_000)
+    await hass.async_block_till_done()
+    assert runtime.active_period(clock[0]) is None
+    clock[0] = at(6, 1)
+    hass.states.async_set(period, "BLEU JOUR", timestamp=clock[0]/1_000_000)
+    await hass.async_block_till_done()
+    assert runtime.active_period(clock[0]) == "blue_hp"
+    assert runtime.active_period(at(21, 59)) == "blue_hp" and runtime.active_period(at(22)) is None
+    clock[0] = at(22)
+    hass.states.async_set(period, "BLEU NUIT", timestamp=clock[0]/1_000_000)
+    await hass.async_block_till_done()
+    assert runtime.active_period(clock[0]) == "blue_hc"
+
+
 async def test_eleven_instalments_and_equipment_name_do_not_reload_or_change_sources(setup_ha):
     from custom_components.eleconomy.engine.forecast import settlement
 
@@ -268,6 +342,87 @@ async def test_eleven_instalments_and_equipment_name_do_not_reload_or_change_sou
         "type"] == "create_entry"
     assert entry.runtime_data is runtime and runtime.epochs == epochs and entry.options["sources"] == sources
     assert next(src for src in _context(runtime, runtime.now())["sources"] if src["entity"] == device)["name"] == "Atelier"
+
+
+async def test_new_billing_period_requires_payment_plan_confirmation_and_retains_records():
+    from custom_components.eleconomy.engine.forecast import settlement
+    from custom_components.eleconomy.finance_selectors import payment_changes, to_legacy_form
+    from custom_components.eleconomy.finance_flow import payment_plan_field
+
+    today = date(2026, 1, 1)
+    original = payment_changes({
+        "billing_start": "2026-03-01", "billing_last_day": "2027-02-28", "confirm_billing_link": True,
+        "schedule": {"first": "2026-03-05", "day": 5, "count": 11, "amount": "150"},
+    }, {}, today)
+    assert settlement(Fraction(1800), original["finance_plan"], today)["settlement"] == 150
+    changed = payment_changes({"billing_start": "2027-03-01", "billing_last_day": "2028-02-29"}, original, today)
+    assert changed["finance_plan"]["payments"] == original["finance_plan"]["payments"]
+    result = settlement(Fraction(1800), changed["finance_plan"], today)
+    assert result["cycle_not_linked"] and result["settlement"] is None and result["replacement"] is None
+    assert result["future_planned"] == 1650
+    confirmed = payment_changes({"confirm_billing_link": True}, changed, today)
+    assert settlement(Fraction(1800), confirmed["finance_plan"], today)["settlement"] == 150
+    legacy = {"finance_plan_form": {"payment_plan": json.dumps({
+        "start": "2026-03-01", "end": "2027-03-01", "payments": [{"date": "2026-03-05", "status": "planned"}],
+    })}}
+    for edit in (
+        payment_changes({"billing_start": "2027-03-01", "billing_last_day": "2028-02-29"}, legacy, today),
+        {"finance_plan_form": to_legacy_form({"payment_plan": {
+            "start": "2027-03-01", "end": "2028-03-01", "payments": [{"date": "2026-03-05", "status": "planned"}],
+        }}, legacy)},
+    ):
+        from custom_components.eleconomy.engine.forecast import plan_settings
+        plan = plan_settings(payment_plan_field(edit["finance_plan_form"]["payment_plan"]))
+        assert settlement(Fraction(1800), plan, today)["cycle_not_linked"]
+
+
+async def test_large_payment_plan_can_be_reopened_after_native_save(setup_ha):
+    hass, _ = await setup_ha()
+    meter = "sensor.fixture_meter"
+    hass.states.async_set(meter, "100", ENERGY)
+    entry = await _install(hass, {"energy": meter})
+    opts = hass.config_entries.options
+    ident = (await opts.async_init(entry.entry_id))["flow_id"]
+    await opts.async_configure(ident, {"next_step_id": "payments_only"})
+    first = date(2026, 3, 5)
+    rows = [{"date": str(first+timedelta(days=i)), "status": "planned", "keep": False, "amount": "999999.12345678"}
+            for i in range(320)]
+    assert (await opts.async_configure(ident, {
+        "schedule": {"first": str(first), "day": 5, "count": 1, "amount": "150"}, "payments": rows,
+    }))["type"] == "create_entry"
+    assert len(entry.options["finance_plan_form"]["payment_plan"]) > 24_000
+    ident = (await opts.async_init(entry.entry_id))["flow_id"]
+    reopened = await opts.async_configure(ident, {"next_step_id": "payments_only"})
+    assert reopened["step_id"] == "payments_only"
+    marker = next(key for key in reopened["data_schema"].schema if key.schema == "payments")
+    assert marker.description["suggested_value"] == rows
+
+
+async def test_statistics_rejected_by_storage_are_not_counted_as_retained(tmp_path):
+    from custom_components.eleconomy.engine.store import Store
+
+    store = Store(tmp_path/"history.sqlite", "UTC")
+    store.initialize()
+    day = date(2026, 6, 5)
+    start, end = bounds(day, store.zone)
+    source = Source("energy", "sensor.fixture_meter", "registered-meter", "energy", "grid_import")
+    epoch = store.configure([source], end, start)["energy"]
+    key = f"{epoch}:0"
+    full = [Span(start, end, Decimal(24), "recorder_unverified")]
+    partial = [Span(start, end-HOUR, Decimal(23), "recorder_unverified")]
+    job = {"id": "test-history", "sources": {key: {"reason": "imported", "kwh": "24"}}}
+    applied = store.import_history_batch(epoch, {day: full}, False, start, job)
+    assert applied["sources"][key]["written_days"] == 1
+    same = store.import_history_batch(epoch, {day: full}, False, start, job)
+    assert same["sources"][key]["unchanged_days"] == 1 and same["sources"][key]["retained_kwh"] == "24"
+    rejected = {**job, "sources": {key: {"reason": "partial", "kwh": "23"}}}
+    result = store.import_history_batch(epoch, {day: partial}, False, start, rejected)
+    assert result == store.history_progress()
+    detail = result["sources"][key]
+    assert detail["reason"] == "rejected_snapshot" and detail["kwh"] == "23"
+    assert detail["rejected_days"] == 1 and "retained_kwh" not in detail
+    store.recalculate(str(day))
+    assert store.day(day, "grid_import")["total"]["value"] == "24"
 
 
 async def test_exact_package_replacement_then_repair(setup_ha, monkeypatch):

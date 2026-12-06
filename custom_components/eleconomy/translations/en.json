@@ -746,6 +746,7 @@
           "billing_start": "First day of my billing period",
           "billing_last_day": "Last day of my billing period",
           "clear_billing": "Clear billing period dates",
+          "confirm_billing_link": "I confirm these payments belong to this billing period",
           "schedule": "Fixed instalment schedule",
           "payments": "Actual payments and exceptions"
         }

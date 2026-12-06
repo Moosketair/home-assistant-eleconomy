@@ -67,7 +67,7 @@ export interface Forecast {
 export interface Settlement {
   status: string; settlement: Decimal; paid: Decimal; planned: Decimal; replacement: Decimal;
   rounding_balance: Decimal; remaining_installments: number|null;
-  confirmed_paid?:Decimal; future_planned?:Decimal; unresolved_past?:boolean;
+  confirmed_paid?:Decimal; future_planned?:Decimal; unresolved_past?:boolean; cycle_not_linked?:boolean;
 }
 export interface Dashboard {
   simulation_basis: string;

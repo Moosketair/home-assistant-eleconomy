@@ -86,7 +86,7 @@ def _context(runtime, now):
         "history_status": runtime.history_status.get("status"),
         "history_attention": sum(row.get("earlier_excluded", False) or
                                  row["reason"] in ("partial", "identity_limit", "identity_changed",
-                                                   "invalid_statistics", "no_history")
+                                                   "invalid_statistics", "no_history", "rejected_snapshot")
                                  for row in runtime.history_status.get("sources", {}).values()),
         "recorder_ok": ("recorder" in runtime.hass.config.components
                         and get_instance(runtime.hass).is_alive() and not runtime.recorder_failed),

@@ -509,15 +509,32 @@ class Store:
             raise ValueError("Historical batch too large")
         with self.transaction() as db:
             attested = False
+            outcomes = {}
             for label, spans in sorted(batches.items()):
-                applied = self.import_day(epoch, label, "statistics", spans, tariff, bootstrap_since=since, _db=db)
+                applied = self.import_day(epoch, label, "statistics", spans, tariff, bootstrap_since=since,
+                                          _db=db, _outcomes=outcomes)
                 if applied and continuity and any(span.start < continuity["binding"][2] for span in spans):
                     attested = True
             if attested:
                 # Attestation survives later jobs; it is not measurement
                 # verification and does not change the stored energy origin.
                 self._set(db, f"history_continuity:{epoch}:{progress['id']}", dump(continuity))
+            key = f"{epoch}:{6 if tariff else 0}"
+            if report := progress.get("sources", {}).get(key):
+                report = {**report}
+                for day, (status, kwh) in sorted(outcomes.items()):
+                    counter = f"{status}_days"
+                    report[counter] = report.get(counter, 0) + 1
+                    if status in ("written", "unchanged"):
+                        report["retained_first"] = report.get("retained_first") or day
+                        report["retained_last"] = day
+                        report["retained_kwh"] = str(Decimal(report.get("retained_kwh", 0)) + kwh)
+                if report.get("rejected_days"):
+                    report["reason"] = ("rejected_snapshot" if not report.get("retained_first") else
+                                        "partial" if report["reason"] in ("imported", "partial") else report["reason"])
+                progress = {**progress, "sources": {**progress["sources"], key: report}}
             self._set(db, "ha_history_job", dump(progress))
+            return progress
 
     def finish_history(self, request_id, status):
         """Only change the status of the latest durable progress for this job."""
@@ -530,17 +547,23 @@ class Store:
             return job
 
     def import_day(self, epoch: int, day: date, origin: str, spans: Iterable[Span],
-                   tariff: bool = False, *, bootstrap_since: int | None = None, _db=None) -> bool:
+                   tariff: bool = False, *, bootstrap_since: int | None = None, _db=None, _outcomes=None) -> bool:
         """Atomically replace a non-empty historical snapshot for one epoch/day/origin."""
         if origin not in ("recorder", "statistics"):
             raise ValueError("Not a historical origin")
         label = day.isoformat()
         start, end = bounds(day, TEMPO_ZONE, 6) if tariff else bounds(day, self.zone)
         main_grain = "tariff" if tariff else "day"
+
+        def finish(status, value=None):
+            if _outcomes is not None:
+                _outcomes[label] = status, value
+            return status == "written"
+
         with self.transaction() if _db is None else nullcontext(_db) as db:
             source, opened, closed, suspended = self._get_epoch(db, epoch)
             if suspended is not None or (tariff and source.regime != "tempo"):
-                return False
+                return finish("rejected")
             bootstrap = (bootstrap_since is not None and closed is None
                          and not source.identity.startswith("unregistered:")
                          and self._setting(db, f"history_bootstrap:{epoch}") is not None)
@@ -575,7 +598,7 @@ class Store:
                     if grain == "day" and catalog and catalog.contracts:
                         span_evidence(evidence, catalog, day, part)
             if not profiles:
-                return False  # an empty/failed Recorder read is not a withdrawal
+                return finish("rejected")  # an empty/failed Recorder read is not a withdrawal
             updates = {key: encode(value) for key, value in profiles.items()}
             grain_filter = ("grain='tariff'" if tariff else "grain='day'" if origin == "statistics"
                             else "grain IN ('day','half')")
@@ -585,6 +608,7 @@ class Store:
             )}
             key_fin = label, epoch, origin, "spans"
             previous_evidence = evidence_row(db, *key_fin) if catalog else {}
+            retained_value = profiles[(main_grain, start)].value if _outcomes is not None else None
             if existing == updates:
                 archived_halves = evidence_row(db, label, epoch, origin, "halves") if catalog else {}
                 if catalog and catalog.contracts and (evidence != previous_evidence or archived_halves):
@@ -593,8 +617,8 @@ class Store:
                     db.execute("DELETE FROM finance_evidence WHERE day=? AND epoch=? AND origin=?", key_fin[:3])
                     if evidence:
                         db.execute("INSERT INTO finance_evidence VALUES (?,?,?,?,?)", (*key_fin, pack(evidence)))
-                    return True
-                return False
+                    return finish("written", retained_value)
+                return finish("unchanged", retained_value)
             old_day = existing.get((main_grain, start))
             new_day = updates.get((main_grain, start))
             if old_day and (not new_day or any(
@@ -602,7 +626,7 @@ class Store:
                 for left, right in decode(old_day).ranges
             )):
                 self._health(db, "historical_snapshot_reduced")
-                return False
+                return finish("rejected")
             if old_day and old_day != new_day:
                 # Store the superseded aggregate, not a second copy of the input states.
                 db.execute("""INSERT INTO historical_changes(day,epoch,origin,previous,updated,grain)
@@ -620,7 +644,7 @@ class Store:
                 if evidence:
                     db.execute("INSERT INTO finance_evidence VALUES (?,?,?,?,?)", (*key_fin, pack(evidence)))
             self._dirty(db, (label,))
-            return True
+            return finish("written", retained_value)
 
     def apply_official(self, rows: Iterable[OfficialDay], *, cursor_key: str = "",
                        after: int = 0, cursor: int = 0) -> int:

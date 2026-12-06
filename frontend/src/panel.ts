@@ -41,7 +41,8 @@ type ImportResult = {kind:"daily"|"curve";format?:string;first:string;last:strin
   duplicate_rows:number;new:number;duplicate:number;redundant:number;conflict:number;receipt?:string;imported?:number};
 type HistorySource = { role:string; reason:string; tariff_day?:boolean; identity_since?:number; latest_statistic?:string;
   identity_proof?:string; first?:string; last?:string; complete_days?:number; partial_days?:number; missing_days?:number;
-  gaps?:[string,string][]; gaps_truncated?:boolean; kwh?:string; earlier_excluded?:boolean };
+  gaps?:[string,string][]; gaps_truncated?:boolean; kwh?:string; earlier_excluded?:boolean;
+  retained_first?:string; retained_last?:string; retained_kwh?:string; written_days?:number; unchanged_days?:number; rejected_days?:number };
 const categories = {base:["base"],hphc:["hp","hc"],tempo:["blue_hp","blue_hc","white_hp","white_hc","red_hp","red_hc"]};
 type EditAction = "prices"|"contract"|"correct"|"reschedule"|"cancel";
 
@@ -344,6 +345,7 @@ export class Panel extends LitElement {
       pending:this.t("Traitement non terminé","Processing not finished"),
       partial:this.t("Import partiel","Partial import"),
       imported:this.t("Intervalles importés","Intervals imported"),
+      rejected_snapshot:this.t("Nouvelle lecture écartée, données existantes conservées","New read rejected; existing data kept"),
     };
     return html`<details><summary>${this.t("Bilan par source","Report by source")}</summary>
       <p class="quiet">${this.t("Les jours statistiques complets ne sont pas des jours de mesure vérifiée. Le calcul du total peut encore être en attente.",
@@ -352,9 +354,13 @@ export class Panel extends LitElement {
         const s=c.sources.find(s=>s.epoch===Number(key.split(":")[0]));
         return html`<div class="source-line"><b>${sourceName(s,l)}${r.tariff_day?" · Tempo 06 h–06 h":""}</b>
           <span>${reasons[r.reason]}${s?html` · ${labelOf(s.kind,l)}`:nothing}</span>
-          ${r.first && r.last?html`<small>${civilDate(r.first,l)} – ${civilDate(r.last,l)} ·
+          ${r.first && r.last?html`<small>${this.t("Lecture","Read")} · ${civilDate(r.first,l)} – ${civilDate(r.last,l)} ·
             ${r.complete_days} ${this.t("jours complets","complete days")} · ${r.partial_days} ${this.t("partiels","partial")}
             · ${fmt(r.kwh,"kWh",l,3)} · ${r.identity_proof==="administrator"?this.t("Continuité déclarée","Continuity attested"):this.t("Borne du registre","Registry boundary")}</small>`:nothing}
+          ${r.retained_first&&r.retained_last?html`<small>${this.t("Retenu","Kept")} · ${civilDate(r.retained_first,l)} –
+            ${civilDate(r.retained_last,l)} · ${fmt(r.retained_kwh,"kWh",l,3)} ·
+            ${r.written_days??0} ${this.t("jours écrits","days written")} · ${r.unchanged_days??0} ${this.t("inchangés","unchanged")}</small>`:nothing}
+          ${r.rejected_days?html`<small>${r.rejected_days} ${this.t("jours relus mais écartés","days reread but rejected")}</small>`:nothing}
           ${r.latest_statistic?html`<small>${this.t("Dernière statistique détectée","Latest statistic detected")} · ${civilDate(r.latest_statistic,l)}</small>`:nothing}
           ${r.identity_since?html`<small>${this.t("Borne d’identité","Identity boundary")} · ${clock(r.identity_since,l,c.zone,true,true)}</small>`:nothing}
           ${r.earlier_excluded?html`<small>${this.t("Les statistiques antérieures à cette borne ne sont pas importées.",
@@ -864,7 +870,10 @@ export class Panel extends LitElement {
             [this.t("Mensualité conseillée","Suggested instalment"),precision(d.settlement.replacement,"€",l)],
           ].map(([label,value])=>html`<div class="price-tile"><small>${label}</small><b>${value}</b></div>`)}</div>
           <p class="quiet">${this.t("Estimation Eleconomy, pas une facture officielle.",
-            "Eleconomy estimate, not an official bill.")}</p>
+             "Eleconomy estimate, not an official bill.")}</p>
+          ${d.settlement.cycle_not_linked?html`<p class="quiet">${this.t(
+            "Confirmez dans Mes paiements que cet échéancier correspond à la période facturée pour estimer la régularisation.",
+            "In My payments, confirm this schedule belongs to the billing period to estimate the settlement.")}</p>`:nothing}
           <details><summary>${this.t("Versements, hypothèses et couverture","Payments, assumptions and coverage")}</summary>
           <p class="quiet">${this.t("La mensualité conseillée remplace les échéances restantes, sauf celles à conserver.",
             "The suggested instalment replaces the remaining payments except those marked to keep.")}</p>

@@ -12,7 +12,7 @@ from .tariffs import ONE_DAY, amount, date_value
 
 
 def plan_settings(raw):
-    if not isinstance(raw, dict) or raw.keys() - {"start", "end", "monthly", "payments", "budget", "schedule"}:
+    if not isinstance(raw, dict) or raw.keys() - {"start", "end", "monthly", "payments", "budget", "schedule", "billing_link"}:
         raise ValueError("Invalid payment/budget fields")
     schedule = raw.get("schedule")
     result = {}
@@ -26,6 +26,14 @@ def plan_settings(raw):
         result.update(start=start.isoformat(), end=end.isoformat())
     if raw.get("monthly") not in (None, ""):
         result["monthly"] = str(amount(raw["monthly"]))
+    linked_start, linked_end = start, end
+    if "billing_link" in raw:
+        link = raw["billing_link"]
+        if (not isinstance(link, list) or len(link) != 2
+                or not 0 < (date_value(link[1]) - date_value(link[0])).days <= 366):
+            raise ValueError("Invalid billing plan association")
+        linked_start, linked_end = date_value(link[0]), date_value(link[1])
+        result["billing_link"] = link.copy()
     generated = {}
     if schedule is not None:
         if not isinstance(schedule, dict) or set(schedule) - {"amount", "first", "day", "count", "balance_date"}:
@@ -47,7 +55,7 @@ def plan_settings(raw):
                       scheduled_fixed_total=str(amount(fixed)*count))
     if schedule is None and "payments" not in raw:
         return result  # no supplied list is not proof of an empty payment plan
-    if schedule is None and start is None:
+    if schedule is None and linked_start is None:
         raise ValueError("Missing billing cycle for legacy payments")
     payments = raw.get("payments", [])
     if not isinstance(payments, list) or len(payments) > 366:
@@ -60,7 +68,7 @@ def plan_settings(raw):
         at, status, value = date_value(row.get("date")), row.get("status"), row.get("amount")
         keep = row.get("keep", False)
         in_range = ((first <= at and (balance_date is None or at < balance_date)) if schedule is not None
-                    else start <= at < end)
+                    else linked_start <= at < linked_end)
         if (at in seen or not in_range or status not in (("paid", "planned", "skipped") if schedule is not None
                                                        else ("paid", "planned"))
                 or (status == "skipped" and (at not in generated or keep or value is not None))
@@ -104,11 +112,15 @@ def settlement(total, plan, as_of):
             planned += Fraction(value)
             if row["keep"]:
                 kept += Fraction(value)
-    if "schedule" in plan:
+    requires_link = "schedule" in plan or "billing_link" in plan
+    if requires_link:
         out.update(confirmed_paid=paid if any(row["status"] == "paid" and date.fromisoformat(row["date"]) <= as_of
                                               for row in plan["payments"]) else None,
                    future_planned=planned if plan_known else None,
                    unresolved_past=not paid_known)
+        link = plan.get("billing_link")
+        if not link or link != [plan.get("start"), plan.get("end")]:
+            return {**out, "cycle_not_linked": True}
     if not paid_known:
         return out
     out.update(paid=paid, planned=planned if plan_known else None, remaining_installments=count)

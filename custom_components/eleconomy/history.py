@@ -378,11 +378,10 @@ async def _replay(runtime, request):
                 # The cursor and profiles commit together; a failed write
                 # cannot advance progress or make a partial batch visible.
                 if proof and fence < binding[2]:
-                    await runtime.commit_history(store.import_history_batch, epoch, result, bool(hour), fence,
-                                                 updated, proof)
+                    job = await runtime.commit_history(store.import_history_batch, epoch, result, bool(hour), fence,
+                                                       updated, proof)
                 else:
-                    await runtime.commit_history(store.import_history_batch, epoch, result, bool(hour), fence, updated)
-                job = updated
+                    job = await runtime.commit_history(store.import_history_batch, epoch, result, bool(hour), fence, updated)
                 runtime.history_status = job
                 runtime.tick = True
                 runtime.wake.set()

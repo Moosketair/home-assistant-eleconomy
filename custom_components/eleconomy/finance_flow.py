@@ -10,10 +10,10 @@ from .finance_fields import money
 from .sources import registry_identity
 
 
-def object_field(value):
+def object_field(value, *, limit=24_000):
     if not value:
         return {}
-    if not isinstance(value, str) or len(value) > 24_000:
+    if not isinstance(value, str) or len(value) > limit:
         raise ValueError("Invalid input length")
 
     def unique(pairs):
@@ -26,6 +26,18 @@ def object_field(value):
     if not isinstance(result, dict):
         raise ValueError("Expected object")
     return result
+
+
+def payment_plan_field(value):
+    # Up to 366 validated rows of dates, status and a bounded decimal string.
+    # Accept earlier schedules already saved beyond the generic object limit.
+    return object_field(value, limit=64_000)
+
+
+def encode_payment_plan(plan):
+    encoded = json.dumps(plan, separators=(",", ":"))
+    payment_plan_field(encoded)  # every accepted write must be readable later
+    return encoded
 
 
 def finance_input(hass, zone, now, form, selected, sources, ident, *, preserved_end=None):
@@ -113,7 +125,7 @@ def finance_input(hass, zone, now, form, selected, sources, ident, *, preserved_
     if "payment_plan" in form or "budget" in form:
         fields = {**selected.get("finance_plan_form", {}),
                   **{key: form[key] for key in ("payment_plan", "budget") if key in form}}
-        plan = object_field(fields.get("payment_plan"))
+        plan = payment_plan_field(fields.get("payment_plan"))
         if "budget" in fields:
             plan["budget"] = fields["budget"]
         editable["finance_plan"] = plan_settings(plan)

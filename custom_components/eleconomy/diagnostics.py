@@ -11,7 +11,7 @@ from .sources import DOMAIN, reading
 
 HISTORY_REASONS = (
     "not_selected", "unsupported_measurement", "unsupported_statistics", "no_history", "identity_limit",
-    "identity_changed", "no_closed_days", "invalid_statistics", "pending", "partial", "imported",
+    "identity_changed", "no_closed_days", "invalid_statistics", "pending", "partial", "imported", "rejected_snapshot",
 )
 
 

@@ -19,7 +19,7 @@ from .engine.gateways import Credentials
 from .engine.model import REGIMES, day_at, stamp
 from .engine.remote_sync import GATEWAYS, RemoteLedger
 from .engine.tariffs import effective_at
-from .finance_flow import finance_input, object_field
+from .finance_flow import finance_input, payment_plan_field
 from .finance_fields import contract_at, hour_selector, money, object_selector
 from .finance_selectors import finance_selectors, payment_changes, payment_suggestions, payments_fields, saved_fields, to_legacy_form
 from .gateway_secrets import remove_gateway, store_gateway
@@ -896,7 +896,7 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
                 else:
                     previous["budget"] = money(budget)
                 changes["finance_plan_form"] = previous
-                changes["finance_plan"] = plan_settings({**object_field(previous.get("payment_plan")),
+                changes["finance_plan"] = plan_settings({**payment_plan_field(previous.get("payment_plan")),
                                                          "budget": previous.get("budget")})
                 sources = source_config(self.hass, {**self._selected, **changes})
                 return await self._finish_scoped(sources, changes)

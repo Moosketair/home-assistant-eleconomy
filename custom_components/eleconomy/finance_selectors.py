@@ -8,7 +8,7 @@ from .engine.tariffs import ONE_DAY, date_value
 
 from .finance_fields import (hour_string, money, object_selector as _object, season_selector, seasonal_rows,
                              transition_minute)
-from .finance_flow import object_field
+from .finance_flow import encode_payment_plan, object_field, payment_plan_field
 from .onboarding import choices, entities
 
 
@@ -18,6 +18,7 @@ def payments_fields():
     return {
         "monthly": text, "billing_start": date, "billing_last_day": date,
         "clear_billing": selector.BooleanSelector(),
+        "confirm_billing_link": selector.BooleanSelector(),
         "schedule": _object("instalment_schedule", {
             "first": date, "day": selector.NumberSelector({"min": 1, "max": 31, "mode": "box", "step": 1}),
             "count": selector.NumberSelector({"min": 1, "max": 24, "mode": "box", "step": 1}),
@@ -31,8 +32,8 @@ def payments_fields():
 
 
 def payment_suggestions(settings):
-    stored = object_field(settings.get("finance_plan_form", {}).get("payment_plan"))
-    out = {k: v for k, v in stored.items() if k not in ("start", "end")}
+    stored = payment_plan_field(settings.get("finance_plan_form", {}).get("payment_plan"))
+    out = {k: v for k, v in stored.items() if k not in ("start", "end", "billing_link")}
     if "start" in stored:
         out["billing_start"] = stored["start"]
     if "end" in stored:
@@ -42,7 +43,12 @@ def payment_suggestions(settings):
 
 def payment_changes(user_input, settings, today):
     old_form = settings.get("finance_plan_form", {})
-    raw = object_field(old_form.get("payment_plan"))
+    raw = payment_plan_field(old_form.get("payment_plan"))
+    # Legacy itemized payments were validated against their old billing dates.
+    # Preserve that association if an edit changes or removes those dates.
+    legacy_dates = _legacy_billing_link(raw)
+    if legacy_dates:
+        raw["billing_link"] = legacy_dates
     if "monthly" in user_input:
         monthly = user_input["monthly"]
         if monthly in (None, ""):
@@ -70,10 +76,24 @@ def payment_changes(user_input, settings, today):
             if row["status"] == "paid" and date_value(row["date"]) > today:
                 raise ValueError("Future instalment cannot be marked paid")
             raw["payments"].append({**row, "amount": money(value) if value not in (None, "") else None})
+    if "schedule" in raw and legacy_dates and not user_input.get("confirm_billing_link"):
+        # A newly entered schedule is not the former itemized plan.
+        raw.pop("billing_link", None)
+    if user_input.get("confirm_billing_link"):
+        if not raw.get("start") or not raw.get("end") or not ("schedule" in raw or "payments" in raw):
+            raise ValueError("An existing payment plan and both billing dates are required")
+        raw["billing_link"] = [raw["start"], raw["end"]]
     return {
         "finance_plan": plan_settings({**raw, "budget": old_form.get("budget")}),
-        "finance_plan_form": {**old_form, "payment_plan": json.dumps(raw)},
+        "finance_plan_form": {**old_form, "payment_plan": encode_payment_plan(raw)},
     }
+
+
+def _legacy_billing_link(raw):
+    if ("payments" in raw and "schedule" not in raw and "billing_link" not in raw
+            and raw.get("start") and raw.get("end")):
+        return [raw["start"], raw["end"]]
+    return None
 
 
 def finance_selectors():
@@ -135,9 +155,10 @@ def to_legacy_form(form, settings):
         data["equipment_graph"] = old if old and object_field(old) == raw else json.dumps(raw)
     if "payment_plan" in data:
         old = settings.get("finance_plan_form", {}).get("payment_plan")
-        previous = object_field(old)
+        previous = payment_plan_field(old)
         raw = dict(data["payment_plan"])
-        if old and previous == raw:
+        visible_previous = {k: v for k, v in previous.items() if k != "billing_link"}
+        if old and visible_previous == raw:
             data["payment_plan"] = old
         else:
             if raw.get("monthly") not in (None, "", previous.get("monthly")):
@@ -149,14 +170,18 @@ def to_legacy_form(form, settings):
                     if row.get("amount") not in (None, "", amounts.get(row["date"])) else row
                     for row in raw["payments"]
                 ]
-            data["payment_plan"] = json.dumps(raw)
+            if binding := previous.get("billing_link") or _legacy_billing_link(previous):
+                raw["billing_link"] = binding
+            data["payment_plan"] = encode_payment_plan(raw)
     return data
 
 
 def saved_fields(settings):
     suggested = dict(settings.get("finance_plan_form", {}))
     if "payment_plan" in suggested:
-        suggested["payment_plan"] = object_field(suggested["payment_plan"])
+        suggested["payment_plan"] = {
+            k: v for k, v in payment_plan_field(suggested["payment_plan"]).items() if k != "billing_link"
+        }
     if stored := settings.get("equipment_graph_form"):
         graph = object_field(stored)
         if "devices" in graph:

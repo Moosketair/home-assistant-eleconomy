@@ -746,6 +746,7 @@
           "billing_start": "Début de ma période de facturation",
           "billing_last_day": "Dernier jour de ma période de facturation",
           "clear_billing": "Retirer les dates de facturation",
+          "confirm_billing_link": "Je confirme que ces versements se rapportent à cette période facturée",
           "schedule": "Échéancier de prélèvements fixes",
           "payments": "Versements effectués et exceptions"
         }
