@@ -39,6 +39,7 @@ def choices(values, key):
 
 MODES = ("local", "enedis", "hybrid")
 SCOPES = ("grid_import", "site_load")
+GATEWAY_LINKS = {"med": "https://www.v2.myelectricaldata.fr/", "conso": "https://conso.boris.sh/"}
 
 
 class Onboarding:
@@ -105,7 +106,7 @@ class Onboarding:
             vol.Required("bearer"): selector.TextSelector({"type": "password"}),
             vol.Optional("remote_history", default=0): selector.NumberSelector({"min": 0, "max": 1095, "mode": "box"}),
             vol.Required("consent", default=False): selector.BooleanSelector(),
-        }, {k: v for k, v in shown.items() if k in ("gateway", "remote_history")}, errors=errors)
+        }, {k: v for k, v in shown.items() if k in ("gateway", "remote_history")}, errors=errors, **GATEWAY_LINKS)
 
     async def _energy(self, excluded=()):
         # A failed load is not the same thing as an empty Energy dashboard.

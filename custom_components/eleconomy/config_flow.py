@@ -24,7 +24,7 @@ from .finance_selectors import finance_selectors, saved_fields, to_legacy_form
 from .gateway_secrets import remove_gateway, store_gateway
 from .history import history_preview, history_request, history_schema
 from .incarnations import incarnations
-from .onboarding import MODES, Onboarding, choices, entities
+from .onboarding import GATEWAY_LINKS, MODES, Onboarding, choices, entities
 from .review import _name, _safe
 from .sources import DOMAIN, registry_identity, source_config, tic_indexes
 from .tariff_states import fields, serialize, suggestions
@@ -283,7 +283,7 @@ class _Steps:
                 vol.Required("bearer"): selector.TextSelector({"type": "password"}),
                 vol.Optional("remote_history", default=0): quantity(0, 1095),
                 vol.Required("consent", default=False): selector.BooleanSelector(),
-            }, {}, errors=errors)
+            }, {}, errors=errors, **GATEWAY_LINKS)
         return self.async_show_form(
             step_id="remote", errors=errors,
             data_schema=self.add_suggested_values_to_schema(vol.Schema({
@@ -294,8 +294,7 @@ class _Steps:
                 vol.Required("consent", default=False): selector.BooleanSelector(),
             }), {key: previous[value] for key, value in (("gateway", "gateway"), ("remote_history", "history"))
                  if value in previous}),
-            description_placeholders={"med": "https://www.v2.myelectricaldata.fr/",
-                                      "conso": "https://conso.boris.sh/"},
+            description_placeholders=GATEWAY_LINKS,
         )
 
     async def _authorize(self):

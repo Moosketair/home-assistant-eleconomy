@@ -56,7 +56,7 @@ const entity = async (index, id) => {
   await chooser.locator("ha-input-search input").fill(id);
   await chooser.locator("ha-list-item-option").first().click();
 };
-try {
+const startSetup = async () => {
   await p.goto(`${url}/config/integrations/dashboard`);
   const integrations = p.locator("ha-config-integrations-dashboard");
   await integrations.getByRole("button", {name: /Ajouter une intégration|Add integration/i}).last().click();
@@ -64,6 +64,29 @@ try {
   await add.locator("ha-input-search input").fill("Eleconomy");
   await add.getByText("Eleconomy", {exact: true}).last().click();
   await show(fr ? "Mode de collecte" : "Collection mode");
+};
+try {
+  await startSetup();
+  await choose(0, fr ? "Enedis (expérimental)" : "Enedis (experimental)");
+  const [connection] = await Promise.all([
+    p.waitForResponse(r => r.request().method() === "POST" && new URL(r.url()).pathname.includes("/config_entries/flow/")),
+    next(),
+  ]);
+  assert.equal((await connection.json()).step_id, "connection");
+  for (const [label, href] of [
+    ["MyElectricalData V2", "https://www.v2.myelectricaldata.fr/"],
+    ["Conso API", "https://conso.boris.sh/"],
+  ]) {
+    const link = dialog.getByRole("link", {name: label, exact: true});
+    await link.waitFor();
+    assert.equal(await link.getAttribute("href"), href);
+  }
+  // Cancel the unfinished flow without submitting credentials before starting Local.
+  const cancelled = await c.request.delete(connection.url(), {
+    headers: {Authorization: `Bearer ${admin.access_token}`},
+  });
+  assert.ok(cancelled.ok());
+  await startSetup();
   await next();
 
   await show(fr ? "Consommation générale" : "Main consumption");

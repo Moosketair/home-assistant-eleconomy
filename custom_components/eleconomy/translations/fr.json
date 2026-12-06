@@ -392,7 +392,7 @@
       },
       "connection": {
         "title": "Passerelle Enedis (expérimentale)",
-        "description": "Suivez les instructions de [MyElectricalData V2](https://www.v2.myelectricaldata.fr/) ou de [Conso API](https://conso.boris.sh/) pour autoriser l’accès. Aucun appel n’est effectué ici. La connexion sera vérifiée après création. Pour un fichier ponctuel, utilisez l’import dans Historique, même en mode Local.",
+        "description": "Suivez les instructions de [MyElectricalData V2]({med}) ou de [Conso API]({conso}) pour autoriser l’accès. Aucun appel n’est effectué ici. La connexion sera vérifiée après création. Pour un fichier ponctuel, utilisez l’import dans Historique, même en mode Local.",
         "data": {
           "gateway": "Passerelle",
           "meter": "Compteur (PRM de 14 chiffres)",

@@ -392,7 +392,7 @@
       },
       "connection": {
         "title": "Enedis gateway (experimental)",
-        "description": "Grant consent using [MyElectricalData V2](https://www.v2.myelectricaldata.fr/) or [Conso API](https://conso.boris.sh/). No network request happens here. The connection is checked after creation. For a one-time file, use History import, including in Local mode.",
+        "description": "Grant consent using [MyElectricalData V2]({med}) or [Conso API]({conso}). No network request happens here. The connection is checked after creation. For a one-time file, use History import, including in Local mode.",
         "data": {
           "gateway": "Gateway",
           "meter": "14-digit meter (PRM)",

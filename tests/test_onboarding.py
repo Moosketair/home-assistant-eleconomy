@@ -285,7 +285,7 @@ async def test_native_onboarding_browser(setup_ha, language):
     captures = os.environ.get("ELECONOMY_ONBOARDING_CAPTURES")
     if not captures:
         pytest.skip("Set ELECONOMY_ONBOARDING_CAPTURES for the real-form acceptance")
-    hass, url = await setup_ha(browser=True, energy=True, recorder=language == "fr")
+    hass, url = await setup_ha(browser=True, energy=True, recorder=language == "fr", zone="Europe/Paris")
     admin = await browser_tokens(hass, url, "Synthetic lab", GROUP_ID_ADMIN)
     registry = er.async_get(hass)
     for label, name, value, attrs in (

@@ -48,6 +48,12 @@ def main():
     assert distribution["homeassistant"] == "2026.11.1"
     en, fr = (read_json(PACKAGE / "translations" / f"{lang}.json") for lang in ("en", "fr"))
     assert keys(en) == keys(fr), "EN/FR translation keys differ"
+    for path in sorted(keys(en)):
+        left, right = en, fr
+        for key in path:
+            left, right = left[key], right[key]
+        placeholders = r"\{([a-zA-Z_][\w]*)\}"
+        assert set(re.findall(placeholders, left)) == set(re.findall(placeholders, right)), path
     for locale in (en, fr):
         for category in ("config", "options"):
             steps = locale[category]["step"]
