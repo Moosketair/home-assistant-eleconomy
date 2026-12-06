@@ -42,10 +42,14 @@ async def _browser_capture(hass, url, proof):
     script = os.environ.get("ELECONOMY_PROOF_BROWSER")
     if not script:
         return
+    from aiohttp import ClientSession
     from homeassistant.auth.const import GROUP_ID_ADMIN
+    from tests.test_ha import command
     from tests.test_ui import browser_tokens
 
     admin = await browser_tokens(hass, url, "Synthetic qualification", GROUP_ID_ADMIN)
+    async with ClientSession() as session:
+        assert (await command(session, url, admin["access_token"], {"type": "http/config/promote"}))["success"]
     proc = await asyncio.create_subprocess_exec("node", script, stdin=asyncio.subprocess.PIPE,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
