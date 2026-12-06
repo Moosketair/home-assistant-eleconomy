@@ -360,16 +360,18 @@ async def test_editing_legacy_payment_plan_normalizes_only_edited_amounts(setup_
     meter = "sensor.test_main"
     hass.states.async_set(meter, "10", ENERGY)
     entry = await complete(hass, await init(hass), {"energy": meter})
-    plan = {"start": "2030-01-01", "end": "2030-05-01", "monthly": "20e0", "payments": [
-        {"date": "2030-01-15", "amount": "21e0", "status": "paid"},
-        {"date": "2030-04-15", "amount": "20", "status": "planned"},
+    # The legacy fixture exercises decimal round-tripping, not a declaration
+    # of a paid debit in the future (which both native editors now refuse).
+    plan = {"start": "2025-01-01", "end": "2025-05-01", "monthly": "20e0", "payments": [
+        {"date": "2025-01-15", "amount": "21e0", "status": "paid"},
+        {"date": "2025-04-15", "amount": "20", "status": "planned"},
     ]}
     hass.config_entries.async_update_entry(entry, options={
         **entry.data, "finance_plan_form": {"payment_plan": json.dumps(plan)}, "finance_plan": plan_settings(plan),
     })
     await hass.config_entries.async_reload(entry.entry_id)
     opts, ident = await finance_options(hass, entry, {"energy": meter})
-    edited = {**plan, "end": "2030-05-02", "payments": [
+    edited = {**plan, "end": "2025-05-02", "payments": [
         plan["payments"][0], {**plan["payments"][1], "amount": "20,50"},
     ]}
     rejected = await opts.async_configure(ident, {"payment_plan": {**edited, "monthly": "22e0"}})
@@ -378,5 +380,5 @@ async def test_editing_legacy_payment_plan_normalizes_only_edited_amounts(setup_
     assert saved["type"] is FlowResultType.CREATE_ENTRY, saved["errors"]
     await hass.async_block_till_done()
     final = json.loads(entry.options["finance_plan_form"]["payment_plan"])
-    assert final["end"] == "2030-05-02" and final["monthly"] == "20e0"
+    assert final["end"] == "2025-05-02" and final["monthly"] == "20e0"
     assert final["payments"][0]["amount"] == "21e0" and final["payments"][1]["amount"] == "20.50"
