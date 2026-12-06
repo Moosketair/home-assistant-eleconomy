@@ -135,7 +135,13 @@ export class Card extends LitElement {
       return html`<div class="amount">${precision(data.settlement.settlement,"€",l,c.decimals)}</div>
         <p class="quiet">${labelOf(data.settlement.status,l)} · ${tr(l,"À mensualité inchangée","With unchanged payments")}</p>`;
     };
-    const body=key==="power"?wait(this.reads.read<Live>("live"),l,x=>power(x,this.reads.read<{samples:Sample[]}>("power").data?.samples??[],l,ctx.zone,c.summary_period,c.graph)):
+    const body=key==="power"?wait(this.reads.read<Live>("live"),l,x=>{
+      const sampleRead=this.reads.read<{samples:Sample[]}>("power");
+      const samples=sampleRead.data?.samples??[];
+      return html`${power(x,samples,l,ctx.zone,c.summary_period,c.graph)}
+        ${c.style==="technical"&&c.graph&&sampleRead.state==="ready"?html`<p class="technical-note">Recorder ·
+          ${samples.length} ${tr(l,"points tracés","points plotted")} · ${c.summary_period} min
+          ${samples.length>1?html` · ${samples.slice(1).filter(s=>s.break).length} ${tr(l,"coupures","gaps")}`:nothing}</p>`:nothing}`;}):
       key==="tariff"?wait(this.reads.read<Live>("live"),l,x=>html`${tariff(x,l,ctx.zone,c.decimals??(c.style==="legacy"?5:undefined),c.indicators)}
         ${c.style==="technical"?html`<p class="technical-note">${tr(l,"Vue à","Viewed at")} ${clock(x.tariff.as_of,l,ctx.zone,true)} · ${x.tariff.tariff_zone}</p>`:nothing}`):
       key==="devices"?wait(this.reads.read<Equipment>("equipment"),l,x=>{

@@ -409,9 +409,10 @@ try {
   await screenshot(page,"24-historique-sans-graphique");
   await page.goto(`${url}/eleconomy-recette/styles`);
   for(const style of ["classic","premium","minimal","technical"]){
-    const styled=page.locator(`eleconomy-card ha-card.${style}`);
-    await styled.getByRole("heading",{name:`Style ${style}`}).waitFor();
-    await styled.locator(".card-body").waitFor();
+     const styled=page.locator(`eleconomy-card ha-card.${style}`);
+     await styled.getByRole("heading",{name:`Style ${style}`}).waitFor();
+     await styled.locator(".amount").nth(1).waitFor();
+     if(style==="technical")await styled.getByText(/\d+ points tracés/).waitFor();
   }
   await screenshot(page,"25-lovelace-quatre-styles");
   await page.goto(`${url}/eleconomy-recette/densite`);
