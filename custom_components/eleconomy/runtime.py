@@ -17,6 +17,7 @@ from homeassistant.util import dt as dt_util
 from .engine.finance import Finance
 from .automatic_rates import read_publication
 from .engine.model import HOUR, TEMPO_ZONE, Reading, Source, Thresholds, bounds, day_at, instant, stamp
+from .engine.periods import RECENT_REPORT, valid_until
 from .engine.store import Policy, Store
 from .finance_flow import graph_source_terms
 from .gateway_secrets import load_gateway, remove_gateway
@@ -41,6 +42,8 @@ class Runtime:
         self.scope = config["scope"]
         self.history_days = config["history_days"]
         self.history_request = config.get("history_request")
+        self.offpeak_method = config.get("offpeak_method")
+        self.period_reports = {}
         self.history_status = {}
         self.history_task = None
         self.recorder_replay_lock = asyncio.Lock()
@@ -75,6 +78,7 @@ class Runtime:
         self.finance_command = config.get("finance_command")
         self.finance_plan = config.get("finance_plan", {})
         self.equipment_graph = config.get("equipment_graph", {})
+        self.equipment_aliases = config.get("equipment_aliases", {})
         self.graph_epochs = {}
         self.current_graph_terms = {}
         self.epochs = {}
@@ -228,8 +232,20 @@ class Runtime:
             self._invalidate(entity, at)
             return
         point = reading(new_state, source, at)
-        if source.kind == "period" and source.regime == "tempo" and self._tempo_signal(new_state, point, at):
-            point = Reading(point.at, point.value, reset="tempo_color")
+        if source.kind == "period":
+            # Use canonical HA timestamps rather than a second synthetic report
+            # at the writer tick. Don't bridge reload/startup or restored states.
+            if new_state is not None:
+                self.period_reports[entity] = at
+            else:
+                self.period_reports.pop(entity, None)
+            if point.value is not None:
+                changed = stamp(new_state.last_changed)
+                if (at < changed or at >= valid_until(source.regime, point.value, changed)
+                        or (source.regime == "tempo" and not self._tempo_signal(new_state, point, at))):
+                    point = Reading(at, None)
+                else:
+                    point = Reading(at, point.value, reset=f"period:{changed}")
         self._enqueue(entity, point)
 
     @staticmethod
@@ -241,22 +257,40 @@ class Runtime:
         return (stamp(state.last_changed) >= bounds(tariff_day, TEMPO_ZONE, 6)[0]
                 and point.value.endswith("_hp" if 6 <= hour < 22 else "_hc"))
 
-    def active_period(self, now):
-        for entity, source in self.sources.items():
-            if source.role != "period" or entity in self.invalid or not self._identity_matches(source):
-                continue
-            if entity in self.watches and not self._proof_matches(entity):
-                continue
-            state = self.hass.states.get(entity)
-            if state is None:
-                continue
-            at = stamp(state.last_reported)
-            if not 0 <= now-at <= self.store.policy.power_gap:
-                continue
+    def period_status(self, source, now):
+        state = self.hass.states.get(source.entity)
+        at = stamp(state.last_reported) if state else None
+        changed = stamp(state.last_changed) if state else None
+        validity = "unavailable"
+        category = None
+        if (source.entity in self.invalid or not self._identity_matches(source) or
+                (source.entity in self.watches and not self._proof_matches(source.entity))):
+            validity = "identity_changed"
+        elif state is None or state.state == "unavailable":
+            pass
+        elif state.state == "unknown":
+            validity = "unknown"
+        elif state.attributes.get("restored") or self.period_reports.get(source.entity) != at:
+            validity = "awaiting_report"
+        else:
             point = reading(state, source, at)
-            if source.regime != "tempo" or self._tempo_signal(state, point, now):
-                return point.value
-        return None
+            if point.value is None:
+                validity = "unmapped"
+            elif (not changed <= at <= now < valid_until(source.regime, point.value, changed)
+                    or (source.regime == "tempo" and not self._tempo_signal(state, point, now))):
+                validity = "expired"
+            else:
+                category = point.value
+                validity = "reported" if now-at <= RECENT_REPORT else "persistent"
+        return {"category": category, "period_status": validity,
+                "last_report": at, "last_change": changed}
+
+    def active_period_status(self, now):
+        source = next((s for s in self.sources.values() if s.role == "period"), None)
+        return self.period_status(source, now) if source else {"category": None, "period_status": "not_configured"}
+
+    def active_period(self, now):
+        return self.active_period_status(now)["category"]
 
     def _graph_sources_safe(self):
         for entity, *_ in self.current_graph_terms.values():

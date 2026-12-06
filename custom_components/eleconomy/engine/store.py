@@ -12,6 +12,7 @@ from pathlib import Path
 import shutil
 import sqlite3
 import tempfile
+from time import monotonic
 from typing import Iterable
 from zoneinfo import ZoneInfo
 
@@ -20,6 +21,7 @@ from .model import (
     HALF, HOUR, REGIMES, TEMPO_ZONE, ZERO, Profile, Reading, Source, Span, Thresholds,
     advance, bounds, compare, day_at, fragments, number,
 )
+from .periods import RECENT_REPORT, valid_until
 from .provider import OfficialDay
 from .schema import APPLICATION_ID, CREATE_SCHEMA, CURVE_COLUMNS, SCHEMA, TABLES
 from .remote_curves import archive_and_purge, candidates as curve_candidates, preferred as preferred_curve
@@ -372,6 +374,10 @@ class Store:
         return Reading(at, value, reset)
 
     def _gap(self, source: Source) -> int:
+        if source.kind == "period":
+            # Duration evidence is anchored by reports on both sides. A
+            # retained HA state alone isn't historical coverage.
+            return RECENT_REPORT
         return self.policy.energy_gap if source.kind == "energy" else self.policy.power_gap
 
     def ingest(self, events: Iterable[tuple[int, Reading]]) -> None:
@@ -404,7 +410,8 @@ class Store:
                     continue
                 upcoming, span, reason = advance(source, previous, reading, self._gap(source), self.policy.max_kw)
                 states[epoch] = source, opened, closed, suspended, upcoming
-                if (source.kind == "period" and source.regime == "tempo" and reading.reset == "tempo_color"
+                if (source.kind == "period" and source.regime == "tempo"
+                        and reading.reset and (reading.reset == "tempo_color" or reading.reset.startswith("period:"))
                         and reading.value in REGIMES["tempo"].categories
                         and observe_tempo(db, day_at(reading.at, TEMPO_ZONE, 6), reading.value.split("_")[0],
                                           f"ha_period_epoch:{epoch}")):
@@ -418,20 +425,23 @@ class Store:
                         (day, epoch, reason),
                     )
                 if (source.kind == "period" and previous and previous.value in REGIMES[source.regime].categories
-                        and reading.value is not None and reading.at - previous.at <= self._gap(source)):
-                    at = previous.at
-                    hour = REGIMES[source.regime].tariff_hour
-                    zone = TEMPO_ZONE if source.regime == "tempo" else self.zone
-                    while at < reading.at:
-                        day = day_at(at, zone, hour)
-                        _, end = bounds(day, zone, hour)
-                        end = min(end, reading.at)
-                        db.execute(
-                            """INSERT INTO tariff_periods VALUES (?,?,?,?) ON CONFLICT(day,epoch,category)
-                               DO UPDATE SET duration=duration+excluded.duration""",
-                            (day.isoformat(), epoch, previous.value, end - at),
-                        )
-                        at = end
+                         and reading.value is not None and reading.at - previous.at <= self._gap(source)):
+                    changed = (int(previous.reset.removeprefix("period:"))
+                               if previous.reset and previous.reset.startswith("period:") else previous.at)
+                    if reading.at <= valid_until(source.regime, previous.value, changed):
+                        at = previous.at
+                        hour = REGIMES[source.regime].tariff_hour
+                        zone = TEMPO_ZONE if source.regime == "tempo" else self.zone
+                        while at < reading.at:
+                            day = day_at(at, zone, hour)
+                            _, end = bounds(day, zone, hour)
+                            end = min(end, reading.at)
+                            db.execute(
+                                """INSERT INTO tariff_periods VALUES (?,?,?,?) ON CONFLICT(day,epoch,category)
+                                   DO UPDATE SET duration=duration+excluded.duration""",
+                                (day.isoformat(), epoch, previous.value, end - at),
+                            )
+                            at = end
                 if span is None:
                     continue
                 found_civil = False
@@ -493,13 +503,20 @@ class Store:
                 return progress
             return json.loads(self._setting(db, "ha_history_job") or "{}")
 
-    def import_history_batch(self, epoch, batches, tariff, since, progress):
+    def import_history_batch(self, epoch, batches, tariff, since, progress, continuity=None):
         """One short transaction for up to a week and its durable resume cursor."""
         if len(batches) > 7:
             raise ValueError("Historical batch too large")
         with self.transaction() as db:
+            attested = False
             for label, spans in sorted(batches.items()):
-                self.import_day(epoch, label, "statistics", spans, tariff, bootstrap_since=since, _db=db)
+                applied = self.import_day(epoch, label, "statistics", spans, tariff, bootstrap_since=since, _db=db)
+                if applied and continuity and any(span.start < continuity["binding"][2] for span in spans):
+                    attested = True
+            if attested:
+                # Attestation survives later jobs; it is not measurement
+                # verification and does not change the stored energy origin.
+                self._set(db, f"history_continuity:{epoch}:{progress['id']}", dump(continuity))
             self._set(db, "ha_history_job", dump(progress))
 
     def finish_history(self, request_id, status):
@@ -1013,7 +1030,26 @@ class Store:
                 "SELECT EXISTS(SELECT 1 FROM work WHERE done<>generation)").fetchone()[0] == 1,
                     "history_correction_needs_review": db.execute(
                         "SELECT EXISTS(SELECT 1 FROM health WHERE reason='historical_snapshot_reduced')",
-                     ).fetchone()[0] == 1}
+                      ).fetchone()[0] == 1}
+
+    def diagnostic_integrity(self) -> dict:
+        """Bound a read-only quick check; report status, never SQLite details."""
+        with self.transaction(write=False) as db:
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+            pages = db.execute("PRAGMA page_count").fetchone()[0]
+            size = pages * db.execute("PRAGMA page_size").fetchone()[0]
+            until = monotonic() + 0.25
+            db.set_progress_handler(lambda: int(monotonic() > until), 2000)
+            try:
+                status = "ok" if db.execute("PRAGMA quick_check(1)").fetchone() == ("ok",) else "check_needed"
+            except sqlite3.OperationalError as err:
+                if getattr(err, "sqlite_errorcode", None) != sqlite3.SQLITE_INTERRUPT:
+                    raise
+                status = "not_completed"
+            finally:
+                db.set_progress_handler(None, 0)
+        return {"schema": version, "database_bytes": size, "sqlite_version": sqlite3.sqlite_version,
+                "quick_check": status}
 
     @classmethod
     def verify(cls, path: Path) -> None:

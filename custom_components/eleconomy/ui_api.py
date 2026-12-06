@@ -62,15 +62,17 @@ def _context(runtime, now):
         state = runtime.hass.states.get(entity)
         watch = entity in runtime.watches
         at = stamp(state.last_reported) if state else None
-        stale = (src.kind in ("power", "period") and at is not None
-                 and not 0 <= now-at <= runtime.store.policy.power_gap)
+        period = runtime.period_status(src, now) if src.kind == "period" else None
+        stale = src.kind == "power" and at is not None and not 0 <= now-at <= runtime.store.policy.power_gap
         status = ("reconfirm" if watch and not runtime._proof_matches(entity) else
                   "suspended" if not _safe_source(runtime, src) else
+                  ("available" if period["category"] else "unavailable") if period is not None else
                   "available" if not stale and reading(state, src, now).value is not None else "unavailable")
         sources.append({
             "role": src.role, "scope": src.scope, "entity": entity, "kind": src.kind,
             "epoch": runtime.epochs[src.role], "status": status, "last_report": at if status == "available" else None,
-            "name": state.name if state else entity,
+            "name": runtime.equipment_aliases.get(src.scope) or (state.name if state else entity),
+            **(period or {}),
         })
     limits = runtime.store.thresholds
     return {
@@ -81,6 +83,11 @@ def _context(runtime, now):
         },
         "mode": runtime.store.mode,
         "rate_status": runtime.rate_status,
+        "history_status": runtime.history_status.get("status"),
+        "history_attention": sum(row.get("earlier_excluded", False) or
+                                 row["reason"] in ("partial", "identity_limit", "identity_changed",
+                                                   "invalid_statistics", "no_history")
+                                 for row in runtime.history_status.get("sources", {}).values()),
         "recorder_ok": ("recorder" in runtime.hass.config.components
                         and get_instance(runtime.hass).is_alive() and not runtime.recorder_failed),
     }
@@ -89,7 +96,9 @@ def _context(runtime, now):
 def _live(runtime, now, watts, period):
     with runtime.store.transaction(write=False) as db:
         catalog = catalog_from(db, runtime.store.zone)
-        return current_terms(catalog, now, watts, period)
+        terms = current_terms(catalog, now, watts, period["category"],
+                              prefer_observed=runtime.offpeak_method == "both" and period["period_status"] == "reported")
+        return {**terms, "period_status": period["period_status"]}
 
 
 def _equipment_graph(runtime):
@@ -186,7 +195,7 @@ async def interface(hass, connection, msg):
             result = _context(runtime, now)
         elif view == "live":
             power = _live_power(runtime, source, now)
-            period = runtime.active_period(now)
+            period = runtime.active_period_status(now)
             terms = await execute(_live, runtime, now,
                                   power["value"] if power and scope != "site_load" else None, period)
             if source and not _safe_source(runtime, source):
@@ -227,7 +236,7 @@ async def interface(hass, connection, msg):
             result = await execute(device_period, runtime.finance, scope, asset, top, today, graph[1])
             if current and current.kind == "power":
                 power = _live_power(runtime, current, now)
-                live = (await execute(_live, runtime, now, power["value"], runtime.active_period(now))
+                live = (await execute(_live, runtime, now, power["value"], runtime.active_period_status(now))
                         if power else None)
                 if not _safe_source(runtime, current):
                     power = live = None
@@ -235,7 +244,8 @@ async def interface(hass, connection, msg):
         elif view == "reliability":
             result = {"days": await execute(reliability, runtime.store, scope, start, end),
                       "ha_history": {key: value for key, value in runtime.history_status.items()
-                                     if key in ("status", "done", "total", "covered", "missing", "unsupported")}}
+                                      if key in ("status", "done", "total", "covered", "missing", "unsupported",
+                                                 "sources")}}
         elif view == "comparison":
             result = await execute(comparison, runtime.finance, scope, start, end, now, msg["lag"])
         elif view == "background":

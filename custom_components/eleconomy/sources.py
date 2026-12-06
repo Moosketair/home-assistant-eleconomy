@@ -20,15 +20,20 @@ def registry_identity(hass, entity: str) -> str:
     return record.id
 
 
-def recorder_identity_since(hass, source: Source) -> int | None:
+def recorder_identity_binding(hass, source: Source) -> tuple[str, int, int] | None:
     record = er.async_get(hass).async_get(source.entity)
     if record is None or record.platform == DOMAIN or record.disabled or record.id != source.identity:
         return None
-    # Recorder keys history by entity name, not the current HA registry UUID.
-    # Use the latest durable association/update as a conservative lower bound.
-    # Legacy unknown timestamps must never authorize an unrestricted bootstrap.
-    since = stamp(max(record.created_at, record.modified_at))
-    return since if since > 0 else None
+    created, modified = stamp(record.created_at), stamp(record.modified_at)
+    if created > 0 and modified > 0:
+        return record.id, created, max(created, modified)
+
+
+def recorder_identity_since(hass, source: Source) -> int | None:
+    # Recorder keys history by entity name, not registry UUID. Core cannot
+    # distinguish a past entity_id reassignment from a past cosmetic edit.
+    binding = recorder_identity_binding(hass, source)
+    return binding[2] if binding else None
 
 def state_kind(state):
     if state is None:
@@ -41,6 +46,8 @@ def reading(state, source: Source, at: int) -> Reading:
     if state is None or state.state in ("unavailable", "unknown"):
         return Reading(at, None)
     if source.kind == "period":
+        if state.attributes.get("restored"):
+            return Reading(at, None)
         return Reading(at, json.loads(source.semantics).get(state.state))
     if state_kind(state) != source.kind:
         return Reading(at, None)

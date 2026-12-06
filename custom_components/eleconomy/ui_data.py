@@ -40,13 +40,14 @@ def _consumption_summary(rows):
     }
 
 
-def current_terms(catalog, now, watts, observed):
+def current_terms(catalog, now, watts, observed, *, prefer_observed=False):
     day = day_at(now, catalog.zone)
-    rate = catalog.rate(now, observed)
+    rate = catalog.rate(now, observed, prefer_observed=prefer_observed)
+    scheduled = catalog.rate(now)
     contract = rate.contract
     subscription, subscription_complete = catalog.subscription(day)
     result = {
-        **catalog.live(now, watts, observed), "as_of": now, "day": day.isoformat(),
+        **catalog.live(now, watts, observed, prefer_observed=prefer_observed), "as_of": now, "day": day.isoformat(),
         "regime": contract.regime if contract else None, "next_at": None, "next_category": None,
         "tariff_zone": TEMPO_ZONE.key if contract and contract.regime == "tempo" else catalog.zone.key,
         "tempo_today": None, "tempo_tomorrow": None,
@@ -54,9 +55,17 @@ def current_terms(catalog, now, watts, observed):
         "subscription_day_complete": subscription_complete,
         "contract": None,
         "price_level": "neutral",
+        "category_origin": None,
+        "category_conflict": bool(contract and contract.regime != "base" and observed and scheduled.category
+                                  and scheduled.category != observed),
     }
     if not contract:
         return result
+    if rate.category:
+        result["category_origin"] = (
+            "contract" if contract.regime == "base" else "sensor" if observed == rate.category
+            else "tempo_calendar" if contract.regime == "tempo" else "manual_schedule"
+        )
     result["contract"] = {
         "effective": contract.effective, "revision": contract.revision, "end": contract.end,
         "supplier": contract.supplier, "offer": contract.offer, "regime": contract.regime,
@@ -98,7 +107,6 @@ def current_terms(catalog, now, watts, observed):
             )}
             if all(value >= 0 for value in remaining.values()):
                 result["tempo_remaining"] = remaining
-    scheduled = catalog.rate(now)
     if not rate.category or scheduled.category != rate.category:
         return result
     # Do not treat midnight alone as a change. Stop at an uncertain boundary

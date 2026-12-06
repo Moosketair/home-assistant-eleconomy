@@ -249,7 +249,7 @@ class Catalog:
         row = self.terms[index] if index >= 0 else None
         return row if row and (row.end is None or at < row.end) else None
 
-    def rate(self, at, observed=None):
+    def rate(self, at, observed=None, *, prefer_observed=False):
         c = self.contract(at)
         if c is None:
             return Rate(None, None)
@@ -269,7 +269,7 @@ class Catalog:
         local = instant(at).astimezone(self.zone)
         category = c.category(local)
         if observed in REGIMES["hphc"].categories:
-            category = observed if category in (None, observed) else None
+            category = observed if prefer_observed or category in (None, observed) else None
         return Rate(c, category)
 
     def slices(self, day):
@@ -318,8 +318,8 @@ class Catalog:
                 known += Fraction(contract.monthly) * (b-a) / (right-left) / monthrange(day.year, day.month)[1]
         return (known if covered else None), covered == right-left
 
-    def live(self, at, watts, observed=None):
-        rate = self.rate(at, observed)
+    def live(self, at, watts, observed=None, *, prefer_observed=False):
+        rate = self.rate(at, observed, prefer_observed=prefer_observed)
         try:
             watts = number(watts) if watts is not None else None
         except ValueError:
