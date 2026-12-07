@@ -204,6 +204,13 @@ async def test_beta5_publish_live_notifications_and_browser(setup_ha):
             line = await process.stdout.readline()
             assert line == b"UPDATED\n", line + await process.stdout.read()
         print(f"Core to two Chromium pages: {(hass.loop.time()-start)*1000:.0f} ms")
+        async with asyncio.timeout(12):
+            line = await process.stdout.readline()
+            assert line == b"RECONNECTED\n", line + await process.stdout.read()
+        hass.states.async_set(power, "642", POWER)
+        async with asyncio.timeout(10):
+            line = await process.stdout.readline()
+            assert line == b"FOLLOWED\n", line + await process.stdout.read()
         rest, _ = await asyncio.wait_for(process.communicate(), 55)
         assert process.returncode == 0, rest.decode()
         print(rest.decode())

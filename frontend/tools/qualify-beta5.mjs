@@ -12,9 +12,16 @@ const {url,tokens,captures}=JSON.parse(value);
 await mkdir(captures,{recursive:true});
 const browser=await chromium.launch({executablePath:process.env.CHROMIUM || undefined,args:["--no-sandbox"]});
 try {
-  const connect=async()=>{
+  let reconnected;
+  let peer;
+  const connect=async(monitor=false)=>{
     const context=await browser.newContext({locale:"fr-FR",viewport:{width:1200,height:950},bypassCSP:true});
     await context.addInitScript(credentials=>localStorage.setItem("hassTokens",JSON.stringify(credentials)),tokens);
+    if(monitor) await context.routeWebSocket("**/api/websocket", socket=>{
+      socket.connectToServer();
+      if(peer) reconnected?.();
+      peer=socket;
+    });
     const page=await context.newPage();
     await page.goto(`${url}/eleconomy/resume`,{waitUntil:"domcontentloaded"});
     await page.locator("eleconomy-panel .amount").filter({hasText:/144/}).first().waitFor({timeout:14_000});
@@ -23,7 +30,7 @@ try {
     });
     return page;
   };
-  const [page,second]=await Promise.all([connect(),connect()]);
+  const [page,second]=await Promise.all([connect(),connect(true)]);
   console.log("READY");
   await Promise.all([page,second].map(p=>p.locator("eleconomy-panel .amount").filter({hasText:/765/}).first()
     .waitFor({timeout:5000})));
@@ -31,7 +38,14 @@ try {
     .waitFor({timeout:5000})));
   console.log("UPDATED");
   await page.screenshot({path:join(captures,"resume-actualisation.png")});
-  await second.close();
+  const replaced=new Promise(resolve=>{reconnected=resolve;});
+  await peer.close({code:1012});
+  await replaced;
+  await second.waitForFunction(()=>document.querySelector("home-assistant")?.hass?.connected===true,{},{timeout:8000});
+  console.log("RECONNECTED");
+  await Promise.all([page,second].map(p=>p.locator(".slot.power .amount").filter({hasText:/642/}).waitFor({timeout:8000})));
+  console.log("FOLLOWED");
+  await second.context().close();
   await page.locator("eleconomy-panel a[href='/eleconomy/fiabilite']").first().click();
   const maintenance=page.locator("eleconomy-maintenance");
   await maintenance.getByText(/Dernière consolidation|Last consolidation/).waitFor();
@@ -80,7 +94,7 @@ try {
       await card.scrollIntoViewIfNeeded();
       try{
         await card.locator(".card-body").waitFor({timeout:6000});
-        await card.locator(".amount").filter({hasText:/765/}).waitFor({timeout:6000});
+        await card.locator(".amount").filter({hasText:/642/}).waitFor({timeout:6000});
         await card.locator(".amount").nth(1).waitFor({timeout:6000});
       }catch(error){
         throw new Error(`${key} ${i}: ${await card.locator("ha-card").innerText()}`,{cause:error});
@@ -146,6 +160,15 @@ try {
       await full("apparence");
       await color.scrollIntoViewIfNeeded();
       await full("couleur");
+      if(name==="tracearr"){
+        const palette=editor.locator('select[data-field="accent_color_mode"]');
+        await palette.selectOption("theme");
+        await color.waitFor({state:"detached"});
+      }else{
+        await color.getByRole("button",{name:/Réinitialiser|Reset/}).click();
+        assert.equal(await color.locator("select").inputValue(),"default");
+      }
+      await full("palette-par-defaut");
       await editor.getByRole("button",{name:/Accueil|Home/}).click();
       const category=name==="tracearr"?"header":"content";
       await editor.locator(`nav [data-page='${category}']`).click();

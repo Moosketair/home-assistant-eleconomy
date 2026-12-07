@@ -140,6 +140,18 @@ test("simultaneous work coalesces, but settled results are not shared across ins
   await a.load("x",ui("live"),true);
   assert.equal(count,2);
 });
+test("overlapping card refreshes both receive the first context",async()=>{
+  const pending:((obj:unknown)=>void)[]=[];
+  const client=new Reads(()=>{});
+  client.update({connection:{},user:{id:"a",is_admin:true},
+    callWS:()=>new Promise(resolve=>pending.push(resolve))} as Hass);
+  const first=client.load("context",ui("context"));
+  const second=client.load("context",ui("context"));
+  assert.equal(pending.length,1);
+  const context={entry_id:"fixture"};
+  pending[0](context);
+  assert.deepEqual(await Promise.all([first,second]),[context,context]);
+});
 test("editing a trial clears the in-flight answer before the debounced request",async()=>{
   const pending:((obj:unknown)=>void)[]=[];
   const client=new Reads(()=>{});

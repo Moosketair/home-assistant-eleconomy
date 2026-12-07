@@ -2,6 +2,7 @@ import type { Hass } from "./model.ts";
 
 type Status = "loading" | "ready" | "offline" | "denied" | "not_found" | "error";
 export interface Result<T> { state: Status; data?: T }
+type Lane = {key:string; result:Result<unknown>; busy?:boolean; again?:boolean; pending?:Promise<unknown>};
 
 // Coalesce simultaneous identical requests on the same connection/identity.
 // No settled results or financial data are retained in a shared cache.
@@ -19,7 +20,7 @@ function call<T>(hass: Hass, user: string, key: string, message: object): Promis
 
 /** Separate live/slow lanes. New keys or identities invalidate unfinished reads. */
 export class Reads {
-  private lanes = new Map<string, {key: string; result: Result<unknown>; busy?: boolean; again?: boolean}>();
+  private lanes = new Map<string,Lane>();
   private userKey = "";
   private connection?: object;
   private hass?: Hass;
@@ -38,6 +39,7 @@ export class Reads {
   }
   clear() { this.lanes.clear(); this.redraw(); }
   drop(name: string) { if (this.lanes.delete(name)) this.redraw(); }
+  has(name: string) { return this.lanes.has(name); }
   read<T>(name: string): Result<T> {
     if (!this.hass?.user) return {state: "loading"};
     if (!this.hass.user.is_admin) return {state: "denied"};
@@ -52,33 +54,38 @@ export class Reads {
     const old = this.lanes.get(name);
     if (old?.key === key && (old.busy || !refresh)) {
       if (old.busy && refresh) old.again = true;
-      return old.result.data as T | undefined;
+      return (old.result.state==="ready" ? old.result.data : old.pending) as Promise<T | undefined>|T|undefined;
     }
-    const lane = {key, result: old?.key === key && old.result.state === "ready" ? old.result : {state: "loading"} as Result<T>,
-      busy: true, again: false};
+    const lane:Lane = {key, result: old?.key === key && old.result.state === "ready" ? old.result : {state: "loading"},
+       busy: true, again: false};
     this.lanes.set(name, lane);
+    const pending = async () => {
+      try {
+        const data = await call<T>(hass,this.userKey,key,message);
+        if (this.lanes.get(name) !== lane) return;
+        lane.result = {state: "ready", data};
+        return data;
+      } catch (error) {
+        if (this.lanes.get(name) !== lane) return;
+        const code = (error as {code?: unknown})?.code;
+        lane.result = {state: code === "unauthorized" ? "denied" : code === "not_found" ? "not_found" : "error"};
+        if (code === "unauthorized" || code === "not_found") {
+          this.lanes.clear();
+          this.lanes.set(name, lane);
+        }
+      } finally {
+        lane.busy = false;
+        if (this.lanes.get(name) === lane) {
+          this.redraw();
+          if (lane.again && lane.result.state !== "denied" && lane.result.state !== "not_found")
+            void this.load(name,message,true);
+        }
+      }
+    };
+    const started = pending();
+    lane.pending = started;
     this.redraw();
-    try {
-      const data = await call<T>(hass,this.userKey,key,message);
-      if (this.lanes.get(name) !== lane) return;
-      lane.result = {state: "ready", data};
-      return data;
-    } catch (error) {
-      if (this.lanes.get(name) !== lane) return;
-      const code = (error as {code?: unknown})?.code;
-      lane.result = {state: code === "unauthorized" ? "denied" : code === "not_found" ? "not_found" : "error"};
-      if (code === "unauthorized" || code === "not_found") {
-        this.lanes.clear();
-        this.lanes.set(name, lane);
-      }
-    } finally {
-      lane.busy = false;
-      if (this.lanes.get(name) === lane) {
-        this.redraw();
-        if (lane.again && lane.result.state !== "denied" && lane.result.state !== "not_found")
-          void this.load(name,message,true);
-      }
-    }
+    return started;
   }
 }
 

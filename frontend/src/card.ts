@@ -84,6 +84,12 @@ export class Card extends LitElement {
     if (this.isConnected) this.poll.sync(this.hass);
     if (this.reads.update(this.hass) || panelChanged) void this.fetchAll();
   }
+  protected updated() {
+    // Lovelace can attach the card and publish its first context while its
+    // live lane is still empty. Start that lane once the card can render it.
+    if (!this.reads.has("live") && this.reads.read<Context>("context").state==="ready")
+      void this.fetchLive();
+  }
   private start() {
     const n=this.config?.refresh??30;
     this.poll.start(n || 45,Math.max(n*4,120),() => void this.fetchLive(true),() => void this.fetchAll(true), change=>{

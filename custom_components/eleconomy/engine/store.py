@@ -939,7 +939,10 @@ class Store:
             stable = dict(db.execute(
                 "SELECT day,generation+1 FROM work WHERE day>=? AND day<? AND done=generation", args,
             ))
-            asked = db.execute("UPDATE work SET generation=generation+1 WHERE day>=? AND day<?", args).rowcount
+            asked = db.execute("SELECT count(*) FROM work WHERE day>=? AND day<?", args).fetchone()[0]
+            # Existing work already fulfils this request. Advancing its
+            # generation would detach storage-only proof from the publication.
+            db.execute("UPDATE work SET generation=generation+1 WHERE day>=? AND day<? AND done=generation", args)
             job = {"start": start, "end": end, "requested_at": at, "scheduled_days": asked, "unchanged": stable}
             if not asked:
                 job["completed_at"] = at

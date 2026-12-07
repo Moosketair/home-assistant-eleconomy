@@ -135,6 +135,11 @@ def test_new_tariff_edge_cannot_split_a_compacted_publication(tmp_path):
     during = read(fin, DAY)
     assert during["pending"] and during["kwh"] == 3 and during["priced_kwh"] == 1
     assert during["unpriced_kwh"] == 2 and during["energy"] == Fraction(".30")
+    # Scheduling an ordinary rebuild of work that is already queued must
+    # neither stale the representation nor permit reuse of the old rate.
+    job = store.queue_recalculation(str(DAY), str(DAY+timedelta(days=1)), later(91)+1)
+    assert job["scheduled_days"] == job["remaining_days"] == 1
+    assert read(fin, DAY) == during
     assert store.recalculate(str(DAY))
     assert read(fin, DAY) == {**during, "pending": False}
 
