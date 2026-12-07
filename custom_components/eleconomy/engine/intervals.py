@@ -30,6 +30,37 @@ def recorder_prefix(cells, until):
     return profile, prefix
 
 
+def recorder_before_live(profile, native, until):
+    """Return the same Recorder subset for publication and retention."""
+    if not profile.ranges or until is None:
+        return None, False
+    if profile.ranges[-1][1] <= until:
+        return profile, False
+    if cells := native.get("recorder_cells"):
+        prefix, _ = recorder_prefix(cells, until)
+        if prefix.ranges:
+            return prefix, True
+    elif archived := native.get("prefix"):
+        if archived["ranges"][-1][1] <= until:
+            return Profile(Decimal(archived["value"]), list(map(tuple, archived["ranges"])), archived["quality"]), True
+    return None, False
+
+
+def owns_ranges(owned, support):
+    """A proof is indivisible, but each supporting range can have its own owner range."""
+    return bool(support) and all(any(a <= left < right <= b for a, b in owned)
+                                 for left, right in support)
+
+
+def profile_cell(profile):
+    """Bound a quantity in time, not its coverage (the envelope can contain gaps)."""
+    return profile.ranges[0][0], profile.ranges[-1][1], profile.amount
+
+
+def owned_profile_cell(owned, profile):
+    return profile_cell(profile) if owns_ranges(owned, profile.ranges) else None
+
+
 def cells_or_whole(profile, cells):
     # A beta.4 daily aggregate can supplement another one only as a unit.
     # Its amount is not known for any individual range.
@@ -38,6 +69,29 @@ def cells_or_whole(profile, cells):
     if profile.ranges:
         return [(profile.ranges[0][0], profile.ranges[-1][1], profile.amount)]
     return []
+
+
+def tariff_boundaries(slices, left, right):
+    return tuple(i for i, (a, b, _) in enumerate(slices) if left < b and a < right)
+
+
+def compact_pricing(cells, slices):
+    """Merge monetary alternatives within identical bounds, not coverage ranges.
+
+    The envelope is sufficient to check future tariffs. It never asserts
+    measurement during a gap or the quantity on either side of a new edge.
+    """
+    result = []
+    previous = None
+    for left, right, value in cells:
+        key = tariff_boundaries(slices, left, right)
+        if result and previous == key:
+            start, _, amount = result[-1]
+            result[-1] = (start, right, Decimal(amount) + Decimal(value))
+        else:
+            result.append((left, right, value))
+        previous = key
+    return result
 
 
 def compact(cells, slices, selected_ranges):
@@ -50,8 +104,7 @@ def compact(cells, slices, selected_ranges):
     result = []
     previous = None
     for left, right, value in cells:
-        key = (tuple(i for i, (a, b, _) in enumerate(slices) if left < b and a < right),
-               overlaps(left, right, selected_ranges))
+        key = (tariff_boundaries(slices, left, right), overlaps(left, right, selected_ranges))
         if result and previous == key and result[-1][1] == left:
             start, _, amount = result[-1]
             result[-1] = (start, right, Decimal(amount) + Decimal(value))

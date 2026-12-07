@@ -9,6 +9,7 @@ import json
 from typing import NamedTuple
 
 from .evidence import catalog_from, unpack
+from .intervals import owned_profile_cell, owns_ranges, profile_cell, union
 from .model import REGIMES, ZERO, bounds, day_at
 from .store import decode, dump
 from .tariffs import COLORS, ONE_DAY, Contract, date_value
@@ -111,6 +112,30 @@ def _allocate(slices, cells, zero=ZERO):
     return cost, priced, dict(categories), dict(breakdown)
 
 
+def _statistics_cells(db, day, epoch):
+    row = db.execute("""SELECT payload FROM profiles
+        WHERE day=? AND epoch=? AND origin='statistics' AND grain='day'""", (day.isoformat(), epoch)).fetchone()
+    return json.loads(row[0]).get("cells", ()) if row else ()
+
+
+def _mixed_statistics_cells(db, day, total):
+    # The publication owns these ranges and this quantity. Re-read the same
+    # support from the store so an archived block cannot accidentally be
+    # split at a new tariff edge using extinct cells from the old publication.
+    published = total["statistical_cells"]
+    if not published:
+        return ()
+    owned = union((a, b) for a, b, _ in published)
+    cells = _statistics_cells(db, day, total["epoch"])
+    if not cells:  # pre-cell format, only an intact aggregate could be selected
+        return published
+    selected = [(a, b, v) for a, b, v in cells if owns_ranges(owned, [(a, b)])]
+    if (union((a, b) for a, b, _ in selected) != owned or
+            sum(Decimal(v) for _, _, v in selected) != sum(Decimal(v) for _, _, v in published)):
+        return ()
+    return selected
+
+
 def _local_allocation(db, day, total, start, end, slices):
     epoch, origin = total["epoch"], total["origin"]
     kwh = Decimal(total["value"])
@@ -128,13 +153,10 @@ def _local_allocation(db, day, total, start, end, slices):
             prefix = (_recorder_prefix_allocation(db, day, recorder, slices) if recorder.get("partial")
                       else _local_allocation(db, day, recorder, start, end, slices))
             measured = _sum_allocations(measured, prefix)
-        statistical = _allocate(slices, ((a, b, Decimal(v)) for a, b, v in total["statistical_cells"]))
+        statistical = _allocate(slices, ((a, b, Decimal(v)) for a, b, v in _mixed_statistics_cells(db, day, total)))
         return _sum_allocations(measured, statistical)
     if origin == "statistics":
-        row = db.execute("""SELECT payload FROM profiles
-            WHERE day=? AND epoch=? AND origin='statistics' AND grain='day'""",
-            (day.isoformat(), epoch)).fetchone()
-        cells = json.loads(row[0]).get("cells", ()) if row else ()
+        cells = _statistics_cells(db, day, epoch)
         # No guesses from beta.4's daily sum or its older synthetic halves.
         return _allocate(slices, ((a, b, Decimal(v)) for a, b, v in cells)) if cells else candidates[0]
     args = (day.isoformat(), epoch, origin)
@@ -150,7 +172,7 @@ def _local_allocation(db, day, total, start, end, slices):
             WHERE day=? AND epoch=? AND origin=? AND grain='half'""", args):
         p = decode(payload)
         if p.covered and p.amount > ZERO:
-            halves.append((p.ranges[0][0], p.ranges[-1][1], p.amount))
+            halves.append(profile_cell(p))
     if halves:
         candidates.append(_allocate(slices, halves))
     return max((c for c in candidates if sum(c[2].values(), ZERO) <= kwh),
@@ -164,20 +186,25 @@ def _recorder_prefix_allocation(db, day, proof, slices):
     native = json.loads(row[0]) if row else {}
     quantity = Decimal(proof["value"])
 
-    def inside(a, b):
-        return any(left <= a < b <= right for left, right in proof["ranges"])
-
-    cells = native.get("recorder_cells", ()) or native.get("prefix_cells", ())
+    # Archived monetary envelopes are alternatives for this exact prefix,
+    # not ranges of observation. They can span gaps in its support.
+    prefix = native.get("prefix", {})
+    same_prefix = (list(map(tuple, proof["ranges"])) == list(map(tuple, prefix.get("ranges", ())))
+                   and quantity == Decimal(prefix.get("value", 0)))
     halves = (decode(raw) for raw, in db.execute("""SELECT payload FROM profiles WHERE day=? AND epoch=?
-                                                     AND origin='recorder' AND grain='half'""", args))
-    owned_halves = [(p.ranges[0][0], p.ranges[-1][1], p.amount)
-                    for p in halves if p.ranges and all(inside(a,b) for a,b in p.ranges)]
+                                                     AND origin='recorder' AND grain='half'
+                                                     ORDER BY bucket""", args))
+    raw_cells = native.get("recorder_cells", ())
+    spans = ((a, b, v) for a, b, v in raw_cells if owns_ranges(proof["ranges"], [(a, b)]))
+    if not raw_cells and same_prefix:
+        spans = native.get("prefix_cells", ())
     candidates = [
         _allocate(slices, ((proof["ranges"][0][0], proof["ranges"][-1][1], quantity),)),
-        _allocate(slices, ((a, b, Decimal(v)) for a, b, v in cells if inside(a,b))),
-        _allocate(slices, owned_halves),
-        _allocate(slices, ((a, b, Decimal(v)) for a, b, v in native.get("prefix_pricing", ()) if inside(a,b))),
+        _allocate(slices, ((a, b, Decimal(v)) for a, b, v in spans)),
+        _allocate(slices, (cell for p in halves if (cell := owned_profile_cell(proof["ranges"], p)))),
     ]
+    if same_prefix:
+        candidates.append(_allocate(slices, ((a, b, Decimal(v)) for a, b, v in native.get("prefix_pricing", ()))))
     return max((c for c in candidates if sum(c[2].values(), ZERO) <= quantity),
                key=lambda c: (c[1], sum(c[2].values(), ZERO), c[0] is not None))
 
@@ -255,7 +282,7 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
         "local_reference": None, "unpriced_kwh": None, "unallocated_kwh": None,
         "tariff_status": "unknown", "valuation": "equipment_at_contract_price" if equipment else "purchase",
         "regime": None, "epoch": None, "tariff_conflict": None,
-        "direct_coverage_us": 0, "statistical_coverage_us": 0,
+        "direct_coverage_us": 0, "statistical_coverage_us": 0, "power_coverage_us": 0,
         "index_difference_kwh": None, "index_status": None,
     }
     regimes_day = {rate.contract.regime if rate.contract else None for _, _, rate in slices}
@@ -282,7 +309,9 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
                       origin=total["origin"], quality=total["quality"], epoch=total.get("epoch"),
                       direct_coverage_us=total.get("direct_coverage", total["coverage"] if total["origin"] == "live" else 0),
                       statistical_coverage_us=total.get("statistical_coverage", sum(b-a for a, b in ranges)
-                                                        if total["origin"] == "statistics" else 0))
+                                                         if total["origin"] == "statistics" else 0))
+        if total["quality"] == "estimated_power":
+            result.update(power_coverage_us=total["coverage"], direct_coverage_us=0)
         official = total["quality"] == "consolidated" or total.get("kind") == "curve"
         proof_changed = result["pending"] and not source_day.get("_proof_current")
         frozen = _frozen_allocation(source_day, slices) if proof_changed else None
@@ -454,7 +483,8 @@ def observed_summary(closed, current):
             "status": "partial", "total": None,
             "origin": current["origin"], "quality": current["quality"],
             "coverage_us": current["coverage_us"], "day_us": current["day_us"],
-            "direct_coverage_us": current["direct_coverage_us"],
+             "direct_coverage_us": current["direct_coverage_us"],
+             "power_coverage_us": current["power_coverage_us"],
             "statistical_coverage_us": current["statistical_coverage_us"]}
     for plural, key in (("origins", "origin"), ("qualities", "quality")):
         data[plural] = sorted(set(closed[plural]) | ({current[key]} if current[key] else set()))
@@ -734,11 +764,13 @@ class Finance:
         if not 0 < (end-start).days <= 3660:
             raise ValueError("Finance range out of bounds")
         stable = self.store._stable_work(db)
-        raw = {label: {**(json.loads(payload) if payload else {}), "pending": generation != done,
-                       "_proof_current": stable.get(label) == generation}
-               for label, payload, generation, done in db.execute("""SELECT work.day,payload,generation,done
-                   FROM work LEFT JOIN daily ON daily.day=work.day AND scope=?
-                   WHERE work.day>=? AND work.day<?""", (scope, start.isoformat(), end.isoformat()))}
+        raw = {}
+        for label, payload, generation, done in db.execute("""SELECT work.day,payload,generation,done
+                    FROM work LEFT JOIN daily ON daily.day=work.day AND scope=?
+                    WHERE work.day>=? AND work.day<?""", (scope, start.isoformat(), end.isoformat())):
+            view = json.loads(payload) if payload else {}
+            raw[label] = {**view, "pending": generation != done,
+                          "_proof_current": self.store._proof_current(view, generation, stable.get(label))}
         return [day_cost(db, catalog, day, scope, equipment=scope.startswith("equipment:"),
                          source_day=raw.get(day.isoformat())) for day in days(start, end)]
 

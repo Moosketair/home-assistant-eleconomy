@@ -17,7 +17,9 @@ from typing import Iterable
 from zoneinfo import ZoneInfo
 
 from .evidence import add_evidence, catalog_from, evidence_row, observe_tempo, pack, span_evidence
-from .intervals import compact, recorder_prefix, supplement, union
+from .intervals import (
+    compact, compact_pricing, owned_profile_cell, profile_cell, recorder_before_live, recorder_prefix, supplement, union,
+)
 from .model import (
     HALF, HOUR, REGIMES, TEMPO_ZONE, ZERO, Profile, Reading, Source, Span, Thresholds,
     advance, bounds, compare, day_at, fragments, number,
@@ -57,6 +59,7 @@ def publication(payload, pending):
         row = {}
     row.pop("frozen_allocation", None)
     row.pop("_proof_current", None)
+    row.pop("_proof_generation", None)
     return {**row, "pending": bool(pending)}
 
 
@@ -512,7 +515,7 @@ class Store:
                         epoch, day_at(span.start, self.zone).isoformat(),
                         day_at(span.end - 1, self.zone).isoformat(), span.start, span.end, str(span.value),
                     ))
-            self._freeze_before_append(db, days - invalidated, catalog)
+            self._freeze_before_proof_change(db, days - invalidated, catalog)
             db.executemany(
                 "INSERT OR REPLACE INTO profiles VALUES (?,?,?,?,?,?)",
                 (key + (encode(profile),) for key, profile in profiles.items()),
@@ -778,7 +781,7 @@ class Store:
             )
             preserves = old_day is None or add_only
             if preserves:
-                self._freeze_before_append(db, (label,), catalog)
+                self._freeze_before_proof_change(db, (label,), catalog)
             if bootstrap and first is not None and first < opened:
                 db.execute("UPDATE epochs SET opened=? WHERE id=?", (first, epoch))
             db.execute(f"DELETE FROM profiles WHERE day=? AND epoch=? AND origin=? AND {grain_filter}",
@@ -963,14 +966,22 @@ class Store:
     def _stable_work(self, db):
         return json.loads(self._setting(db, "maintenance_rebuild") or "{}").get("unchanged", {})
 
-    def _freeze_before_append(self, db, labels, catalog):
-        """Publish the current price of unchanged proof before that proof grows."""
+    @staticmethod
+    def _proof_current(view, generation, manual):
+        return generation == manual or generation == view.get("_proof_generation")
+
+    def _freeze_before_proof_change(self, db, labels, catalog):
+        """Snapshot price under the current tariff, before a preserving transition.
+
+        A projection already pending after an acquisition cannot be repriced
+        against that acquisition. Its existing fingerprint remains authoritative.
+        """
         if not labels:
             return
         stable = self._stable_work(db)
         for label in labels:
             state = db.execute("SELECT generation,done FROM work WHERE day=?", (label,)).fetchone()
-            if state is None or (state[0] != state[1] and stable.get(label) != state[0]):
+            if state is None:
                 continue
             if catalog is None:
                 catalog = catalog_from(db, self.zone)
@@ -980,6 +991,9 @@ class Store:
 
             rows = dict(db.execute("SELECT scope,payload FROM daily WHERE day=?", (label,)))
             views = {scope: json.loads(value) for scope, value in rows.items()}
+            if state[0] != state[1]:
+                views = {scope: view for scope, view in views.items()
+                         if self._proof_current(view, state[0], stable.get(label))}
             freeze_local(db, catalog, date.fromisoformat(label), views, skip_current=True)
             db.executemany("UPDATE daily SET payload=? WHERE day=? AND scope=?",
                            ((packed, label, scope) for scope, value in views.items()
@@ -1004,16 +1018,7 @@ class Store:
             partial_recorder = False
             if origin == "live" and src.kind == "energy" and "recorder" in alternatives:
                 recorder, raw = alternatives["recorder"]
-                if recorder.ranges and recorder.ranges[-1][1] <= p.ranges[0][0]:
-                    backfill = recorder
-                elif raw.get("recorder_cells"):
-                    subset, _ = recorder_prefix(raw["recorder_cells"], p.ranges[0][0])
-                    if subset.ranges:
-                        backfill, partial_recorder = subset, True
-                elif raw.get("prefix"):
-                    prefix = decode(dump(raw["prefix"]))
-                    if prefix.ranges[-1][1] <= p.ranges[0][0]:
-                        backfill, partial_recorder = prefix, True
+                backfill, partial_recorder = recorder_before_live(recorder, raw, p.ranges[0][0])
             proven_ranges = union([*p.ranges, *(backfill.ranges if backfill else ())])
             # A different epoch, scope or sensor is never a supplement.
             cells, stat_ranges, extra = supplement(
@@ -1177,15 +1182,9 @@ class Store:
         ranges = decode(profiles["live"]).ranges if "live" in profiles else []
         if raw := profiles.get("recorder"):
             recorder = decode(raw)
-            if not ranges or recorder.ranges[-1][1] <= ranges[0][0]:
-                ranges = [*ranges, *recorder.ranges]
-            else:
-                evidence = json.loads(raw)
-                if raw_cells := evidence.get("recorder_cells"):
-                    prefix, _ = recorder_prefix(raw_cells, ranges[0][0])
-                    ranges = [*ranges, *prefix.ranges]
-                elif prefix := evidence.get("prefix"):
-                    ranges = [*ranges, *prefix["ranges"]]
+            prefix = recorder_before_live(recorder, json.loads(raw), ranges[0][0])[0] if ranges else recorder
+            if prefix:
+                ranges = union([*ranges, *prefix.ranges])
         catalog = catalog or catalog_from(db, self.zone)
         return compact(cells, catalog.slices(date.fromisoformat(label)), ranges)
 
@@ -1194,7 +1193,7 @@ class Store:
         prefix, selected = recorder_prefix(cells, until)
         if not selected:
             return encode(profile)
-        return dump({**asdict(profile), "prefix": asdict(prefix), "prefix_cells": compact(selected, slices, ())})
+        return dump({**asdict(profile), "prefix": asdict(prefix), "prefix_cells": compact_pricing(selected, slices)})
 
     def purge(self, now: int) -> int:
         floor = (day_at(now, self.zone) - timedelta(days=self.policy.half_days)).isoformat()
@@ -1208,6 +1207,12 @@ class Store:
                    AND EXISTS (SELECT 1 FROM daily JOIN epochs AS e ON e.id=p.epoch
                                 WHERE day=p.day AND scope=json_extract(e.source,'$.scope'))"""
             catalog = catalog_from(db, self.zone)
+            previous_floor = self._setting(db, "half_floor")
+            compactable = db.execute(
+                """SELECT day,epoch,bucket,payload FROM profiles
+                   WHERE day>=? AND day<? AND grain='day' AND origin='statistics'
+                   AND json_extract(payload,'$.archived')=0""", (previous_floor or "", floor),
+            ).fetchall() if previous_floor is None or previous_floor < floor else ()
             proof_floor = day_at(raw_floor, self.zone).isoformat()
             previous_proof = self._setting(db, "recorder_proof_floor")
             if previous_proof is None or previous_proof < proof_floor:
@@ -1226,22 +1231,15 @@ class Store:
                     db.execute("UPDATE profiles SET payload=? WHERE day=? AND grain='day' AND epoch=? "
                                "AND origin='recorder' AND bucket=?", (archived, day, epoch, bucket))
                 self._set(db, "recorder_proof_floor", proof_floor)
-            previous_floor = self._setting(db, "half_floor")
-            if previous_floor is None or previous_floor < floor:
-                republish = set()
-                for day, epoch, bucket, payload in db.execute(
-                    """SELECT day,epoch,bucket,payload FROM profiles
-                       WHERE day>=? AND day<? AND grain='day' AND origin='statistics'
-                       AND json_extract(payload,'$.archived')=0""", (previous_floor or "", floor),
-                ).fetchall():
-                    original = json.loads(payload)["cells"]
-                    cells = self._compact_statistics(db, day, epoch, original, catalog)
-                    db.execute("UPDATE profiles SET payload=? WHERE day=? AND grain='day' AND epoch=? "
-                               "AND origin='statistics' AND bucket=?",
-                               (pack_statistics(decode(payload), cells, archived=True), day, epoch, bucket))
-                    if len(cells) < len(original):
-                        republish.add(day)
-                self._dirty(db, republish, preserve=True)
+            republish = set()
+            for day, epoch, bucket, payload in compactable:
+                original = json.loads(payload)["cells"]
+                cells = self._compact_statistics(db, day, epoch, original, catalog)
+                db.execute("UPDATE profiles SET payload=? WHERE day=? AND grain='day' AND epoch=? "
+                           "AND origin='statistics' AND bucket=?",
+                           (pack_statistics(decode(payload), cells, archived=True), day, epoch, bucket))
+                if len(cells) < len(original):
+                    republish.add(day)
             if catalog.contracts:
                 profiles = db.execute("SELECT p.day,p.epoch,p.origin,p.payload" + eligible + """
                     AND EXISTS (SELECT 1 FROM epochs WHERE id=p.epoch
@@ -1267,15 +1265,14 @@ class Store:
                         for _, _, _, payload in rows:
                             profile = decode(payload)
                             if profile.covered and profile.amount > ZERO:
-                                left, right = profile.ranges[0][0], profile.ranges[-1][1]
-                                add_evidence(group, slices, left, right, profile.amount)
-                                if any(a <= left < right <= b for a,b in prefix_ranges):
-                                    prefix.append((left,right,profile.amount))
+                                add_evidence(group, slices, *profile_cell(profile))
+                            if cell := owned_profile_cell(prefix_ranges, profile):
+                                prefix.append(cell)
                         if prefix:
                             # The whole Recorder archive may include discarded
                             # overlaps. Keep a second proof only for the actual
                             # selected prefix, compacted at economic boundaries.
-                            coarse["prefix_pricing"] = compact(prefix, slices, ())
+                            coarse["prefix_pricing"] = compact_pricing(prefix, slices)
                             db.execute("""UPDATE profiles SET payload=? WHERE day=? AND epoch=?
                                           AND origin='recorder' AND grain='day' AND bucket=?""",
                                        (dump(coarse), *key[:2], raw[0]))
@@ -1286,6 +1283,18 @@ class Store:
                                archive())
             deleted = db.execute("DELETE" + eligible, (floor,)).rowcount
             deleted += archive_and_purge(db, catalog, floor, raw_floor)
+            # A representation-only generation may still use the same
+            # publication and read retained proofs at a newly corrected rate.
+            # Don't transfer that permission from a generation with new inputs.
+            manual = self._stable_work(db)
+            db.executemany("""UPDATE daily
+                SET payload=json_set(payload,'$._proof_generation',
+                                    (SELECT generation+1 FROM work WHERE day=daily.day))
+                WHERE day=? AND NOT json_extract(payload,'$.invalidated') IS 1
+                AND EXISTS (SELECT 1 FROM work WHERE day=daily.day AND (
+                    generation=done OR generation=? OR generation=json_extract(daily.payload,'$._proof_generation')
+                ))""", ((day, manual.get(day)) for day in republish))
+            self._dirty(db, republish, preserve=True)
             self._set(db, "half_floor", max(floor, self._setting(db, "half_floor") or floor))
             # Never drop the watermark. An idle checkpoint is no longer a usable reading.
             db.execute("UPDATE checkpoint SET value=NULL,reset=NULL WHERE at<? AND value IS NOT NULL",
@@ -1302,7 +1311,7 @@ class Store:
             if row is None or (row[0] is None and row[1] == row[2]):
                 return None
             published = {**(json.loads(row[0]) if row[0] else {}), "pending": row[1] != row[2]}
-            if published["pending"] and self._stable_work(db).get(day.isoformat()) == row[1]:
+            if published["pending"] and self._proof_current(published, row[1], self._stable_work(db).get(day.isoformat())):
                 published["_proof_current"] = True
             return published
 

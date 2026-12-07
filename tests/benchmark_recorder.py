@@ -20,6 +20,7 @@ from homeassistant.components.recorder.statistics import StatisticMeanType, asyn
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
+from custom_components.eleconomy.engine.model import stamp
 from tests.test_ha import ENERGY, POWER, init, prepare_initial, setup_ha
 
 
@@ -67,6 +68,8 @@ async def test_benchmark_recorder(setup_ha):
         settings.update(power=power, regime="hphc", equipment=entities[3:])
         kwargs["tariffs"] = {"period": period, "state_hp": "HP", "state_hc": "HC", "offpeak_method": "auto",
                              "hp": entities[1], "hc": entities[2]}
+        kwargs["prices"] = {"effective": str(first.date()), "supplier": "Fixture", "confirm_ttc": True,
+                             "eur_hp": "0.20", "eur_hc": "0.10", "hc": [{"start": "22:00", "end": "06:00"}]}
     flow = await prepare_initial(hass, await init(hass), settings,
                                  history={"history_range": "custom", "history_start": str(first.date())}, **kwargs)
     started = perf_counter()
@@ -109,15 +112,45 @@ async def test_benchmark_recorder(setup_ha):
                     db.execute("SELECT COUNT(*) FROM profiles WHERE origin='statistics' AND grain='half'").fetchone()[0])
 
     profiles, halves = await hass.async_add_executor_job(finish)
+    retention = {}
     if representative:
         assert profiles >= days*n and halves == 0 and cycles > 10
         assert await hass.config_entries.async_reload(entry.entry_id)
         assert entry.runtime_data.epochs == runtime.epochs
         assert await hass.async_add_executor_job(finish) == (profiles, halves)
+        consolidation = perf_counter()-started
+
+        def compact_and_read():
+            end = last.date()
+            start = end-timedelta(days=7)
+            active = entry.runtime_data
+            db, fin = active.store, active.finance
+            size = db.path.stat().st_size
+            tracked = [active.scope, active.sources[entities[3]].scope]
+            def rows():
+                return [fin.history(scope, start, end)["days"] for scope in tracked]
+            before = rows()
+            assert all(any(row["energy"] is not None for row in series) for series in before)
+            t = perf_counter()
+            future = stamp(last+timedelta(days=91))
+            db.purge(future)
+            purged = perf_counter()-t
+            during = rows()
+            assert any(r["pending"] for series in during for r in series)
+            without_pending = lambda result: [[{**r, "pending": False} for r in series] for series in result]
+            assert without_pending(during) == before
+            while db.pending():
+                db.maintain(future)
+            assert rows() == before
+            return {"purge_s": round(purged, 3), "purge_and_republish_s": round(perf_counter()-t, 3),
+                    "bytes_before_purge": size}
+
+        retention = await hass.async_add_executor_job(compact_and_read)
     else:
         assert (profiles, halves) == (days*n, 0)
+        consolidation = perf_counter()-started
     print(json.dumps({"days": days, "sources": n, "hourly_intervals": days*n*24,
                       "daily_profiles": days*n, "replay_including_setup_s": round(processing, 3),
-                      "remaining_consolidation_s": round(perf_counter()-started, 3),
+                      "remaining_consolidation_s": round(consolidation, 3),
                       "eleconomy_sqlite_bytes": runtime.store.path.stat().st_size,
-                      "live_cycles": cycles, "pending_peak_sampled": max_pending}))
+                      "live_cycles": cycles, "pending_peak_sampled": max_pending, **retention}))
