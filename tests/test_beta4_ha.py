@@ -561,13 +561,14 @@ async def test_eleven_instalments_and_equipment_name_do_not_reload_or_change_sou
     opts = hass.config_entries.options
     ident = (await opts.async_init(entry.entry_id))["flow_id"]
     await opts.async_configure(ident, {"next_step_id": "payments_only"})
-    assert (await opts.async_configure(ident, {"monthly": "150"}))["type"] == "create_entry"
+    assert (await opts.async_configure(ident, {"schedule_settings": {"monthly": "150"}}))["type"] == "create_entry"
     assert runtime.finance_plan["start"] == "2026-03-01" and runtime.finance_plan["end"] == "2027-03-01"
     ident = (await opts.async_init(entry.entry_id))["flow_id"]
     await opts.async_configure(ident, {"next_step_id": "payments_only"})
-    assert (await opts.async_configure(ident, {"monthly": "150", "clear_billing": True, "schedule": {
+    assert (await opts.async_configure(ident, {"billing_period": {"clear_billing": True},
+                                             "schedule_settings": {"monthly": "150", "schedule": {
         "first": "2026-03-05", "day": 5, "count": 11, "amount": "150", "balance_date": "2027-02-05",
-    }}))["type"] == "create_entry"
+    }}}))["type"] == "create_entry"
     assert runtime is entry.runtime_data and runtime.epochs == epochs
     plan = runtime.finance_plan
     assert plan["scheduled_fixed_total"] == "1650" and "start" not in plan
@@ -641,13 +642,15 @@ async def test_large_payment_plan_can_be_reopened_after_native_save(setup_ha):
     rows = [{"date": str(first+timedelta(days=i)), "status": "planned", "keep": False, "amount": "999999.12345678"}
             for i in range(320)]
     assert (await opts.async_configure(ident, {
-        "schedule": {"first": str(first), "day": 5, "count": 1, "amount": "150"}, "payments": rows,
+        "schedule_settings": {"schedule": {"first": str(first), "day": 5, "count": 1, "amount": "150"}},
+        "payment_exceptions": {"payments": rows},
     }))["type"] == "create_entry"
     assert len(entry.options["finance_plan_form"]["payment_plan"]) > 24_000
     ident = (await opts.async_init(entry.entry_id))["flow_id"]
     reopened = await opts.async_configure(ident, {"next_step_id": "payments_only"})
     assert reopened["step_id"] == "payments_only"
-    marker = next(key for key in reopened["data_schema"].schema if key.schema == "payments")
+    group = reopened["data_schema"].schema["payment_exceptions"]
+    marker = next(key for key in group.schema.schema if key.schema == "payments")
     assert marker.description["suggested_value"] == rows
 
 
@@ -779,8 +782,8 @@ async def test_exact_package_replacement_then_repair(setup_ha, monkeypatch):
     ident = (await options.async_init(entry.entry_id))["flow_id"]
     await options.async_configure(ident, {"next_step_id": "payments_only"})
     assert (await options.async_configure(ident, {
-        "billing_start": "2026-03-01", "billing_last_day": "2027-02-28",
-        "schedule": {"first": "2026-03-05", "day": 5, "count": 11, "amount": "150"},
-        "confirm_billing_link": True,
+        "billing_period": {"billing_start": "2026-03-01", "billing_last_day": "2027-02-28",
+                           "confirm_billing_link": True},
+        "schedule_settings": {"schedule": {"first": "2026-03-05", "day": 5, "count": 11, "amount": "150"}},
     }))["type"] == "create_entry"
     assert entry.runtime_data.finance_plan["billing_binding"]["dates"][-1] == "2027-01-05"

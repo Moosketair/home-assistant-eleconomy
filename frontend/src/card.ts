@@ -227,7 +227,12 @@ export class Card extends LitElement {
     @container(max-width:205px){.tile-heading h3{gap:4px}.amount{font-size:1.30em}}
     @container(max-width:180px){dl{grid-template-columns:1fr;gap:2px}dd{text-align:start;margin-bottom:4px}
       .tile{padding-inline:0}.tariff-amount .nowrap{display:block;font-size:.8em}}
-    @container(max-width:110px){.card-title,.tile-heading h3{align-items:flex-start;flex-wrap:wrap}.card-title h2{font-size:1em}}
+     @container(max-width:110px){
+       .card-title,.tile-heading h3{align-items:flex-start;flex-wrap:wrap}
+       .card-title h2{font-size:1em}
+       .tile-heading h3,.secondary-value,.quiet,small,summary,.button{min-width:0;overflow-wrap:anywhere}
+       .nowrap{white-space:normal}
+     }
   `];
 }
 

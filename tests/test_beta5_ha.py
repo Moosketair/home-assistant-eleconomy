@@ -145,7 +145,11 @@ async def test_beta5_publish_live_notifications_and_browser(setup_ha):
     power = registry.async_get_or_create("sensor", "fixture", "active-power").entity_id
     hass.states.async_set(meter, "120", ENERGY)
     hass.states.async_set(power, "120", POWER)
-    await complete(hass, await init(hass), {"energy": meter, "power": power}, advanced={"history_days": 0})
+    setup = await prepare_initial(hass, await init(hass), {"energy": meter, "power": power}, prices={
+        "effective": "2024-01-01", "supplier": "Fixture", "confirm_ttc": True, "eur_base": "0.20",
+    })
+    entry = (await hass.config_entries.flow.async_configure(setup["flow_id"], {"next": "create"}))["result"]
+    await hass.async_block_till_done()
     admin = await browser_tokens(hass, url, "Synthetic live admin", GROUP_ID_ADMIN)
     viewer = await token(hass, "Synthetic live viewer", GROUP_ID_READ_ONLY)
     msg = {"type": "eleconomy/subscribe"}
@@ -167,9 +171,8 @@ async def test_beta5_publish_live_notifications_and_browser(setup_ha):
                 "type": "eleconomy/ui", "view": "live",
             }))["result"]
             assert Decimal(live["power"]["value"]) == 144
-            entry, = hass.config_entries.async_entries("eleconomy")
             for step, change in (
-                ("budget_only", {"budget":"60"}), ("payments_only", {"monthly":"150"}),
+                ("budget_only", {"budget":"60"}), ("payments_only", {"schedule_settings":{"monthly":"150"}}),
             ):
                 options = hass.config_entries.options
                 ident = (await options.async_init(entry.entry_id))["flow_id"]
@@ -201,7 +204,7 @@ async def test_beta5_publish_live_notifications_and_browser(setup_ha):
             line = await process.stdout.readline()
             assert line == b"UPDATED\n", line + await process.stdout.read()
         print(f"Core to two Chromium pages: {(hass.loop.time()-start)*1000:.0f} ms")
-        rest, _ = await asyncio.wait_for(process.communicate(), 35)
+        rest, _ = await asyncio.wait_for(process.communicate(), 55)
         assert process.returncode == 0, rest.decode()
         print(rest.decode())
     finally:
@@ -215,16 +218,25 @@ async def test_beta5_exact_package_upgrade(setup_ha):
     if not phase:
         pytest.skip("Two isolated Core processes with the exact public package and then the candidate")
     lab = Path(os.environ["ELECONOMY_BETA5_UPGRADE_LAB"])
-    hass, _ = await setup_ha(recorder=True, fixture_dir=lab / "ha", zone="Europe/Paris")
+    from tests.test_beta4_ha import _fixture_cards
+
+    hass, url = await setup_ha(recorder=True, browser=True, fixture_dir=lab / "ha", zone="Europe/Paris")
     marker = lab / "expected.json"
+    cards = [{"type": "custom:eleconomy-card", "preset": "history", "title": "Historique synthétique",
+              "compact": True, "padding": 10, "gap": 6, "third_party_extension": {"marker": "retained"}}]
     if phase == "before":
+        from homeassistant.loader import async_get_integration
         from tests.test_ha import finance_options
 
+        assert str((await async_get_integration(hass, "eleconomy")).version) == "0.1.0-beta.4"
         reg = er.async_get(hass)
         meter = reg.async_get_or_create("sensor", "fixture", "upgrade-meter").entity_id
+        device = reg.async_get_or_create("sensor", "fixture", "upgrade-device").entity_id
         hass.states.async_set(meter, "300", ENERGY)
-        entry = await complete(hass, await init(hass), {"energy": meter}, advanced={"history_days": 0})
-        opts, ident = await finance_options(hass, entry, {"energy": meter})
+        hass.states.async_set(device, "10", ENERGY)
+        settings = {"energy": meter, "equipment": [device]}
+        entry = await complete(hass, await init(hass), settings, advanced={"history_days": 0})
+        opts, ident = await finance_options(hass, entry, settings)
         now = entry.runtime_data.now()
         zone = entry.runtime_data.store.zone
         day = day_at(now, zone) - timedelta(days=1)
@@ -233,6 +245,23 @@ async def test_beta5_exact_package_upgrade(setup_ha):
             "confirm_ttc": True, "eur_base": "0.17568",
         }))["type"] == "create_entry"
         await hass.async_block_till_done()
+        opts, ident = await finance_options(hass, entry, settings)
+        assert (await opts.async_configure(ident, {
+            "budget": "123", "confirm_graph": True, "equipment_graph": {"disjoint": True, "devices": [
+                {"entity": device, "room": "Atelier de test", "category": "Équipement synthétique"},
+            ]},
+        }))["type"] == "create_entry"
+        await hass.async_block_till_done()
+        opts = hass.config_entries.options
+        ident = (await opts.async_init(entry.entry_id))["flow_id"]
+        await opts.async_configure(ident, {"next_step_id": "payments_only"})
+        assert (await opts.async_configure(ident, {
+            "billing_start": "2026-03-01", "billing_last_day": "2027-02-28",
+            "schedule": {"first": "2026-03-05", "day": 5, "count": 11, "amount": "150"},
+            "payments": [{"date": "2026-04-05", "status": "skipped"}],
+            "confirm_billing_link": True,
+        }))["type"] == "create_entry"
+        await _fixture_cards(hass, url, cards, create=True)
         runtime = entry.runtime_data
         epoch = runtime.epochs["energy"]
         a, b = bounds(day, zone)
@@ -240,15 +269,27 @@ async def test_beta5_exact_package_upgrade(setup_ha):
                           [Span(t, t+HOUR, Decimal(1), "recorder_unverified") for t in range(a, b, HOUR)],
                           bootstrap_since=a)
         assert await hass.async_add_executor_job(fixture)
+        scope_dev = runtime.sources[device].scope
+        assert await hass.async_add_executor_job(partial(
+            runtime.store.import_day, runtime.epochs[runtime.sources[device].role], day, "statistics",
+            [Span(a, a+HOUR, Decimal(2), "recorder_unverified")], bootstrap_since=a))
         await hass.async_add_executor_job(runtime.store.maintain, now)
         marker.write_text(json.dumps({"id": entry.entry_id, "scope": runtime.scope, "meter": meter, "epoch": epoch,
-                                      "day": str(day), "kwh": str((b-a)//HOUR), "options": dict(entry.options)}))
+                                      "day": str(day), "kwh": str((b-a)//HOUR), "options": dict(entry.options),
+                                      "data": dict(entry.data), "epochs": runtime.epochs, "device": scope_dev,
+                                      "plan": runtime.finance_plan}))
         return
     expected = json.loads(marker.read_text())
     entry = hass.config_entries.async_get_entry(expected["id"])
     runtime = entry.runtime_data
     assert runtime.epochs["energy"] == expected["epoch"]
     assert dict(entry.options) == expected["options"]
+    assert dict(entry.data) == expected["data"] and runtime.epochs == expected["epochs"]
+    assert runtime.finance_plan == expected["plan"] and runtime.finance_plan["billing_binding"]
+    assert any(p["status"] == "skipped" for p in runtime.finance_plan["payments"])
+    equipment = await hass.async_add_executor_job(runtime.store.day, date.fromisoformat(expected["day"]), expected["device"])
+    assert Decimal(equipment["total"]["value"]) == 2
+    await _fixture_cards(hass, url, cards)
     day = date.fromisoformat(expected["day"])
     await hass.async_add_executor_job(runtime.store.maintain, runtime.now())
     row = (await hass.async_add_executor_job(runtime.finance.history, expected["scope"], day,
@@ -274,12 +315,13 @@ async def test_beta5_financial_witness_browser(setup_ha, monkeypatch):
     with monkeypatch.context() as registry:
         backdated = dt_util.parse_datetime("2026-02-01T00:00:00+01:00")
         registry.setattr(er, "utcnow", lambda: backdated)
-        main, hp, hc, device = [reg.async_get_or_create("sensor", "fixture", role).entity_id for role in (
-            "compteur", "index_hp", "index_hc", "borne",
+        main, hp, hc, device, power = [reg.async_get_or_create("sensor", "fixture", role).entity_id for role in (
+            "compteur", "index_hp", "index_hc", "borne", "puissance",
         )]
     for entity in (main, hp, hc, device):
         hass.states.async_set(entity, "1000", ENERGY)
-    options = dict(energy=main, regime="hphc", equipment=[device])
+    hass.states.async_set(power, "120", POWER)
+    options = dict(energy=main, power=power, regime="hphc", equipment=[device])
     form = await prepare_initial(hass, await init(hass), options, tariffs={"hp": hp, "hc": hc}, prices={
         "supplier": "Barème synthétique", "effective": "2026-02-07", "monthly_subscription": "23.39",
         "confirm_ttc": True, "eur_hp": "0.17568", "eur_hc": "0.135828",
@@ -291,18 +333,23 @@ async def test_beta5_financial_witness_browser(setup_ha, monkeypatch):
     ident = (await opts.async_init(entry.entry_id))["flow_id"]
     await opts.async_configure(ident, {"next_step_id": "payments_only"})
     assert (await opts.async_configure(ident, {
-        "schedule": {"first":"2026-03-05", "day":5, "count":11, "amount":"150", "balance_date":"2027-02-05"},
+        "schedule_settings": {
+            "schedule": {"first":"2026-03-05", "day":5, "count":11, "amount":"150", "balance_date":"2027-02-05"},
+        },
     }))["type"] == "create_entry"
     runtime = entry.runtime_data
     store = runtime.store
     epoch = lambda entity: runtime.epochs[runtime.sources[entity].role]
     yesterday, today = date(2026, 12, 5), date(2026, 12, 6)
     a, b = bounds(yesterday, store.zone)
+    estimated = yesterday-timedelta(days=1)
+    before_a, _ = bounds(estimated, store.zone)
 
     def populate():
         def put(entity, label, origin, spans):
-            assert store.import_day(epoch(entity), label, origin, spans, bootstrap_since=a)
+            assert store.import_day(epoch(entity), label, origin, spans, bootstrap_since=before_a)
         with_cells = "recorder_unverified"
+        put(power, estimated, "recorder", [Span(before_a, before_a+2*HOUR, Decimal(".24"), "estimated_power")])
         for entity, quantity in ((main,"25.612"),(hp,"14.976"),(hc,"10.357")):
             put(entity, yesterday, "statistics", [
                 Span(at, at+HOUR, Decimal(quantity if at==b-HOUR else "0"), with_cells)

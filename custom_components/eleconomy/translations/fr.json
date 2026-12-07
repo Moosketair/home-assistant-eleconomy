@@ -758,16 +758,31 @@
       "payments_only": {
         "title": "Mes paiements",
         "description": "Relevez le montant et les dates sur l’échéancier du fournisseur. Ne comptez pas la régularisation dans les prélèvements fixes. Indiquez une échéance comme réglée uniquement après débit. La période de consommation facturée figure sur la facture ; elle ne se déduit pas de l’échéancier.",
-        "data": {
-          "monthly": "Montant que je paie chaque mois (€)",
-          "billing_start": "Début de ma période de facturation",
-          "billing_last_day": "Dernier jour de ma période de facturation",
-          "clear_billing": "Retirer les dates de facturation",
-          "preview_annual": "Proposer le dernier jour d’une période de douze mois, sans enregistrer",
-          "confirm_billing_link": "Je confirme que ces versements se rapportent à cette période facturée",
-          "clear_schedule": "Retirer les prélèvements générés (conserver les versements saisis)",
-          "schedule": "Échéancier de prélèvements fixes",
-          "payments": "Versements effectués et exceptions"
+        "sections": {
+          "schedule_settings": {
+            "name": "Mon échéancier",
+            "data": {
+              "monthly": "Mensualité actuelle (€)",
+              "schedule": "Prélèvements fixes et régularisation indicative"
+            }
+          },
+          "billing_period": {
+            "name": "Ma période de consommation facturée",
+            "data": {
+              "billing_start": "Premier jour",
+              "billing_last_day": "Dernier jour inclus",
+              "clear_billing": "Retirer les dates de facturation",
+              "preview_annual": "Proposer le dernier jour d’une période de douze mois, sans enregistrer",
+              "confirm_billing_link": "Je confirme que ces versements se rapportent à cette période facturée"
+            }
+          },
+          "payment_exceptions": {
+            "name": "Exceptions et corrections",
+            "data": {
+              "clear_schedule": "Retirer les prélèvements générés (conserver les versements saisis)",
+              "payments": "Versements confirmés et exceptions"
+            }
+          }
         }
       },
       "history_only": {

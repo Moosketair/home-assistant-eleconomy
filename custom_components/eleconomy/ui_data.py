@@ -222,6 +222,7 @@ def _half_hours(store, db, catalog, scope, day, source, now=None):
             "categories_kwh": cats, "category_cost": costs, "status": status,
             "energy_status": status if energy is not None else "unavailable",
             "coverage_us": row.covered if row else 0, "day_us": until-at,
+            "power_coverage_us": row.covered if row and row.quality == "estimated_power" else 0,
             "origin": primary["origin"] if row else None, "quality": row.quality if row else None,
         }, instant(at).astimezone(store.zone).isoformat()))
     return result if any(r["kwh"] is not None for r in result) else []
@@ -268,7 +269,8 @@ def _timeline_rows(rows, resolution):
         output = [chart_row({**_summary(group),
                              "coverage_us": sum(r["coverage_us"] for r in group),
                              "direct_coverage_us": sum(r["direct_coverage_us"] for r in group),
-                             "statistical_coverage_us": sum(r["statistical_coverage_us"] for r in group),
+                              "statistical_coverage_us": sum(r["statistical_coverage_us"] for r in group),
+                              "power_coverage_us": sum(r["power_coverage_us"] for r in group),
                              "day_us": sum(r["day_us"] for r in group)}, label)
                   for label, group in groups.items()]
     else:

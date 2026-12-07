@@ -309,7 +309,7 @@ if find_spec("homeassistant"):
         options = hass.config_entries.options
         plan_id = (await options.async_init(entry.entry_id))["flow_id"]
         await options.async_configure(plan_id, {"next_step_id": "payments_only"})
-        confirmed = await options.async_configure(plan_id, {"confirm_billing_link": True})
+        confirmed = await options.async_configure(plan_id, {"billing_period": {"confirm_billing_link": True}})
         assert confirmed["type"] == "create_entry", confirmed
         runtime = entry.runtime_data
 

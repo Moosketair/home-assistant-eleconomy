@@ -15,8 +15,21 @@ try {
   await page.goto(`${url}/eleconomy/contrat`,{waitUntil:"domcontentloaded"});
   const panel=page.locator("eleconomy-panel");
   await panel.getByText(/Présumé versé|Presumed paid/).waitFor({timeout:14_000});
+  const progress=panel.getByRole("progressbar");
+  assert.deepEqual(await progress.evaluate(el=>[el.value,el.max]),[1500,1650]);
+  assert.match(await panel.locator(".payment-summary").innerText(),/1[\s ]650[,.]00/);
   await panel.screenshot({path:join(captures,"onze-echeances-presumees.png")});
-  await page.locator("eleconomy-panel a[href='/eleconomy/resume']").first().click();
+  await page.goto(`${url}/config/integrations/integration/eleconomy`);
+  await page.locator("ha-config-integration-page").getByRole("button",{name:/^Configurer$|^Configure$/}).first().click();
+  const dialog=page.locator("dialog-data-entry-flow");
+  await dialog.getByText(/^(Mes paiements|My payments)$/).click();
+  for(const name of [/Ma période de consommation facturée|My billed consumption period/,/Exceptions et corrections|Exceptions and corrections/]){
+    await dialog.getByText(name,{exact:true}).click();
+  }
+  await dialog.getByText(/Dernier jour inclus|Last day included/).waitFor();
+  await dialog.getByText(/Versements confirmés et exceptions|Confirmed payments and exceptions/).waitFor();
+  await page.screenshot({path:join(captures,"paiements-formulaire-natif.png"),animations:"disabled"});
+  await page.goto(`${url}/eleconomy/resume`);
   const today=panel.locator(".slot.today");
   await today.getByText(/dernier résultat disponible|last available result/).waitFor({timeout:12_000});
   await today.screenshot({path:join(captures,"jour-recuperation-et-recalcul.png")});
@@ -50,6 +63,12 @@ try {
     assert.match(tip,/Couverture mesurée\s*:\s*0\s*%/);
     await card.screenshot({path:join(captures,`${file}.png`)});
   }
+  const estimated=page.locator("eleconomy-card").filter({hasText:"Consommation synthétique"});
+  await estimated.locator("[data-label='2026-12-04']").click();
+  const powerTip=await estimated.locator(".detail").innerText();
+  assert.match(powerTip,/Couverture des relevés de puissance\s*:\s*8[,.]3/);
+  assert.doesNotMatch(powerTip,/Couverture mesurée/);
+  await estimated.screenshot({path:join(captures,"energie-estimee-releves-puissance.png")});
   const device=page.locator("eleconomy-card").filter({hasText:"Valorisation partielle"});
   await device.getByText(/Coût partiel|Partial cost/).first().waitFor();
   assert.match(await device.locator(".device").first().innerText(),/22[,.]35/);

@@ -91,9 +91,7 @@ class MaintenanceView extends LitElement {
         ])}`)}
       <div class="tools">
         <button @click=${()=>this.refresh()}>${this.t("Actualiser","Refresh")}</button>
-        <button ?disabled=${this.working} @click=${()=>void this.run("verify")}>${this.t("Vérifier l’intégrité","Check integrity")}</button>
-        <a class="button" href="/config/integrations/integration/eleconomy?operation=repair">${
-          this.t("Réparer depuis Recorder","Recover from Recorder")}</a>
+        <small>${this.t("Relire l’état sans modifier les données.","Read the current state without changing data.")}</small>
       </div>
       <details>
         <summary>${this.t("Recalculer les données enregistrées","Recalculate stored data")}</summary>
@@ -113,6 +111,19 @@ class MaintenanceView extends LitElement {
         </form>
       </details>
       <details>
+        <summary>${this.t("Réparation","Recovery")}</summary>
+        <p class="quiet">${this.t("Ouvre les options de reprise par source dans Home Assistant.",
+          "Opens source-specific recovery options in Home Assistant.")}</p>
+        <div class="tools"><a class="button" href="/config/integrations/integration/eleconomy?operation=repair">${
+          this.t("Réparer depuis Recorder","Recover from Recorder")}</a></div>
+      </details>
+      <details>
+        <summary>${this.t("Vérification","Verification")}</summary>
+        <p class="quiet">${this.t("Contrôle la base Eleconomy en lecture seule.","Checks the Eleconomy database in read-only mode.")}</p>
+        <div class="tools"><button ?disabled=${this.working} @click=${()=>void this.run("verify")}>${
+          this.t("Vérifier l’intégrité","Check integrity")}</button></div>
+      </details>
+      <details class="destructive">
         <summary>${this.t("Effacement et réinitialisation","Erase and reset")}</summary>
         <div class="tools">${mutations.map(operation=>html`<button ?disabled=${this.working||Boolean(confirm)}
           @click=${()=>void this.run("prepare",{operation})}>${this.operationTitle(operation)}</button>`)}</div>
@@ -141,7 +152,9 @@ class MaintenanceView extends LitElement {
     `);
   }
   static styles=[common,css`
-    .warning{margin-block:12px;padding:12px;border:2px solid var(--error-color,#b00020);border-radius:8px}
+     .warning{margin-block:12px;padding:12px;border:2px solid var(--error-color,#b00020);border-radius:8px}
+     details{border-block-start:1px solid var(--divider-color);padding-block:7px}
+     .destructive{border-color:var(--error-color,#b00020)}
     .danger{color:var(--error-color,#b00020);font-weight:700}
   `];
 }

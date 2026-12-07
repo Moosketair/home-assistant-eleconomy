@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { Polls, Reads, ui } from "../src/client.ts";
 import { configOf, models, presets } from "../src/card-config.ts";
 import { labelPlan, monotoneSegments, niceMax, powerPick, powerRuns } from "../src/charts.ts";
-import { chartStamp, civilDate, clock, closedRange, fmt, labelOf, metricFor, metricStatus, observedRange, powerText, rangeFor, readTab, resolutionFor, validRange } from "../src/model.ts";
+import { chartStamp, civilDate, clock, closedRange, coverageLabel, fmt, labelOf, metricFor, metricStatus, observedRange, powerText, rangeFor, readTab, resolutionFor, validRange } from "../src/model.ts";
 import type { Hass } from "../src/model.ts";
 import { blocks, sanitizePrefs } from "../src/preferences.ts";
 
@@ -30,6 +30,12 @@ test("precision is presentation only, unknown differs from zero",()=>{
   assert.equal(metricFor("kWh",true),"kwh");
   assert.equal(labelOf("white_hc","fr"),"Blanc · Heures creuses");
   assert.equal(labelOf("red_hp","en"),"Red · Peak");
+});
+test("power-derived consumption does not claim measurement coverage",()=>{
+  assert.equal(coverageLabel({quality:"estimated_power"},"fr"),"Couverture des relevés de puissance");
+  assert.equal(coverageLabel({qualities:["estimated_power","measured"]},"en"),"Combined source coverage");
+  assert.equal(coverageLabel({quality:"consolidated"},"en"),"Consolidated total coverage");
+  assert.equal(coverageLabel({quality:"recorder_unverified"},"en"),"Measurement coverage");
 });
 test("localized civil dates and both occurrences of a Paris fall-back hour",()=>{
   assert.equal(civilDate("2026-12-05","fr"),"5 déc. 2026");

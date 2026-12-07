@@ -272,7 +272,8 @@ def export_csv(finance, scope, start, end, now, equipment, french):
     output = StringIO(newline="")
     writer = csv.writer(output, delimiter=";" if french else ",")
     writer.writerow(("date", "scope", "metric", "unit", "value", "status", "origin", "quality",
-                      "coverage_us", "day_us", "direct_coverage_us", "statistical_coverage_us", "pending"))
+                      "coverage_us", "day_us", "direct_coverage_us", "statistical_coverage_us", "pending",
+                      "power_coverage_us"))
 
     def value(number, unit):
         if number is None:
@@ -290,7 +291,8 @@ def export_csv(finance, scope, start, end, now, equipment, french):
                           coverage=r["coverage_us"]):
                     writer.writerow((label_day, label, metric, unit, value(number, unit), status, origin, quality,
                                       coverage, r["day_us"], r["direct_coverage_us"] if coverage is not None else "",
-                                      r["statistical_coverage_us"] if coverage is not None else "", int(r["pending"])))
+                                      r["statistical_coverage_us"] if coverage is not None else "", int(r["pending"]),
+                                      r["power_coverage_us"] if coverage is not None else ""))
 
                 write("consumption", "kWh", r["kwh"], consumption_status(r))
                 write("energy_cost", "EUR", r["energy"], r["energy_status"])

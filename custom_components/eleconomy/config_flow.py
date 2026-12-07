@@ -8,6 +8,8 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 import voluptuous as vol
+import probatio
+from homeassistant.data_entry_flow import section
 
 from homeassistant import config_entries
 from homeassistant.helpers import entity_registry as er, selector
@@ -21,7 +23,7 @@ from .engine.remote_sync import GATEWAYS, RemoteLedger
 from .engine.tariffs import amount, effective_at
 from .finance_flow import finance_input, payment_plan_field, saved_payment_plan
 from .finance_fields import annual_last_day, contract_at, hour_selector, money, object_selector
-from .finance_selectors import finance_selectors, payment_changes, payment_suggestions, payments_fields, saved_fields, to_legacy_form
+from .finance_selectors import PAYMENT_SECTIONS, finance_selectors, payment_changes, payment_suggestions, payments_fields, saved_fields, to_legacy_form
 from .gateway_secrets import remove_gateway, store_gateway
 from .history import history_preview, history_request, repair_bindings, repair_candidates, repair_request, repair_schema
 from .incarnations import incarnations
@@ -1027,6 +1029,8 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
         if runtime is None or self._form_stale():
             return self.async_abort(reason="configuration_changed")
         if user_input is not None:
+            user_input = {key: values[key] for name, keys in PAYMENT_SECTIONS.items()
+                          for values in (user_input.get(name, {}),) for key in keys if key in values}
             try:
                 if user_input.get("preview_annual"):
                     user_input = {**payment_suggestions(self._previous), **user_input}
@@ -1048,11 +1052,18 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
         return self._payments_form(user_input if user_input is not None else payment_suggestions(self._previous), errors)
 
     def _payments_form(self, suggested, errors):
+        fields = payments_fields()
         return self.async_show_form(
             step_id="payments_only", errors=errors, last_step=True,
             data_schema=self.add_suggested_values_to_schema(
-                vol.Schema({vol.Optional(key): field for key, field in payments_fields().items()}),
-                suggested,
+                probatio.Schema({
+                    probatio.Optional(name): section(probatio.Schema({
+                        probatio.Optional(key): fields[key] for key in keys
+                    }), {"collapsed": name != "schedule_settings"})
+                    for name, keys in PAYMENT_SECTIONS.items()
+                }),
+                {name: {key: suggested[key] for key in keys if key in suggested}
+                 for name, keys in PAYMENT_SECTIONS.items()},
             ),
         )
 

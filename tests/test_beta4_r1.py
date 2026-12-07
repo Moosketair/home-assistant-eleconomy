@@ -207,7 +207,8 @@ async def test_payment_binding_survives_reload_and_renders_in_ha(setup_ha, monke
     async def save(form):
         ident = (await opts.async_init(entry.entry_id))["flow_id"]
         assert (await opts.async_configure(ident, {"next_step_id": "payments_only"}))["type"] == "form"
-        assert (await opts.async_configure(ident, form))["type"] == "create_entry"
+        values = form if before else grouped_payments(form)
+        assert (await opts.async_configure(ident, values))["type"] == "create_entry"
 
     await save(INITIAL)
     def trial():
@@ -304,8 +305,9 @@ async def test_isolated_options_and_annual_preview_preserve_other_settings(setup
     _, reopened = await open_step("payments_only")
     ident = reopened["flow_id"]
     previous = entry.options
-    preview = await opts.async_configure(ident, {"billing_start": "2024-02-29", "preview_annual": True})
-    marker = next(key for key in preview["data_schema"].schema if key.schema == "billing_last_day")
+    preview = await opts.async_configure(ident, {"billing_period": {"billing_start": "2024-02-29", "preview_annual": True}})
+    marker = next(key for key in preview["data_schema"].schema["billing_period"].schema.schema
+                  if key.schema == "billing_last_day")
     assert marker.description["suggested_value"] == "2025-02-28"
     assert entry.options is previous and entry.runtime_data is runtime
     opts.async_abort(ident)
@@ -350,12 +352,21 @@ async def test_recorder_can_suggest_exact_complement_without_guessing_an_index(s
     assert "3" not in answer["description_placeholders"]["recorded"]
 
 
+def grouped_payments(form):
+    groups = {}
+    for key, value in form.items():
+        name = "payment_exceptions" if key == "payments" else (
+            "schedule_settings" if key in ("schedule", "monthly") else "billing_period")
+        groups.setdefault(name, {})[key] = value
+    return groups
+
+
 async def _submit_options(hass, entry, step, values):
     options = hass.config_entries.options
     ident = (await options.async_init(entry.entry_id))["flow_id"]
     opened = await options.async_configure(ident, {"next_step_id": step})
     assert opened["type"] == "form", opened
-    return await options.async_configure(ident, values)
+    return await options.async_configure(ident, grouped_payments(values) if step == "payments_only" else values)
 
 
 @pytest.mark.asyncio

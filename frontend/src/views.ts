@@ -1,7 +1,7 @@
 import { css, html, nothing } from "lit";
 import { styleMap } from "lit/directives/style-map.js";
 import type { Result } from "./client.ts";
-import { civilDate, civilLabel, clock, fmt, labelDate, labelOf, metricFor, metricStatus, num, powerText, safeIcon, safeColor, tabPath, tone, tr } from "./model.ts";
+import { civilDate, civilLabel, clock, coverageLabel, fmt, labelDate, labelOf, metricFor, metricStatus, num, powerText, safeIcon, safeColor, tabPath, tone, tr } from "./model.ts";
 import type { Context, Dashboard, Decimal, Equipment, Forecast, Hass, Labels, Live, Orientation, ReliabilityDay, Row, Sample, Source, Tab, Timeline, Unit } from "./model.ts";
 
 export const common = css`
@@ -41,11 +41,19 @@ export const common = css`
   .table-wrap{overflow:auto;max-width:100%}table{border-collapse:collapse;width:100%;font-size:.86em}
   th,td{border-bottom:1px solid var(--divider-color,#bbb);padding:8px 7px;text-align:start;vertical-align:top}
   th{color:var(--secondary-text-color)}tbody tr:last-child td{border-bottom:none}
-   .device{display:grid;grid-template-columns: minmax(0,1fr) auto;gap:3px 10px;align-items:center;margin-block:7px}
-   .device button{border:0;background:none;text-align:left;padding:3px 4px;display:flex;gap:8px;align-items:center;justify-self:start;min-width:0;overflow-wrap:anywhere}
+   .device-list{container:devices / inline-size}
+   .device{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr);gap:3px 10px;align-items:center;margin-block:7px}
+   .device-name{display:flex;gap:6px;align-items:baseline;min-width:0;overflow-wrap:anywhere;text-align:start}
+   .device button{border:0;background:none;padding:3px 4px;justify-self:start}
+   .device-name span{min-width:0}
+   @container devices (max-width:290px){
+     .device{grid-template-columns:minmax(0,1fr);gap:2px}
+     .device .device-meta{text-align:start;padding-inline-start:24px}
+     .device .device-meta b{display:inline;margin-inline-end:6px}
+   }
    .device ha-icon{color:var(--device-color,var(--econ-accent));flex-shrink:0;--mdc-icon-size:18px}
   .meter{height:7px;border-radius:8px;background:color-mix(in srgb,var(--secondary-text-color,#666) 22%,transparent);grid-column:1/-1}
-  .meter i{height:100%;display:block;border-radius:inherit}.device-meta{text-align:right;font-size:.82em;line-height:1.5}
+   .meter i{height:100%;display:block;border-radius:inherit}.device-meta{text-align:right;font-size:.82em;line-height:1.5;overflow-wrap:anywhere}
    .device-meta b{display:block;font-size:1.16em;font-variant-numeric:tabular-nums}.donut{margin:12px auto;width:min(56%,150px);aspect-ratio:1;border-radius:50%;
     mask:radial-gradient(closest-side,transparent 65%,black 66%);border:1px solid var(--divider-color,#888)}
   .source-line{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-top:8px;flex-wrap:wrap;overflow-wrap:anywhere}
@@ -124,7 +132,9 @@ export function coverageDetails(row:Row,l:string):[string,string][] {
   const percent=(n:number|undefined)=>n==null?"—":fmt(100*n/row.day_us!,"%",l,1);
   return [[tr(l,"Intervalles statistiques (non vérifiés)","Statistical intervals (unverified)"),percent(row.statistical_coverage_us)],
     [tr(l,"Mesures directes","Direct measurements"),percent(row.direct_coverage_us)],
-    [tr(l,"Couverture des mesures","Measurement coverage"),percent(row.coverage_us)]];
+    [coverageLabel(row,l),percent(row.coverage_us)],
+    ...(row.power_coverage_us && row.power_coverage_us!==row.coverage_us ?
+      [[tr(l,"Couverture des relevés de puissance","Power reading coverage"),percent(row.power_coverage_us)] as [string,string]] : [])];
 }
 function pricedShare(row:Row,l:string) {
   const known=num(row.kwh), priced=num(row.priced_kwh);
@@ -333,8 +343,8 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
       return `${r.color} ${start}% ${running}%`;
     }).concat(`var(--divider-color,#888) ${Math.min(100,running)}% 100%`).join(",")})` : undefined;
   const device = (r:typeof visible[number]) => html`<div class="device" style=${styleMap({"--device-color":r.color})}>
-      ${options.pick && group === "device" ? html`<button @click=${() => options.pick!(r.id)}>${icon(r.ico)}${r.name}</button>` :
-        html`<span class="wrap">${icon(r.ico)} ${r.name}</span>`}
+      ${options.pick && group === "device" ? html`<button class="device-name" @click=${() => options.pick!(r.id)}>${icon(r.ico)}<span>${r.name}</span></button>` :
+        html`<span class="device-name">${icon(r.ico)}<span>${r.name}</span></span>`}
       <div class="device-meta">
          <b>${value(r.row,metric)===null?missing(l):precision(value(r.row,metric),unit,l,decimals)}</b>
         ${precision(unit === "€" ? r.row?.kwh : r.row?.energy,unit === "€" ? "kWh" : "€",l,decimals)}
@@ -356,9 +366,9 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
     ${view === "ring" ? donut ? html`<div class="donut" style=${styleMap({background:donut})} aria-hidden="true"></div>
       <p class="quiet">${tr(l,"Anneau des parts de consommation attestées (gris : reste).","Verified consumption shares (grey: remaining share).")}</p>` :
       html`<p class="quiet">${tr(l,"Anneau indisponible : parts disjointes non démontrées.","Ring unavailable: disjoint shares not established.")}</p>` : nothing}
-    ${visible.slice(0,inline).map(device)}
+    <div class="device-list">${visible.slice(0,inline).map(device)}
     ${visible.length>inline?html`<details><summary>${tr(l,"Autres équipements","More devices")} (${visible.length-inline})</summary>
-      ${visible.slice(inline).map(device)}</details>`:nothing}`;
+       ${visible.slice(inline).map(device)}</details>`:nothing}</div>`;
 }
 
 export function sourceList(context: Context, l: string, limit = 100, includeMode = true) {

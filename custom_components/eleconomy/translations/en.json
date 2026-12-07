@@ -758,16 +758,31 @@
       "payments_only": {
         "title": "My payments",
         "description": "Look up amounts and dates on the supplier’s payment schedule. Do not count the settlement as a fixed instalment. Mark an instalment paid only after it has been debited. Find the billed consumption period on your bill, not on the payment schedule.",
-        "data": {
-          "monthly": "Amount I pay each month (€)",
-          "billing_start": "First day of my billing period",
-          "billing_last_day": "Last day of my billing period",
-          "clear_billing": "Clear billing period dates",
-          "preview_annual": "Suggest the last day of a twelve-month period, without saving",
-          "confirm_billing_link": "I confirm these payments belong to this billing period",
-          "clear_schedule": "Remove generated instalments (keep entered payments)",
-          "schedule": "Fixed instalment schedule",
-          "payments": "Actual payments and exceptions"
+        "sections": {
+          "schedule_settings": {
+            "name": "My payment schedule",
+            "data": {
+              "monthly": "Current monthly payment (€)",
+              "schedule": "Fixed instalments and indicative settlement"
+            }
+          },
+          "billing_period": {
+            "name": "My billed consumption period",
+            "data": {
+              "billing_start": "First day",
+              "billing_last_day": "Last day included",
+              "clear_billing": "Clear billing period dates",
+              "preview_annual": "Suggest the last day of a twelve-month period, without saving",
+              "confirm_billing_link": "I confirm these payments belong to this billing period"
+            }
+          },
+          "payment_exceptions": {
+            "name": "Exceptions and corrections",
+            "data": {
+              "clear_schedule": "Remove generated instalments (keep entered payments)",
+              "payments": "Confirmed payments and exceptions"
+            }
+          }
         }
       },
       "history_only": {

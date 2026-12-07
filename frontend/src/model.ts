@@ -10,7 +10,7 @@ export interface Row {
   open?: boolean; through?: number|null; closed_total?: Decimal; includes_today?: boolean; estimated?: boolean;
   origin?: string; origins?: string[]; qualities?: string[]; pending?: boolean;
   coverage_us?: number; day_us?: number; expected_days?: number; complete_days?: number;
-  direct_coverage_us?:number; statistical_coverage_us?:number;
+  direct_coverage_us?:number; statistical_coverage_us?:number; power_coverage_us?:number;
   priced_kwh?:Decimal; unpriced_kwh?:Decimal; index_difference_kwh?:Decimal; index_status?:string;
   energy_complete_days?: number; subscription_complete_days?: number; subscription_complete?: boolean;
   tariff_conflict?: unknown; tariff_conflict_days?: number; pending_days?: number;
@@ -180,6 +180,17 @@ export function metricStatus(row: Row, metric: Metric): string | undefined {
 }
 export const langOf = (hass?: Hass) => (hass?.locale?.language || hass?.language || "fr").toLowerCase();
 export const tr = (lang: string, fr: string, en: string) => lang.startsWith("fr") ? fr : en;
+export function coverageLabel(row:Row,l:string) {
+  const qualities=row.qualities??[row.quality];
+  if(qualities.includes("estimated_power")){
+    if(qualities.every(q=>q==="estimated_power"||q==="recorder_unverified"))
+      return tr(l,"Couverture des relevés de puissance","Power reading coverage");
+    return tr(l,"Couverture des sources combinées","Combined source coverage");
+  }
+  if(qualities.some(q=>q==="consolidated"||q==="estimated_curve"))
+    return tr(l,"Couverture du total consolidé","Consolidated total coverage");
+  return tr(l,"Couverture mesurée","Measurement coverage");
+}
 export const fmt = (value: Decimal, unit: string, lang = "fr", max = unit === "€" ? 2 : 1, min = 0) => {
   const n = num(value);
   return n === null ? "—" : `${new Intl.NumberFormat(lang, {minimumFractionDigits: Math.min(min, max), maximumFractionDigits: max}).format(n)}\u00a0${unit}`;

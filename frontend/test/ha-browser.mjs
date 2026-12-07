@@ -355,8 +355,23 @@ try {
   }
   assert.equal(oled,"rgb(0, 0, 0)");
   await screenshot(tablet.page,"11-resume-tablette-oled");
-  await validated(tablet.page,"13-oled",tablet.page.locator(".slot.power"));
-  await tablet.c.close();
+   await validated(tablet.page,"13-oled",tablet.page.locator(".slot.power"));
+   await tablet.page.setViewportSize({width:350,height:840});
+   await tablet.page.goto(`${url}/eleconomy/equipements`);
+   const oledDevices=await panelReady(tablet.page,"equipements");
+   await oledDevices.locator(".device button").first().click();
+   await oledDevices.getByText(/Apparence sur ce navigateur|Appearance in this browser/).click();
+   const longName="Équipement synthétique avec un nom long pour un écran étroit";
+   const oledAlias=oledDevices.getByLabel(/Nom affiché|Display name/);
+   await oledAlias.fill(longName);
+   await oledAlias.blur();
+   const oledDevice=oledDevices.locator(".device").filter({hasText:longName});
+   const nameArea=oledDevice.locator(".device-name span");
+   await nameArea.waitFor();
+   assert(await nameArea.evaluate(el=>el.clientWidth>=100 && el.scrollWidth<=el.clientWidth+1));
+   await oledDevice.scrollIntoViewIfNeeded();
+   await screenshot(tablet.page,"24-equipement-mobile-oled");
+   await tablet.c.close();
 
   const english=await contextFor(admin,{width:980,height:940},"light","en");
   await english.page.goto(`${url}/eleconomy/contrat`);
@@ -468,9 +483,24 @@ try {
   const layout=dialog.locator('ha-tab-group-tab[panel="layout"]');
   await layout.click();
   const widthBefore=(await preview.boundingBox()).width;
-  const recommended=dialog.locator("hui-card-layout-editor ha-switch[name='recommended-size']");
-  await recommended.click();
-  await dialog.locator("hui-card-layout-editor ha-switch[name='full-width']").click();
+   const nativeLayout=dialog.locator("hui-card-layout-editor");
+   await nativeLayout.waitFor();
+   const localLabel=key=>nativeLayout.evaluate((el,k)=>el.hass.localize(
+     `ui.panel.lovelace.editor.edit_card.layout.${k}`),key);
+   const control=async key=>{
+     const legacy=nativeLayout.locator(`ha-switch[name="${key.replaceAll("_","-")}"]`);
+     if(await legacy.count())return legacy;
+     const caption=await localLabel(key);
+     assert.ok(caption && !caption.startsWith("ui."), `Missing HA layout label for ${key}`);
+     return nativeLayout.locator("ha-list-item-switch").filter({
+       has:page.getByText(caption,{exact:true}),
+     });
+   };
+   const recommended=await control("recommended_size");
+   await recommended.click();
+   await nativeLayout.locator("ha-grid-size-picker").waitFor();
+   await (await control("full_width")).click();
+   assert.equal(await nativeLayout.evaluate(el=>el.config.grid_options.columns),"full");
   await preview.evaluate(async el=>{await el.updateComplete;await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));});
   const widthAfter=(await preview.boundingBox()).width;
   assert.ok(widthAfter>widthBefore,`Native layout did not increase width (${widthBefore} -> ${widthAfter})`);

@@ -1,7 +1,7 @@
 import { LitElement, css, html, nothing, svg } from "lit";
 import { styleMap } from "lit/directives/style-map.js";
 import { repeat } from "lit/directives/repeat.js";
-import { chartStamp, clock, fmt, labelDate, labelOf, metricFor, metricStatus, num, tone, tr } from "./model.ts";
+import { chartStamp, clock, coverageLabel, fmt, labelDate, labelOf, metricFor, metricStatus, num, tone, tr } from "./model.ts";
 import type { Labels, Metric, Orientation, Row, Sample, Unit } from "./model.ts";
 
 export function labelPlan(n: number, width: number, mode: Labels, orientation: Orientation, chars: number) {
@@ -141,11 +141,11 @@ export class Bars extends LitElement {
          ${pick.day_us ? html`
            ${pick.statistical_coverage_us ? html`<span>${t("Intervalles statistiques","Statistical intervals")} :
              ${fmt(pick.statistical_coverage_us/pick.day_us*100,"%",this.lang,1)} · ${t("non vérifiés","unverified")}</span>` : nothing}
-           ${pick.coverage_us != null ? html`<span>${(pick.qualities??[pick.quality]).some(
-             quality=>quality==="consolidated"||quality==="estimated_curve")?
-               t("Couverture du total consolidé","Consolidated total coverage"):
-               t("Couverture mesurée","Measurement coverage")} :
+           ${pick.coverage_us != null ? html`<span>${coverageLabel(pick,this.lang)} :
              ${fmt(pick.coverage_us/pick.day_us*100,"%",this.lang,1)}</span>` : nothing}
+           ${pick.power_coverage_us && pick.power_coverage_us!==pick.coverage_us ? html`<span>
+             ${t("Couverture des relevés de puissance","Power reading coverage")} :
+             ${fmt(pick.power_coverage_us/pick.day_us*100,"%",this.lang,1)}</span>` : nothing}
            ${pick.direct_coverage_us != null && pick.direct_coverage_us !== pick.coverage_us ? html`<span>
              ${t("Mesures directes","Direct measurements")} : ${fmt(pick.direct_coverage_us/pick.day_us*100,"%",this.lang,1)}</span>` : nothing}
          ` : nothing}

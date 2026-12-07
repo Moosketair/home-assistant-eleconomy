@@ -27,6 +27,8 @@ try {
   console.log("READY");
   await Promise.all([page,second].map(p=>p.locator("eleconomy-panel .amount").filter({hasText:/765/}).first()
     .waitFor({timeout:5000})));
+  await Promise.all([page,second].map(p=>p.locator(".slot.power .secondary-value").filter({hasText:/0[,.]15\s*€\/h/})
+    .waitFor({timeout:5000})));
   console.log("UPDATED");
   await page.screenshot({path:join(captures,"resume-actualisation.png")});
   await second.close();
@@ -48,30 +50,65 @@ try {
   }
 
   const styles=["classic","premium","minimal","technical"];
-  await page.evaluate(async styleNames=>{
+  const layouts=[
+    {key:"standard",columns:12,rows:4,viewport:1200},
+    {key:"etroite",columns:3,rows:5,viewport:1200},
+    {key:"large",columns:"full",rows:5,viewport:1440},
+    {key:"auto",columns:6,rows:"auto",viewport:1200},
+    {key:"mobile",columns:12,rows:"auto",viewport:370},
+  ];
+  await page.evaluate(async ({styleNames,layouts})=>{
     const ha=document.querySelector("home-assistant");
     await ha.hass.callWS({type:"lovelace/dashboards/create",url_path:"eleconomy-b5-proof",
       title:"Lovelace synthétique",show_in_sidebar:false,require_admin:true});
     await ha.hass.callWS({type:"lovelace/config/save",url_path:"eleconomy-b5-proof",config:{
-      views:[{type:"sections",path:"proof",title:"Styles synthétiques",max_columns:2,
+      views:layouts.map(({key,columns,rows})=>({type:"sections",path:key,title:key,max_columns:2,
         sections: [0,1].map(n=>({type:"grid",cards:styleNames.slice(n*2,n*2+2).map(style=>({
           type:"custom:eleconomy-card",style,title:style,preset:"consumption",blocks:["power","today"],
-          graph:false,grid_options:{columns:12,rows:4},
-        }))}))}],
+          graph:false,grid_options:{columns,rows},
+         }))})),
+      })),
     }});
-  },styles);
-  await page.goto(`${url}/eleconomy-b5-proof/proof`,{waitUntil:"domcontentloaded"});
-  await page.locator("eleconomy-card ha-card").first().waitFor();
-  const dimensions=await page.locator("eleconomy-card ha-card").evaluateAll(cards=>cards.map(card=>{
-    const {width,height}=card.getBoundingClientRect();
-    return {style:card.querySelector("h2")?.textContent?.trim(),width,height,
-      overflow:card.scrollWidth-card.clientWidth};
-  }));
-  assert.equal(dimensions.length,4);
-  assert.equal(new Set(dimensions.map(x=>`${x.width}/${x.height}`)).size,1,JSON.stringify(dimensions));
-  assert(dimensions.every(x=>x.overflow<=1),JSON.stringify(dimensions));
+  },{styleNames:styles,layouts});
+  const dimensions={};
+  for(const {key,rows,viewport} of layouts){
+    await page.setViewportSize({width:viewport,height:950});
+    await page.goto(`${url}/eleconomy-b5-proof/${key}`,{waitUntil:"domcontentloaded"});
+    const cards=page.locator("eleconomy-card");
+    for(let i=0;i<4;i++){
+      const card=cards.nth(i);
+      await card.scrollIntoViewIfNeeded();
+      try{
+        await card.locator(".card-body").waitFor({timeout:6000});
+        await card.locator(".amount").filter({hasText:/765/}).waitFor({timeout:6000});
+        await card.locator(".amount").nth(1).waitFor({timeout:6000});
+      }catch(error){
+        throw new Error(`${key} ${i}: ${await card.locator("ha-card").innerText()}`,{cause:error});
+      }
+    }
+    dimensions[key]=await cards.locator("ha-card").evaluateAll(nodes=>nodes.map(card=>{
+      const {width,height}=card.getBoundingClientRect();
+      const host=card.getRootNode().host;
+      const grid=host.closest("hui-card") ?? host.getRootNode().host;
+      const allocated=grid.getBoundingClientRect();
+      return {style:card.querySelector("h2")?.textContent?.trim(),width,height,allocated:allocated.height,
+        overflow:card.scrollWidth-card.clientWidth,vertical:card.scrollHeight-card.clientHeight,
+        yScroll:getComputedStyle(card).overflowY};
+    }));
+    const measured=dimensions[key];
+    assert.equal(measured.length,4);
+    if(rows!=="auto"){
+      assert.equal(new Set(measured.map(x=>`${x.width}/${x.height}`)).size,1,JSON.stringify(measured));
+      assert(measured.every(x=>Math.abs(x.height-x.allocated)<=1),JSON.stringify(measured));
+    }
+    assert(measured.every(x=>x.overflow<=1 && (x.vertical<=1 || x.yScroll==="auto" && rows!=="auto")),JSON.stringify(measured));
+    if(key!=="large"){
+      await cards.first().scrollIntoViewIfNeeded();
+      await page.screenshot({path:join(captures,`dimensions-lovelace-${key}.png`)});
+    }
+  }
+  assert(dimensions.etroite[0].width<dimensions.standard[0].width);
   console.log(JSON.stringify({dimensions}));
-  await page.screenshot({path:join(captures,"dimensions-lovelace-quatre-styles.png")});
 
   // The actual published Tracearr editor is loaded only in this isolated
   // browser, never from Eleconomy's shipped bundle or from the running site.
@@ -97,21 +134,23 @@ try {
     return editor;
   };
   for (const [mode,width] of [["bureau",430],["mobile",320]]) {
-    if(mode==="mobile") await page.setViewportSize({width:360,height:820});
+    await page.setViewportSize(mode==="mobile"?{width:360,height:900}:{width:1200,height:950});
     for (const [name,tag] of [["eleconomy","eleconomy-card-editor"],...(reference?[["tracearr","tracearr-card-editor"]]:[])]) {
       const editor=await mount(tag,width);
-      await editor.locator("nav").screenshot({path:join(captures,`editeur-${name}-${mode}-accueil.png`)});
+      const full=scene=>page.locator("#editor-proof").screenshot({path:join(captures,`editeur-${name}-${mode}-${scene}.png`)});
+      await full("accueil");
       await editor.locator("nav [data-page='appearance']").click();
       const color=editor.locator(".color-field").filter({has:page.locator(
         name==="tracearr"?"input[type=text][data-hex]":"[aria-label='Puissance — HEX'],[aria-label='Power — HEX']")}).first();
       assert.equal((await color.locator("input[type=text]").inputValue()).toUpperCase(),"#1AA895",name);
-      await color.screenshot({path:join(captures,`editeur-${name}-${mode}-couleur.png`)});
-      await editor.locator("h2").screenshot({path:join(captures,`editeur-${name}-${mode}-apparence.png`)});
+      await full("apparence");
+      await color.scrollIntoViewIfNeeded();
+      await full("couleur");
       await editor.getByRole("button",{name:/Accueil|Home/}).click();
       const category=name==="tracearr"?"header":"content";
       await editor.locator(`nav [data-page='${category}']`).click();
-      await editor.locator(name==="tracearr"?".order-row":".editor-row").first()
-        .screenshot({path:join(captures,`editeur-${name}-${mode}-ordre.png`)});
+      await editor.locator(name==="tracearr"?".order-row":".editor-row").first().scrollIntoViewIfNeeded();
+      await full("ordre");
     }
   }
 } finally {

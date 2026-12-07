@@ -898,7 +898,7 @@ export class Panel extends LitElement {
     const asOf=this.reads.read<Live>("live").data?.tariff.as_of;
     return html`<div class="section-stack">
       ${wait(this.reads.read<Dashboard>("dashboard"),l,d=>html`
-        ${tile(this.t("Mon cycle de facturation","My billing cycle"),"mdi:scale-balance",html`
+         ${tile(this.t("Mon cycle de facturation","My billing cycle"),"mdi:scale-balance",html`
           <p class="quiet">${d.plan.start&&d.plan.end?civilLabel(d.plan as Range,l):
             this.t("Période de consommation facturée non renseignée","Billed consumption period not entered")}</p>
           <div class="price-grid">${[
@@ -910,16 +910,20 @@ export class Panel extends LitElement {
           <p class="quiet">${this.t("Estimation Eleconomy, pas une facture officielle.",
              "Eleconomy estimate, not an official bill.")}</p>
           ${d.settlement.cycle_not_linked?unlinkedPayments(l):nothing}
-          ${d.plan.schedule?definitions([
-            [this.t("Mensualités programmées (avant exceptions)","Scheduled instalments (before exceptions)"),`${d.plan.schedule.count} · ${precision(d.plan.scheduled_fixed_total,"€",l)}`],
+           ${d.plan.schedule?html`<section class="payment-summary">
+           <h3>${this.t("Mon échéancier","My payment schedule")}</h3>
+           ${definitions([
+             [this.t("Mensualités programmées (avant exceptions)","Scheduled instalments (before exceptions)"),`${d.plan.schedule.count} · ${precision(d.plan.scheduled_fixed_total,"€",l)}`],
+             [this.t("Échéances écoulées","Past due dates"),String(d.plan.payments?.filter(p=>p.date<c.today).length??0)],
             [this.t("Présumé versé","Presumed paid"),precision(d.settlement.presumed_paid,"€",l)],
             ...(d.settlement.confirmed_paid==null?[]:[[this.t("Confirmé versé","Confirmed paid"),precision(d.settlement.confirmed_paid,"€",l)]] as [string,string][]),
             [this.t("Reste programmé","Remaining scheduled"),precision(d.settlement.future_planned,"€",l)],
             [this.t("Prochain prélèvement","Next payment"),d.settlement.next_payment?civilDate(d.settlement.next_payment,l):"—"],
             [this.t("Régularisation prévue","Expected settlement"),d.plan.schedule.balance_date?civilDate(d.plan.schedule.balance_date,l):missing(l)],
-          ]):nothing}
-          ${d.plan.schedule?html`<p class="quiet">${this.t("Après la date locale d’échéance, le débit est présumé, sans preuve bancaire.",
-            "After the local payment date, payment is presumed; this is not bank confirmation.")}</p>`:nothing}
+           ])}
+           ${this.paymentProgress(d.settlement,l)}
+           <p class="quiet">${this.t("Après la date locale d’échéance, le débit est présumé, sans preuve bancaire.",
+             "After the local payment date, payment is presumed; this is not bank confirmation.")}</p></section>`:nothing}
           <details><summary>${this.t("Versements, hypothèses et couverture","Payments, assumptions and coverage")}</summary>
           <p class="quiet">${this.t("La mensualité conseillée remplace les échéances restantes, sauf celles à conserver.",
             "The suggested instalment replaces the remaining payments except those marked to keep.")}</p>
@@ -1002,6 +1006,14 @@ export class Panel extends LitElement {
         <p class="quiet">${this.t("Saisies, instantanés et publications HA datées. Aucune passerelle de prix commerciale.",
           "Manual entries, snapshots and dated HA publications. No commercial price gateway.")}</p>`))}
     </div>`;
+  }
+  private paymentProgress(s:Settlement,l:string) {
+    const paid=(num(s.presumed_paid)??0)+(num(s.confirmed_paid)??0);
+    const remaining=num(s.future_planned);
+    if(remaining==null || paid+remaining<=0 || s.unresolved_past)return nothing;
+    const label=this.t("Progression des versements (présumés et confirmés)","Payment progress (presumed and confirmed)");
+    return html`<p class="quiet">${label} · ${fmt(100*paid/(paid+remaining),"%",l,0)}</p>
+        <progress aria-label=${label} .value=${paid} .max=${paid+remaining}></progress>`;
   }
   private reliability(c: Context) {
     const l=this.l;
@@ -1257,7 +1269,9 @@ export class Panel extends LitElement {
      .split{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:12px}
      .import-tile{margin-top:12px}.import-tile fieldset{border:0;padding:0;min-width:0}
      .import-tile input{max-width:100%}.import-result .action{margin-top:8px}
-    .price-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px;margin-block:10px}
+     .price-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,180px),1fr));gap:8px;margin-block:10px}
+     .payment-summary{border-block-start:1px solid var(--divider-color);margin-block-start:12px;padding-block-start:10px}
+     .payment-summary progress{width:100%;height:.65rem;accent-color:var(--econ-accent)}
     .price-tile{padding:10px 12px;border-radius:8px;border-inline-start:3px solid var(--rate,var(--econ-accent));
       background:color-mix(in srgb,var(--rate,var(--econ-accent)) 9%,transparent)}
     .price-tile>*{display:block}.price-tile b{font-size:clamp(1rem,3vw,1.42rem);margin-block:4px}

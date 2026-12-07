@@ -12,6 +12,13 @@ from .finance_flow import encode_payment_plan, object_field, payment_plan_field,
 from .onboarding import choices, entities
 
 
+PAYMENT_SECTIONS = {
+    "schedule_settings": ("monthly", "schedule"),
+    "billing_period": ("billing_start", "billing_last_day", "preview_annual", "confirm_billing_link", "clear_billing"),
+    "payment_exceptions": ("payments", "clear_schedule"),
+}
+
+
 def payments_fields():
     text = selector.TextSelector()
     date = selector.DateSelector()
