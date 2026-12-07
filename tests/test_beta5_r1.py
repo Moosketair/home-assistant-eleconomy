@@ -7,6 +7,7 @@ import pytest
 
 from custom_components.eleconomy.engine.finance import Finance
 from custom_components.eleconomy.engine.model import HOUR, Reading, Source, Span, bounds
+from custom_components.eleconomy.engine.provider import OfficialDay
 from custom_components.eleconomy.engine.store import Store
 from tests.test_beta5_local import D, DAY, hphc, statistics
 from tests.test_finance import PARIS, build, contract, point, read
@@ -22,12 +23,13 @@ def test_recorder_gapped_half_remains_valued_after_purge(tmp_path):
     epoch = ids["energy"]
     store.ingest([(epoch, Reading(point(DAY, "07:00"), D(100))),
                   (epoch, Reading(point(DAY, "07:20"), D(101)))])
-    assert store.import_day(epoch, DAY, "recorder", [
+    spans = [
         Span(point(DAY, a), point(DAY, b), D(value)) for a, b, value in (
             ("04:45", "05:00", 1), ("05:00", "05:10", 1),
             ("05:20", "05:25", 1), ("07:10", "07:30", 5),
         )
-    ])
+    ]
+    assert store.import_day(epoch, DAY, "recorder", spans)
     assert store.recalculate(str(DAY))
     store.purge(later(5))
     contract(fin, "2026-12-05T05:00", prices={"base": ".30"})
@@ -37,6 +39,17 @@ def test_recorder_gapped_half_remains_valued_after_purge(tmp_path):
     assert not store.detail(DAY, "grid")["half"]
     after = read(fin, DAY)
     assert after == before
+    with store.transaction(write=False) as db:
+        archived, = db.execute("""SELECT json_extract(payload,'$.prefix_pricing') FROM profiles
+            WHERE day=? AND epoch=? AND origin='recorder' AND grain='day'""", (str(DAY), epoch)).fetchone()
+    assert archived
+    assert store.import_day(epoch, DAY, "recorder", [*spans, Span(point(DAY, "07:30"), point(DAY, "07:50"), D(3))])
+    assert read(fin, DAY) == {**before, "pending": True}
+    assert store.recalculate(str(DAY))
+    with store.transaction(write=False) as db:
+        assert db.execute("""SELECT json_extract(payload,'$.prefix_pricing') FROM profiles
+            WHERE day=? AND epoch=? AND origin='recorder' AND grain='day'""", (str(DAY), epoch)).fetchone() == (archived,)
+    assert read(fin, DAY) == before
 
 
 def test_corrected_statistical_price_remains_visible_during_compaction(tmp_path):
@@ -177,3 +190,75 @@ def test_financial_reference_values_across_retention(tmp_path):
             store.recalculate(str(day))
         assert read(fin, DAY) == closed and read(fin, today) == opened
         assert fin.history(device, DAY, today+timedelta(days=1))["summary"] == equipment
+
+
+@pytest.mark.parametrize("expire", [5, 91])
+@pytest.mark.parametrize("changed", [None, "amount", "distribution"])
+def test_archived_recorder_replay_distinguishes_suffix_and_prefix_changes(tmp_path, expire, changed):
+    scope = "equipment:heater"
+    extra = Source(scope, "sensor.heater_energy", "synthetic-device", "energy", scope)
+    store, fin, ids = build(tmp_path, extra=(extra,))
+    contract(fin)
+    epoch = ids["energy"]
+    before_spans = [
+        Span(point(DAY, "05:01"), point(DAY, "05:12"), D(2)),
+        Span(point(DAY, "07:10"), point(DAY, "07:30"), D(5)),
+    ]
+    assert store.import_day(epoch, DAY, "recorder", before_spans)
+    store.ingest([(epoch, Reading(point(DAY, "07:00"), D(100))),
+                  (epoch, Reading(point(DAY, "07:20"), D(101)))])
+    assert statistics(store, ids[scope], DAY, ["1", "1"])
+    assert store.recalculate(str(DAY))
+    assert read(fin, DAY)["energy"] == Fraction(".60")
+    store.purge(later(expire))
+    assert read(fin, DAY)["pending"] == (expire == 91)
+    contract(fin, prices={"base": ".30"}, correct=True)
+    previous = read(fin, DAY)
+    assert previous["kwh"] == 3 and previous["energy"] == Fraction(".90")
+    first = before_spans[0]
+    middle = point(DAY, "05:06")
+    prefix = ([Span(first.start, middle, D(1)), Span(middle, first.end, D(1))] if changed == "distribution" else
+              [Span(first.start, first.end, D(3) if changed == "amount" else D("2.00"))])
+    spans = [*prefix, before_spans[1], Span(point(DAY, "07:30"), point(DAY, "07:50"), D(3))]
+    assert store.import_day(epoch, DAY, "recorder", spans)
+    pending = read(fin, DAY)
+    assert pending["pending"]
+    if changed:
+        assert pending["energy"] is None and pending["kwh"] is None
+    else:
+        assert pending == {**previous, "pending": True}
+    assert store.recalculate(str(DAY))
+    observed = read(fin, DAY)
+    assert not observed["pending"]
+    assert (observed["kwh"], observed["energy"]) == (
+        (4, Fraction("1.20")) if changed == "amount" else (3, Fraction(".90")))
+
+
+def test_archived_recorder_empty_prefix_does_not_invalidate_direct(tmp_path):
+    store, fin, ids = build(tmp_path)
+    contract(fin)
+    epoch = ids["energy"]
+    store.ingest([(epoch, Reading(point(DAY, "07:00"), D(100))),
+                  (epoch, Reading(point(DAY, "07:20"), D(101)))])
+    overlap = Span(point(DAY, "06:50"), point(DAY, "07:10"), D(5))
+    assert store.import_day(epoch, DAY, "recorder", [overlap])
+    assert store.recalculate(str(DAY))
+    store.purge(later(91))
+    previous = read(fin, DAY)
+    assert previous["kwh"] == 1 and previous["energy"] == Fraction(".20")
+    assert store.import_day(epoch, DAY, "recorder", [overlap, Span(point(DAY, "07:10"), point(DAY, "07:30"), D(2))])
+    assert read(fin, DAY) == {**previous, "pending": True}
+
+
+def test_official_comparison_survives_representation_only_compaction(tmp_path):
+    store, fin, ids = build(tmp_path, mode="hybrid")
+    contract(fin)
+    assert statistics(store, ids["energy"], DAY, ["1", "1"])
+    assert store.apply_official([OfficialDay(DAY, "grid", 1, *bounds(DAY, PARIS), D(5), True)])
+    assert store.recalculate(str(DAY))
+    previous = read(fin, DAY)
+    assert previous["local_reference"]["energy"] == Fraction(".40")
+    store.purge(later(91))
+    assert read(fin, DAY) == {**previous, "pending": True}
+    assert store.recalculate(str(DAY))
+    assert read(fin, DAY) == previous

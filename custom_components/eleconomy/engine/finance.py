@@ -401,7 +401,7 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
                                                              "index_energy": iv}
                             elif ip >= priced and (iv is not None or not kwh):
                                 value, priced, cats, detail = iv if kwh else Fraction(), ip, ikwh, icost
-        if official and result["local_reference"] is None and not equipment and not result["pending"]:
+        if official and result["local_reference"] is None and not equipment and not proof_changed:
             locals_ = [r for r in source_day["local"] if r["role"] in ("energy", "power")
                        and (references is None or r["epoch"] in references)]
             if locals_:

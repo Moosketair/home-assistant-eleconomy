@@ -21,3 +21,7 @@ Un abonnement annuel est enregistré comme montant décimal annuel ; chaque pror
 SQLite reste en v10. Les reprises ciblées ajoutent un bilan compact par source au curseur existant. Une écriture statistique avant la borne conservatrice archive la déclaration de continuité avec le lot qui l’utilise ; les données conservent l’origine `statistics`. Les opérations historiques continuent de partager le verrou Recorder. La reprise utilise des profils journaliers : aucun ajout massif d’états HA ni de demi-heures synthétiques. L’import de températures n’est pas activé : la moyenne horaire Recorder ne prouve ni la couverture dans l’heure ni la continuité d’identité, et n’est pas interchangeable avec le profil de température pondéré actuel.
 
 La configuration des paiements distingue le plan de prélèvements de la période facturée. La version antérieure peut lire la base v10, mais le retour en arrière avec des options bêta.4 modifiées n’est pas qualifié (par exemple les exceptions de l’échéancier). Conserver une sauvegarde cohérente de Home Assistant avant changement de version.
+
+## Bêta 5 R1 — cycle de vie des preuves locales
+
+L’énergie et sa couverture sont distinctes des enveloppes utilisées pour appliquer le tarif. L’archivage applique la même règle d’appartenance que la lecture, puis ne retient que des blocs monétaires. Une réorganisation des profils ne rend pas les anciennes quantités périmées, mais ne permet pas de reconstituer des mesures fines après rétention. Voir la [matrice de conservation et de qualification R1](releases/0.1.0-beta.5-r1.md).

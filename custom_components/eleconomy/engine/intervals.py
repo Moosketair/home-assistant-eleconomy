@@ -1,6 +1,7 @@
 """Coarse evidence: only whole disjoint cells may supplement an aggregate."""
 
 from decimal import Decimal
+from hashlib import sha256
 
 from .model import Profile, Span, ZERO
 
@@ -28,6 +29,15 @@ def recorder_prefix(cells, until):
         prefix.append((left, right, value))
         profile.add(Span(left, right, Decimal(value)))
     return profile, prefix
+
+
+def recorder_prefix_digest(cells):
+    """Witness equality of the native deltas without retaining those deltas."""
+    digest = sha256()
+    for left, right, value in cells:
+        numerator, denominator = Decimal(value).as_integer_ratio()
+        digest.update(f"{left}:{right}:{numerator}/{denominator}\n".encode("ascii"))
+    return digest.hexdigest()
 
 
 def recorder_before_live(profile, native, until):

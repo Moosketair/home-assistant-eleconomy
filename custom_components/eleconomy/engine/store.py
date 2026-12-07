@@ -18,7 +18,8 @@ from zoneinfo import ZoneInfo
 
 from .evidence import add_evidence, catalog_from, evidence_row, observe_tempo, pack, span_evidence
 from .intervals import (
-    compact, compact_pricing, owned_profile_cell, profile_cell, recorder_before_live, recorder_prefix, supplement, union,
+    compact, compact_pricing, owned_profile_cell, profile_cell, recorder_before_live, recorder_prefix,
+    recorder_prefix_digest, supplement, union,
 )
 from .model import (
     HALF, HOUR, REGIMES, TEMPO_ZONE, ZERO, Profile, Reading, Source, Span, Thresholds,
@@ -736,6 +737,19 @@ class Store:
             key_fin = label, epoch, origin, "spans"
             previous_evidence = evidence_row(db, *key_fin) if catalog else {}
             retained_value = profiles[(main_grain, start)].value if _outcomes is not None else None
+            main_key = main_grain, start
+            old_day, new_day = existing.get(main_key), updates.get(main_key)
+            before, after = json.loads(old_day or "{}"), json.loads(new_day or "{}")
+            # The full Recorder day can grow after the direct starts. After
+            # raw expiry, compare the exact deltas retained *in the prefix*,
+            # not its possibly identical coarse total and coverage.
+            identity = before.get("prefix_digest")
+            same_prefix = recorder_energy and identity is not None and after.get("prefix_digest") == identity
+            if same_prefix and "prefix_pricing" in before:
+                # Previously owned halves are still admissible alternatives
+                # for the same prefix; the replay need not retain them again.
+                after["prefix_pricing"] = before["prefix_pricing"]
+                updates[main_key] = new_day = dump(after)
             if existing == updates:
                 archived_halves = evidence_row(db, label, epoch, origin, "halves") if catalog else {}
                 if catalog and catalog.contracts and (evidence != previous_evidence or archived_halves):
@@ -760,8 +774,6 @@ class Store:
                         self._dirty(db, (label,))
                     return finish("written", retained_value)
                 return finish("unchanged", retained_value)
-            old_day = existing.get((main_grain, start))
-            new_day = updates.get((main_grain, start))
             if old_day and (not new_day or any(
                 not any(a <= left and right <= b for a, b in decode(new_day).ranges)
                 for left, right in decode(old_day).ranges
@@ -773,13 +785,12 @@ class Store:
                 db.execute("""INSERT INTO historical_changes(day,epoch,origin,previous,updated,grain)
                                VALUES (?,?,?,?,?,?)""",
                            (label, epoch, origin, encode(decode(old_day)), encode(decode(new_day)), main_grain))
-            before, after = json.loads(old_day or "{}"), json.loads(new_day or "{}")
             add_only = not tariff and any(
                 old and len(new) > len(old) and new[:len(old)] == old
                 for key in ("cells", "recorder_cells")
                 if (old := before.get(key)) and (new := after.get(key))
             )
-            preserves = old_day is None or add_only
+            preserves = old_day is None or add_only or same_prefix
             if preserves:
                 self._freeze_before_proof_change(db, (label,), catalog)
             if bootstrap and first is not None and first < opened:
@@ -1194,9 +1205,10 @@ class Store:
     @staticmethod
     def _archive_recorder_profile(profile, cells, until, slices):
         prefix, selected = recorder_prefix(cells, until)
-        if not selected:
-            return encode(profile)
-        return dump({**asdict(profile), "prefix": asdict(prefix), "prefix_cells": compact_pricing(selected, slices)})
+        retained = {**asdict(profile), "prefix_digest": recorder_prefix_digest(selected)}
+        if selected:
+            retained.update(prefix=asdict(prefix), prefix_cells=compact_pricing(selected, slices))
+        return dump(retained)
 
     def purge(self, now: int) -> int:
         floor = (day_at(now, self.zone) - timedelta(days=self.policy.half_days)).isoformat()
