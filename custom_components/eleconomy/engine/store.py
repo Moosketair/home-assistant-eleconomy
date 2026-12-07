@@ -292,6 +292,21 @@ class Store:
             labels,
         )
 
+    def _dirty_equivalent_proof(self, db, days) -> None:
+        """Queue new representations, without promoting a stale publication."""
+        labels = sorted(set(days))
+        if not labels:
+            return
+        manual = self._stable_work(db)
+        db.executemany("""UPDATE daily
+            SET payload=json_set(payload,'$._proof_generation',
+                                (SELECT generation+1 FROM work WHERE day=daily.day))
+            WHERE day=? AND json_extract(payload,'$.invalidated') IS NOT 1
+            AND EXISTS (SELECT 1 FROM work WHERE day=daily.day AND (
+                generation=done OR generation=? OR generation=json_extract(daily.payload,'$._proof_generation')
+            ))""", ((day, manual.get(day)) for day in labels))
+        self._dirty(db, labels, preserve=True)
+
     @staticmethod
     def _health(db, reason: str) -> None:
         db.execute(
@@ -759,7 +774,9 @@ class Store:
                     if evidence:
                         db.execute("INSERT INTO finance_evidence VALUES (?,?,?,?,?)", (*key_fin, pack(evidence)))
                     state = db.execute("SELECT generation=done FROM work WHERE day=?", (label,)).fetchone()
-                    if state == (1,):
+                    if same_prefix:
+                        self._dirty_equivalent_proof(db, (label,))
+                    elif state == (1,):
                         # The energy projection is unchanged. Replace the
                         # frozen allocation atomically with the new proof.
                         from .finance import freeze_local
@@ -791,7 +808,7 @@ class Store:
                 if (old := before.get(key)) and (new := after.get(key))
             )
             preserves = old_day is None or add_only or same_prefix
-            if preserves:
+            if preserves and not same_prefix:
                 self._freeze_before_proof_change(db, (label,), catalog)
             if bootstrap and first is not None and first < opened:
                 db.execute("UPDATE epochs SET opened=? WHERE id=?", (first, epoch))
@@ -805,7 +822,10 @@ class Store:
                 db.execute("DELETE FROM finance_evidence WHERE day=? AND epoch=? AND origin=?", key_fin[:3])
                 if evidence:
                     db.execute("INSERT INTO finance_evidence VALUES (?,?,?,?,?)", (*key_fin, pack(evidence)))
-            self._dirty(db, (label,), preserve=preserves)
+            if same_prefix:
+                self._dirty_equivalent_proof(db, (label,))
+            else:
+                self._dirty(db, (label,), preserve=preserves)
             return finish("written", retained_value)
 
     def apply_official(self, rows: Iterable[OfficialDay], *, cursor_key: str = "",
@@ -1008,7 +1028,10 @@ class Store:
             if state[0] != state[1]:
                 views = {scope: view for scope, view in views.items()
                          if self._proof_current(view, state[0], stable.get(label))}
-            freeze_local(db, catalog, date.fromisoformat(label), views, skip_current=True)
+            # A replay can restore a finer alternative for the same selected
+            # deltas. A matching tariff fingerprint alone does not capture it.
+            recheck = any(view.get("_proof_generation") == state[0] for view in views.values())
+            freeze_local(db, catalog, date.fromisoformat(label), views, skip_current=not recheck)
             db.executemany("UPDATE daily SET payload=? WHERE day=? AND scope=?",
                            ((packed, label, scope) for scope, value in views.items()
                             if (packed := dump(value)) != rows[scope]))
@@ -1298,18 +1321,7 @@ class Store:
                                archive())
             deleted = db.execute("DELETE" + eligible, (floor,)).rowcount
             deleted += archive_and_purge(db, catalog, floor, raw_floor)
-            # A representation-only generation may still use the same
-            # publication and read retained proofs at a newly corrected rate.
-            # Don't transfer that permission from a generation with new inputs.
-            manual = self._stable_work(db)
-            db.executemany("""UPDATE daily
-                SET payload=json_set(payload,'$._proof_generation',
-                                    (SELECT generation+1 FROM work WHERE day=daily.day))
-                WHERE day=? AND NOT json_extract(payload,'$.invalidated') IS 1
-                AND EXISTS (SELECT 1 FROM work WHERE day=daily.day AND (
-                    generation=done OR generation=? OR generation=json_extract(daily.payload,'$._proof_generation')
-                ))""", ((day, manual.get(day)) for day in republish))
-            self._dirty(db, republish, preserve=True)
+            self._dirty_equivalent_proof(db, republish)
             self._set(db, "half_floor", max(floor, self._setting(db, "half_floor") or floor))
             # Never drop the watermark. An idle checkpoint is no longer a usable reading.
             db.execute("UPDATE checkpoint SET value=NULL,reset=NULL WHERE at<? AND value IS NOT NULL",

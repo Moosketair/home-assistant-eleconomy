@@ -262,3 +262,116 @@ def test_official_comparison_survives_representation_only_compaction(tmp_path):
     assert read(fin, DAY) == {**previous, "pending": True}
     assert store.recalculate(str(DAY))
     assert read(fin, DAY) == previous
+
+
+@pytest.mark.parametrize("initially_whole", [False, True])
+def test_archived_recorder_suffix_pending_can_be_repriced(tmp_path, initially_whole):
+    store, fin, ids = build(tmp_path)
+    contract(fin)
+    if initially_whole:
+        contract(fin, "2026-12-05T05:00", prices={"base": ".30"})
+        spans = [Span(point(DAY, a), point(DAY, b), D(1))
+                 for a, b in [("04:45", "05:00"), ("05:00", "05:12")]]
+        at = "2026-12-05T05:00"
+        expected = Fraction("1.00")
+    else:
+        spans = [
+            Span(point(DAY, "05:01"), point(DAY, "05:12"), D(2)),
+            Span(point(DAY, "07:10"), point(DAY, "07:30"), D(5)),
+        ]
+        at = "2024-01-01"
+        expected = Fraction("1.20")
+    epoch = ids["energy"]
+    assert store.import_day(epoch, DAY, "recorder", spans)
+    store.ingest([(epoch, Reading(point(DAY, "07:00"), D(100))),
+                  (epoch, Reading(point(DAY, "07:20"), D(101)))])
+    assert store.recalculate(str(DAY))
+    store.purge(later(91))
+    if not initially_whole:
+        contract(fin, at, prices={"base": ".30"}, correct=True)
+    previous = read(fin, DAY)
+    assert previous["kwh"] == 3 and previous["energy"] == Fraction(".80" if initially_whole else ".90")
+    assert store.import_day(epoch, DAY, "recorder", [*spans, Span(point(DAY, "07:30"), point(DAY, "07:50"), D(3))])
+    assert read(fin, DAY) == {**previous, "pending": True}
+    contract(fin, at, prices={"base": ".40"}, correct=True)
+    pending = read(fin, DAY)
+    assert pending["pending"] and pending["kwh"] == pending["priced_kwh"] == 3 and pending["energy"] == expected
+    assert store.recalculate(str(DAY))
+    assert read(fin, DAY) == {**pending, "pending": False}
+
+
+def test_archived_identical_recorder_replay_during_manual_recalculation(tmp_path):
+    store, fin, ids = build(tmp_path)
+    contract(fin)
+    epoch = ids["energy"]
+    spans = [
+        Span(point(DAY, "05:01"), point(DAY, "05:12"), D(2)),
+        Span(point(DAY, "07:10"), point(DAY, "07:30"), D(5)),
+    ]
+    assert store.import_day(epoch, DAY, "recorder", spans)
+    store.ingest([(epoch, Reading(point(DAY, "07:00"), D(100))),
+                  (epoch, Reading(point(DAY, "07:20"), D(101)))])
+    assert store.recalculate(str(DAY))
+    store.purge(later(5))
+    contract(fin, prices={"base": ".30"}, correct=True)
+    contract(fin, "2026-12-05T08:00", prices={"base": ".40"})
+    assert read(fin, DAY)["energy"] == Fraction(".90")
+    store.queue_recalculation(str(DAY), str(DAY+timedelta(days=1)), later(5))
+    previous = read(fin, DAY)
+    assert previous["pending"] and previous["kwh"] == 3 and previous["energy"] == Fraction(".90")
+    assert store.import_day(epoch, DAY, "recorder", spans)
+    assert read(fin, DAY) == previous
+    assert store.recalculate(str(DAY))
+    assert read(fin, DAY) == {**previous, "pending": False}
+
+
+def test_archived_equivalent_replay_does_not_promote_pending_acquisition(tmp_path):
+    store, fin, ids = build(tmp_path)
+    contract(fin)
+    epoch = ids["energy"]
+    spans = [
+        Span(point(DAY, "05:01"), point(DAY, "05:12"), D(2)),
+        Span(point(DAY, "07:10"), point(DAY, "07:30"), D(5)),
+    ]
+    assert store.import_day(epoch, DAY, "recorder", spans)
+    store.ingest([(epoch, Reading(point(DAY, "07:00"), D(100))),
+                  (epoch, Reading(point(DAY, "07:20"), D(101)))])
+    assert statistics(store, epoch, DAY, ["1"])
+    assert store.recalculate(str(DAY))
+    store.purge(later(5))
+    assert read(fin, DAY)["energy"] == Fraction(".80")
+    assert statistics(store, epoch, DAY, ["1", "2"])
+    assert store.import_day(epoch, DAY, "recorder", [*spans, Span(point(DAY, "07:30"), point(DAY, "07:50"), D(3))])
+    pending = read(fin, DAY)
+    assert pending["pending"] and pending["kwh"] == 4 and pending["energy"] == Fraction(".80")
+    contract(fin, prices={"base": ".30"}, correct=True)
+    after_edit = read(fin, DAY)
+    assert after_edit["pending"] and after_edit["kwh"] == 4 and after_edit["energy"] is None
+    assert store.recalculate(str(DAY))
+    result = read(fin, DAY)
+    assert not result["pending"] and result["kwh"] == 6 and result["energy"] == Fraction("1.80")
+
+
+def test_archived_replay_enriched_proof_is_frozen_before_new_acquisition(tmp_path):
+    store, fin, ids = build(tmp_path)
+    contract(fin)
+    epoch = ids["energy"]
+    spans = [Span(point(DAY, a), point(DAY, b), D(kwh)) for a, b, kwh in [
+        ("04:45", "05:00", 1), ("05:00", "05:12", 1), ("07:10", "07:30", 5),
+    ]]
+    assert store.import_day(epoch, DAY, "recorder", spans)
+    store.ingest([(epoch, Reading(point(DAY, "07:00"), D(100))),
+                  (epoch, Reading(point(DAY, "07:20"), D(101)))])
+    assert store.recalculate(str(DAY))
+    store.purge(later(91))
+    contract(fin, "2026-12-05T05:00", prices={"base": ".30"})
+    assert read(fin, DAY)["energy"] == Fraction(".30")
+    store.queue_recalculation(str(DAY), str(DAY+timedelta(days=1)), later(91)+1)
+    assert store.recalculate(str(DAY))  # stores the partial allocation under this tariff
+    assert store.import_day(epoch, DAY, "recorder", [*spans, Span(point(DAY, "07:30"), point(DAY, "07:50"), D(3))])
+    restored = read(fin, DAY)
+    assert restored["pending"] and restored["kwh"] == 3 and restored["energy"] == Fraction(".80")
+    assert statistics(store, epoch, DAY, ["1"])
+    assert read(fin, DAY) == restored
+    assert store.recalculate(str(DAY))
+    assert read(fin, DAY)["energy"] == Fraction("1.00")

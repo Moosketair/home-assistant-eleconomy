@@ -150,9 +150,7 @@ def _local_allocation(db, day, total, start, end, slices):
     if origin == "mixed":
         measured = _local_allocation(db, day, total["measured"], start, end, slices)
         if recorder := total.get("recorder_prefix"):
-            prefix = (_recorder_prefix_allocation(db, day, recorder, slices) if recorder.get("partial")
-                      else _local_allocation(db, day, recorder, start, end, slices))
-            measured = _sum_allocations(measured, prefix)
+            measured = _sum_allocations(measured, _recorder_prefix_allocation(db, day, recorder, start, end, slices))
         statistical = _allocate(slices, ((a, b, Decimal(v)) for a, b, v in _mixed_statistics_cells(db, day, total)))
         return _sum_allocations(measured, statistical)
     if origin == "statistics":
@@ -179,18 +177,26 @@ def _local_allocation(db, day, total, start, end, slices):
                 key=lambda c: (c[1], sum(c[2].values(), ZERO), c[0] is not None))
 
 
-def _recorder_prefix_allocation(db, day, proof, slices):
+def _same_recorder_support(proof, native):
+    return (list(map(tuple, proof["ranges"])) == list(map(tuple, native.get("ranges", ())))
+            and Decimal(proof["value"]) == Decimal(native.get("value", 0)))
+
+
+def _recorder_prefix_allocation(db, day, proof, start, end, slices):
     args = (day.isoformat(), proof["epoch"])
     row = db.execute("""SELECT payload FROM profiles WHERE day=? AND epoch=?
                          AND origin='recorder' AND grain='day'""", args).fetchone()
     native = json.loads(row[0]) if row else {}
     quantity = Decimal(proof["value"])
 
+    # A suffix-only replay can turn the former whole Recorder day into a
+    # partial contribution without changing the published prefix. Never
+    # read proofs of the new whole day as if they belonged to that prefix.
+    if not proof.get("partial") and _same_recorder_support(proof, native):
+        return _local_allocation(db, day, proof, start, end, slices)
     # Archived monetary envelopes are alternatives for this exact prefix,
     # not ranges of observation. They can span gaps in its support.
-    prefix = native.get("prefix", {})
-    same_prefix = (list(map(tuple, proof["ranges"])) == list(map(tuple, prefix.get("ranges", ())))
-                   and quantity == Decimal(prefix.get("value", 0)))
+    same_prefix = _same_recorder_support(proof, native.get("prefix", {}))
     halves = (decode(raw) for raw, in db.execute("""SELECT payload FROM profiles WHERE day=? AND epoch=?
                                                      AND origin='recorder' AND grain='half'
                                                      ORDER BY bucket""", args))
