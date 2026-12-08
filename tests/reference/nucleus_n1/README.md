@@ -25,3 +25,5 @@ Pour N2, comparer aussi la **forme normalisée de la preuve** (quantité par blo
 Références normatives : [contrat N1](../../../docs/NUCLEUS-N1.md), [clôture R1](../../../docs/releases/0.1.0-beta.5-r1.md).
 
 **N2.R1** laisse les 29 scénarios et les 71 égalités inchangés. Les témoins supplémentaires dans [`test_nucleus_n2_r1.py`](../../test_nucleus_n2_r1.py) vérifient les permutations de révisions et l’alerte sur une ventilation liée contradictoire, sans supprimer le sous-total calculable de la référence. Un simple écart avec un comparatif local ne change pas la qualité du coût officiel.
+
+**N3** pérennise les deux témoins du plafond partagé par deux cellules natives, sans modifier le noyau : 2,5 kWh revendiqués pour 2 kWh donnent 0,5 kWh d’excès et aucun TTC exact ; à 2 kWh revendiqués, aucune alerte et le TTC de référence de 1,00 € reste lisible.

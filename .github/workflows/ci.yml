@@ -58,6 +58,8 @@ jobs:
           python-version: '3.13.5'
       - run: python -m pip install -r tests/requirements-engine.txt
       - run: python -m pytest --strict-config --strict-markers -q tests/test_engine.py tests/test_finance.py tests/test_ui.py tests/test_ui_r1.py tests/test_completion.py tests/test_04e.py tests/test_beta3_engine.py tests/test_beta5_local.py tests/test_beta5_r1.py
+      - run: python -m pytest --strict-config --strict-markers -q tests/test_nucleus_n2.py tests/test_nucleus_n2_comparison.py tests/test_nucleus_n2_r1.py
+      - run: python tests/reference/nucleus_n1/check_arithmetic.py
       - run: python tests/check_integration.py
 
   frontend:

@@ -209,6 +209,29 @@ def test_linked_fragments_share_one_measured_cap(tmp_path):
     assert r.cost.partition_excess_kwh == 1 and r.cost.total is None
 
 
+@pytest.mark.parametrize(("wide_claim", "excess", "total"), (
+    (F("1.5"), F(".5"), None),
+    (F("1"), None, F("1")),
+), ids=("over-budget", "exact-budget"))
+def test_linked_fragments_share_a_cap_across_two_native_cells(wide_claim, excess, total, tmp_path):
+    lab = Lab(tmp_path / "shared-two-cell-cap.sqlite")
+    lab.hc({"hp": ".20", "hc": ".10"}, monthly="0")
+    lab.hc({"hp": ".40", "hc": ".10"}, at="12:00", monthly="0")
+    lab.put([(0, 6, 2), (6, 12, 0), (12, 14, 1), (14, 22, 1), (22, 24, 0)])
+    hp = Series("claim-hp", 1, role="partition", category="hp", target=proof_id(lab.read().view))
+    # The disjoint claims both use the first native cell; the wider claim
+    # also uses the second. Neither claim alone exceeds its measured cap.
+    lab.put([(12, 13, 1), (13, 22, wide_claim)], s=hp)
+    lab.close()
+    lab.purge()
+    r = lab.reopen().read("grid", J)
+    assert r.view.kwh == 4 and r.view.alternative[0].series == hp
+    assert r.cost.justified == F("1")
+    assert r.cost.partition_excess_kwh == excess
+    assert ("partition_conflict" in r.cost.missing) == (excess is not None)
+    assert r.cost.total == total
+
+
 def test_deferred_estimate_does_not_hide_measured_claim(tmp_path):
     lab = Lab(tmp_path / "mixed-deferred.sqlite")
     yesterday = J-timedelta(days=1)

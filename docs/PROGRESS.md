@@ -20,6 +20,10 @@ L’option B est documentée sur `feature/beta-5-nucleus` : [contrat](NUCLEUS-N1
 
 Qualification du correctif isolé **PASS AVEC RÉSERVES**, audit `quality-high` **FAIL → FAIL → PASS AVEC RÉSERVES** après deux cycles. Une courbe officielle récente survit au retrait ancien dans les deux ordres ; le sous-total reste lisible sur une ventilation liée contradictoire, sans TTC exact. Les 29 scénarios N1 restent inchangés. La réserve de couverture sur un plafond partagé par deux cellules a été vérifiée séparément par Build, sans modifier le candidat audité. Aucun raccordement au moteur actif, aucune migration, aucune activation ; N3 n’est pas engagé.
 
+### Beta.5.N3 — raccordement Home Assistant
+
+**Bloqué avant activation.** Les deux témoins de couverture N2.R1 sont intégrés et passent sur le noyau inchangé. Sur Core 2026.11.1 et 2026.12.0, le témoin natif démontre qu’une réponse en file peut encore être remise après le commit d’effacement. Audit `quality-high` : **FAIL** de la porte N3 ; contre-audit **PASS** limité aux réserves documentaires, sans lever le blocage. Voir la [porte de transport et l’inventaire de préparation N4](NUCLEUS-N3.md). Pas de nouveau moteur actif, de transition, de publication ni de N4 engagé.
+
 ## 0.1.0-beta.4
 
 Qualification locale **FAIL** après l’audit initial et deux contre-audits. Une nouvelle échéance saisie comme exception peut encore être imputée à un cycle facturé sans confirmation. Le candidat reste local, non publié. Voir le [rapport de qualification](releases/0.1.0-beta.4.md).
