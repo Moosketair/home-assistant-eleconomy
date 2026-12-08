@@ -1,0 +1,232 @@
+[
+  {
+    "id": "index-base",
+    "entree": "Index direct 100 à 08:00, 101 à 09:00, 103 à 10:00 ; Base 0.30. Avant le premier delta, un seul point. Variante indépendante : second index égal au premier.",
+    "attendu": {"progression_kwh": [null, "1", "3"], "support_final": "08:00–10:00 direct ; pas depuis minuit", "cout_justifie": "0.90", "total_jour": null, "variante": "0 kWh réellement observé 08:00–09:00 ; coût 0 sous Base connue, reste inconnu"},
+    "calculs": {"delta": [[["103"], ["-100"]], "3"], "cout": [[["3", "0.30"]], "0.90"]}
+  },
+  {
+    "id": "index-registres",
+    "entree": "Index direct général, HP et HC, concordants aux deux bornes du jour : général 100→104, HP 30→33, HC 70→71. Association attestée ; pas de relevé à la bascule HP/HC ; HP 0.20, HC 0.10.",
+    "attendu": {"kwh": "4", "hp": "3", "hc": "1", "cout_justifie": "0.70", "clotures_HP_HC_supplementaires": 0, "variante_conflit": "Avec général 103.9, registres non rattachés, pas de 0.70 imputé ; conserver l’énergie du général."},
+    "calculs": {"cout": [[["3", "0.20"], ["1", "0.10"]], "0.70"]}
+  },
+  {
+    "id": "frontiere-courte",
+    "entree": "HP/HC certain à 06:00, HP 0.17568, HC 0.135828 ; index unique attesté direct ou Recorder brut, 30 à 05:55 puis 31 à 06:05, sans rupture. Plus tard, relevé admissible de la même série 30.75 à 06:00.",
+    "attendu": [
+      {"etape": "Sans le relevé médian", "kwh": "1", "non_attribue": "1", "cout_justifie": null, "kwh_estimes_HC_HP": ["0.5", "0.5"], "complement_estime": "0.155754", "non_valorisable": "0"},
+      {"etape": "Preuve exacte publiée", "kwh": "1", "non_attribue": "0", "kwh_HC_HP_attestes": ["0.75", "0.25"], "cout_justifie": "0.145791", "complement_estime": null, "non_valorisable": "0"}
+    ],
+    "calculs": {"part": [[["1", "300", "1/600"]], "0.5"], "estime": [[["0.5", "0.135828"], ["0.5", "0.17568"]], "0.155754"], "justifie": [[["0.75", "0.135828"], ["0.25", "0.17568"]], "0.145791"]}
+  },
+  {
+    "id": "frontiere-interdite",
+    "entree": "1 kWh à cheval sur 06:00 ; variantes : index continu 05:55–06:05:01 (601 s), statistique horaire 05:30–06:30, catégorie inconnue, tarif d’un côté absent, changement de prix Base seul (intervalle même de 600 s), ou HC→HP à 06:00 puis changement du prix HP à 06:02 dans l’intervalle de 600 s. Variante avec observations séparées par une rupture ou identité incertaine sans autre preuve du delta.",
+    "attendu": {"delta_admis": {"kwh": "1", "estime": null, "non_valorisable": "1"}, "rupture_sans_preuve": {"kwh": null, "estime": null, "support": "aucun delta à travers la rupture"}, "prix_identique": "Sur une frontière HP/HC connue sans trou de contrat et avec prix des deux catégories de 0.20, le coût de 1 kWh est 0.20, catégorie non attestée, aucune estimation."},
+    "calculs": {"limite_plus_une_seconde": [[["5", "60"], ["5", "60"], ["1"]], "601"]}
+  },
+  {
+    "id": "temoin-5-decembre",
+    "entree": "5 décembre synthétique : général EAST 25.612, HP 14.976, HC 10.357 ; statistiques des trois registres du même comptage à couverture complète. HP 0.17568, HC 0.135828 ; fixe 23.39/mois. Rétention J+5 puis J+91.",
+    "attendu": {"kwh": "25.612", "ventiles": "25.333", "residu_non_attribue": "0.279", "cout_justifie": "4.037754276", "estime": null, "abonnement": "2339/3100", "total_TTC": null, "couverture": "24 h statistique, non vérifiée ; 0 h mesurée", "retention": "identique", "variantes": "À général 25.333 : résidu 0 et même sous-total. À 25.300 (négatif), 40 (>0.5), ou 4.5 dont 4.02 en registres (écart 0.48 >10 %) : aucun coût imputé depuis les registres."},
+    "calculs": {"ventiles": [[["14.976"], ["10.357"]], "25.333"], "residu": [[["25.612"], ["-25.333"]], "0.279"], "cout": [[["14.976", "0.17568"], ["10.357", "0.135828"]], "4.037754276"], "fixe": [[["23.39", "1/31"]], "2339/3100"], "seuil_relatif": [[["4.5", "0.10"]], "0.45"]}
+  },
+  {
+    "id": "temoin-index-prix",
+    "entree": "Jour complet 24 kWh avec rattachement statistique intrinsèque de 8 HC et 16 HP, seulement au domaine du jour pour les registres. HC constant 0.135828, HP 0.17568 puis 0.20 à 12:30 ; grille non attestée comme ventilation temporelle des kWh des registres, aucune autre partition admissible.",
+    "attendu": {"kwh": "24", "kwh_justifies": "8", "cout_justifie": "1.086624", "non_valorisable": "16", "complement_estime": null},
+    "calculs": {"cout": [[["8", "0.135828"]], "1.086624"]}
+  },
+  {
+    "id": "tempo",
+    "entree": "J−1 bleu, J rouge. 1 kWh J 00–06 (bleu HC 0.10), 2 kWh J 06–22 (rouge HP 0.50), 1 kWh J 22–24 (rouge HC 0.20), 1 kWh J+1 00–06 (rouge HC). Variante indépendante : seul un registre rouge HC établit 2 kWh sur J 22:00–J+1 06:00, indivisibles ; autre variante : couleur de J inconnue.",
+    "attendu": {"civil_J": {"kwh": "4", "cout_justifie": "1.30"}, "tarifaire_J_06_06": {"kwh": "4", "cout_justifie": "1.40"}, "variante_indivisible": "2 kWh, 0.40 € sur leur domaine seulement ; ne pas ajouter aux deux bilans civils ni dupliquer dans une vue cumulée.", "variante_couleur": "Pour J, 0.10 € justifié et 3 kWh non valorisables ; pas de bleu supposé."},
+    "calculs": {"civil": [[["1", "0.10"], ["2", "0.50"], ["1", "0.20"]], "1.30"], "tarifaire": [[["2", "0.50"], ["2", "0.20"]], "1.40"], "bloc": [[["2", "0.20"]], "0.40"]}
+  },
+  {
+    "id": "puissance",
+    "entree": "W seul : 600 W à 10:00, 1200 W à 10:05, 900 W à 10:16, 300 W à 10:18. Seuil 5 min ; Base 0.30 ; au dernier point, W frais.",
+    "attendu": {"support": "10:00–10:05 et 10:16–10:18 seulement", "trou": "10:05–10:16", "kwh_estimes_depuis_W": "0.08", "cout_justifie": null, "complement_estime": "0.024", "eur_par_h_instantane": "0.09", "qualite": "énergie estimée ; 7 min de support W, pas de couverture d’index"},
+    "calculs": {"kwh": [[["600", "300", "1/3600000"], ["900", "120", "1/3600000"]], "0.08"], "cout": [[["0.08", "0.30"]], "0.024"], "instantane": [[["300", "1/1000", "0.30"]], "0.09"]}
+  },
+  {
+    "id": "minuit",
+    "entree": "Index J 23:50 = 98, 23:55 = 99, J+1 00:05 = 101, 00:10 = 102 ; Base 0.30 sur les deux jours, pas de relevé à minuit.",
+    "attendu": [
+      {"etape": "Minuit", "J": "clos partiel, 1 kWh depuis 23:50", "J+1": "aucune preuve"},
+      {"etape": "00:05", "J": "reste 1 kWh", "J+1": "pas de kWh civil établi", "bloc_trans_civil": "2 kWh, stockés une fois, support 23:55–00:05, coût justifiable 0.60 € sur ce domaine, pas d’estimation civile"},
+      {"etape": "00:10", "J+1": "1 kWh sur 00:05–00:10", "ensemble_deux_jours": "4 kWh sur support réel, dont 2 non attribués aux civils ; pas de total complet"}
+    ],
+    "calculs": {"delta_trans_civil": [[["101"], ["-99"]], "2"], "cout_bloc": [[["2", "0.30"]], "0.60"], "somme_ensemble": [[["1"], ["2"], ["1"]], "4"]}
+  },
+  {
+    "id": "dst-fixe",
+    "entree": "Paris, 2026-03-29 (midi à +02:00) et 2026-10-25 (midi à +01:00). Contrat 31 €/mois avant midi local, 62 €/mois après, tous deux datés ; variante 372 €/an constant. Contrôler aussi les courbes natives de 30 min.",
+    "attendu": {"mars": "23 h, 46 demi-heures, 11 h avant midi, fixe 35/23 €", "octobre": "25 h, 50 demi-heures, 13 h avant midi, fixe 37/25 €", "heure_repetee": "02:00+02:00 et 02:00+01:00 distinctes en octobre ; aucune 02:00 en mars", "annuel_constant": "1 € par jour dans ces mois de 31 j ; aucun fixe d’appareil"},
+    "calculs": {"mars": [[["31", "1/31", "11/23"], ["62", "1/31", "12/23"]], "35/23"], "octobre": [[["31", "1/31", "13/25"], ["62", "1/31", "12/25"]], "37/25"], "annuel": [[["372", "1/12", "1/31"]], "1"], "demi_heures": [[["23", "2"], ["25", "2"]], "96"]}
+  },
+  {
+    "id": "reprise-reset",
+    "entree": "Direct : 100 à 08:00, 102 à 09:00 committé ; proposition 103 à 09:10 non committée lors d’un arrêt brutal. Nouvelle session sans continuité attestée : 104 à 09:30, puis reset à 0 à 09:40, 0.5 à 09:55. Variante : arrêt normal avant 09:30 après réception de 103.",
+    "attendu": [
+      {"etape": "Avant arrêt", "dernier_commit": "09:00, 102, 2 kWh"},
+      {"etape": "Reprise brutale", "lecture": "2 kWh au point durable ; rejeu du commit sans double effet", "trou": "aucun pont 09:00→09:30 ni 09:30→reset"},
+      {"etape": "Après nouveaux points", "kwh": "2.5", "support": "08:00–09:00 et 09:40–09:55", "arret_normal_variante": "09:10 et ses 3 kWh sont durables ensemble ; après reset 3.5 kWh."}
+    ],
+    "calculs": {"brutal": [[["2"], ["0.5"]], "2.5"], "normal": [[["3"], ["0.5"]], "3.5"]}
+  },
+  {
+    "id": "temoin-jour",
+    "entree": "Jour ouvert : dix heures Recorder statistiques 00–10, 1.446 kWh chacune ; Recorder brut compatible 5.03 kWh 10:00–10:20, au-delà rien d’observé. HC 22–06 à 0.135828 et HP 06–22 à 0.17568.",
+    "attendu": {"kwh": "19.49", "statistiques": "14.46", "recorder_brut": "5.03", "hp": "10.814", "hc": "8.676", "cout_justifie": "3.078247248", "support": "10 h statistiques, 20 min Recorder brut, borne 10:20", "total_complet": null, "retention": "mêmes preuves justifiables sur le domaine retenu"},
+    "calculs": {"stats": [[["10", "1.446"]], "14.46"], "total": [[["14.46"], ["5.03"]], "19.49"], "hp": [[["4", "1.446"], ["5.03"]], "10.814"], "hc": [[["6", "1.446"]], "8.676"], "cout": [[["10.814", "0.17568"], ["8.676", "0.135828"]], "3.078247248"]}
+  },
+  {
+    "id": "equipement",
+    "entree": "Appareil seul, 20.35 kWh d’un bloc statistique journalier indivisible J, et 2 kWh J+1 de 01:00 à 02:00. HC 22–06 : 0.135828 ; HP 0.17568 ; fixe général distinct.",
+    "attendu": {"kwh": "22.35", "justifies": "2", "non_valorisables": "20.35", "cout_justifie": "0.271656", "fixe": null, "retention": "identique", "general": "aucune addition au compteur général ni vérification par Enedis"},
+    "calculs": {"kwh": [[["20.35"], ["2"]], "22.35"], "cout": [[["2", "0.135828"]], "0.271656"]}
+  },
+  {
+    "id": "fusion",
+    "entree": "Même époque : direct 1 kWh 07:00–07:20, brut 2 kWh 05:01–05:12 et 5 kWh 07:10–07:30 ; huit heures statistiques de 1 kWh depuis 00:00. Base 0.20. Permuter direct/brut/stat. Variante : brut d’une autre identité sans relais attesté.",
+    "attendu": {"selection": "1 direct + 2 préfixe brut + 6 heures statistiques (00–05 et 06–07). Heures 05–06 et 07–08 rejetées entières ; delta 5 rejeté.", "kwh": "9", "support": "20 min direct, 11 min brut, 6 h statistiques ; pas de demi-heure fabriquée", "cout_justifie": "1.80", "autre_identite": "aucune fusion du brut incompatible ; choisir une vue admissible"},
+    "calculs": {"total": [[["1"], ["2"], ["6"]], "9"], "cout": [[["9", "0.20"]], "1.80"]}
+  },
+  {
+    "id": "r1-suffixe",
+    "entree": "Préfixe Recorder 2 kWh 05:01–05:12, direct 1 kWh 07:00–07:20, Recorder 5 kWh 07:10–07:30 écartés. Ajout Recorder suffixe 3 kWh 07:30–07:50 ; Base 0.30→0.40. Rejouer récent, après purge du brut et après purge des demi-heures.",
+    "attendu": [
+      ["initial", "3 kWh", "0.90 €", "bilan retenu"],
+      ["ajout hors support", "3 kWh", "0.90 €", "même révision"],
+      ["prix corrigé, avant fin d’une éventuelle tâche", "3 kWh", "1.20 €", "même révision énergétique"],
+      ["après", "3 kWh", "1.20 €", "aucune interruption de disponibilité"]
+    ],
+    "calculs": {"init": [[["3", "0.30"]], "0.90"], "corrige": [[["3", "0.40"]], "1.20"]}
+  },
+  {
+    "id": "r1-rejeu",
+    "entree": "Mêmes preuves initiales que r1-suffixe, sans suffixe ajouté ; Base 0.30. Ajouter une prise d’effet à 08:00 hors du support, demander un recalcul ordinaire, puis rejouer strictement les mêmes deltas. Rejouer récent et archivé.",
+    "attendu": [
+      ["initial et nouvelle tranche hors support", "3 kWh", "0.90 €", "bilan retenu"],
+      ["recalcul ordinaire en attente", "3 kWh", "0.90 €", "même révision"],
+      ["rejeu strict pendant l’attente", "3 kWh", "0.90 €", "même révision, aucune nouvelle tâche métier"],
+      ["après recalcul", "3 kWh", "0.90 €", "aucune interruption"]
+    ],
+    "calculs": {"stable": [[["3", "0.30"]], "0.90"]}
+  },
+  {
+    "id": "retention-prefixe",
+    "entree": "Préfixe brut : 1 kWh chacun 04:45–05:00, 05:00–05:10, 05:20–05:25 ; direct 1 kWh 07:00–07:20. Base 0.20 puis 0.30 à 05:00. Purges J+5 et J+91, avec échec injecté avant commit de la seconde.",
+    "attendu": {"avant_pendant_apres": "4 kWh, 1.10 € ; 50 min de support dont 20 min directes, la lacune 05:10–05:20 subsiste ; révision et comparatif inchangés", "echec": "rollback de la purge ; même lecture, détail encore présent"},
+    "calculs": {"cout": [[["1", "0.20"], ["3", "0.30"]], "1.10"], "minutes": [[["15"], ["10"], ["5"], ["20"]], "50"]}
+  },
+  {
+    "id": "retention-stat",
+    "entree": "Deux statistiques de 1 kWh, 00–01 et 01–02. Base 0.20→0.30 uniforme ; purge J+91. Puis variante avec 1 kWh direct 03:00–03:20 : à partir de Base 0.20, prise d’effet 0.30 à 01:00 ; autre variante à 00:30.",
+    "attendu": {"stable": "2 kWh / 0.60 € après correction de prix, avant/pendant/après purge et redémarrage ; pas de republication due à la purge", "frontiere_alignee": "3 kWh / 0.80 € : l’heure conservée de chaque côté permet ce qui manquait dans l’ancien témoin, où seul 0.30 € direct était conservé", "frontiere_interne": "3 kWh / 0.60 €, 1 kWh non valorisable et non scindé, complément estimé indisponible"},
+    "calculs": {"stable": [[["2", "0.30"]], "0.60"], "alignee": [[["1", "0.20"], ["2", "0.30"]], "0.80"], "interne": [[["2", "0.30"]], "0.60"]}
+  },
+  {
+    "id": "ttc-stable",
+    "entree": "Jour de décembre clos, 8.25 kWh sur la journée entière, Base uniforme 0.20 et fixe 31 €/mois. Correction à 0.30 puis recalcul ordinaire.",
+    "attendu": [["avant", "2.65 € TTC"], ["prix corrigé", "3.475 € TTC"], ["attente et après", "3.475 € TTC", "même révision énergétique, aucun masquage"]],
+    "calculs": {"avant": [[["8.25", "0.20"], ["31", "1/31"]], "2.65"], "corrige": [[["8.25", "0.30"], ["31", "1/31"]], "3.475"]}
+  },
+  {
+    "id": "enrichissement-prefixe",
+    "entree": "Brut 1 kWh 04:45–05:00 et 1 kWh 05:00–05:12 ; direct 1 kWh 07:00–07:20. Base 0.20 puis 0.30 à 05:00 ; purge, rejeu qui ajoute un suffixe à écarter, puis heure statistique disjointe 00–01 de 1 kWh.",
+    "attendu": [["prefixe", "3 kWh / 0.80 € avant et après purge et rejeu"], ["apport horaire en attente", "3 kWh / 0.80 € à la borne connue"], ["nouveau bilan publié", "4 kWh / 1.00 €"]],
+    "calculs": {"prefixe": [[["1", "0.20"], ["2", "0.30"]], "0.80"], "enrichi": [[["2", "0.20"], ["2", "0.30"]], "1.00"]}
+  },
+  {
+    "id": "distribution-et-heures",
+    "entree": "Deux heures statistiques 00–01 puis 01–02 : 1 puis 3 kWh. Après J+91, prix 0.20 puis 0.40 à 01:00. Une correction autorisée remplace par 3 puis 1 kWh. Enfin le direct compatible prouve 2 kWh sur la seule première heure.",
+    "attendu": [
+      ["avant correction de distribution", "4 kWh", "1.40 €", "deux quantités horaires survivent même sans tarif initial"],
+      ["après correction", "4 kWh", "1.00 €", "nouvelle preuve et révision, pas d’effacement hors support contredit"],
+      ["après meilleur apport", "3 kWh", "0.80 €", "2 direct + deuxième heure 1 statistique, aucune demi-heure"]
+    ],
+    "calculs": {"avant": [[["1", "0.20"], ["3", "0.40"]], "1.40"], "correction": [[["3", "0.20"], ["1", "0.40"]], "1.00"], "fusion": [[["2", "0.20"], ["1", "0.40"]], "0.80"]}
+  },
+  {
+    "id": "prix-en-lecture",
+    "entree": "Statistique 2 kWh 12–13 importée sans tarifs. Après purge, ajouter Base uniforme 0.30 sur l’heure ; corriger à 0.40 ; ensuite frontière nouvelle à 12:30 (0.30/0.40). Variante indépendante avec deux vraies demi-heures de 1 kWh chacune conservées comme preuves exactes des deux côtés.",
+    "attendu": [
+      ["publication sans prix", "2 kWh", null, "2 non valorisables"],
+      ["tarif historique", "2 kWh", "0.60 €", "aucune reconstruction"],
+      ["prix changé", "2 kWh", "0.80 €", "même bilan"],
+      ["frontière dans l’heure", "2 kWh", null, "2 non valorisables ; pas de complément"],
+      ["variante deux preuves exactes", "2 kWh", "0.70 €", "avant et après purge"]
+    ],
+    "calculs": {"premier": [[["2", "0.30"]], "0.60"], "corrige": [[["2", "0.40"]], "0.80"], "demi_heures_exactes": [[["1", "0.30"], ["1", "0.40"]], "0.70"]}
+  },
+  {
+    "id": "partitions",
+    "entree": "Total 2 kWh ; une partition justifie 1 kWh HP à 0.20 par calendrier admissible, l’autre 1 kWh HC à 0.50 par catégorie intrinsèque attestée, sans disjonction prouvée ; le reste de chaque option n’est pas valorisable. Retirer le seul prix HC, purger à J+91 puis rétablir ce prix. Variantes indépendantes : inversion des prix ; constructeur démontrant la disjonction des deux parts et leur appartenance au même total.",
+    "attendu": [
+      ["deux prix", "1 kWh justifié / 0.50 € via la preuve intrinsèque"],
+      ["HC sans prix puis purge", "1 kWh justifié / 0.20 € via l’option calendaire"],
+      ["prix HC rétabli", "1 kWh justifié / 0.50 € sans relire les sources"],
+      ["invariant", "2 kWh, deux options durables et même révision avant/après retrait du prix, purge et rétablissement ; aucune somme de parts non disjointes"],
+      ["variantes", "prix inversés : 0.20 € via la même preuve intrinsèque ; lien de disjonction établi : 2 kWh justifiés / 0.70 €"]
+    ],
+    "calculs": {"composition": [[["1", "0.20"], ["1", "0.50"]], "0.70"]}
+  },
+  {
+    "id": "enedis",
+    "entree": "Mode Enedis, journalier 10 kWh et courbe mesurée liée au même compteur/jour, 16 demi-heures HC à 600 W moyens, 32 HP à 325 W. Prix 0.10 HC et 0.20 HP. Appliquer ensuite, sur copies : réponse vide, courbe non liée de même somme, correction de courbe à 9 kWh, retrait explicite de la référence et de la courbe.",
+    "attendu": {"liee": "10 kWh, 4.8 HC + 5.2 HP, coût justifié 1.52 €, aucun double comptage", "vide": "journée inchangée", "non_liee": "10 kWh, courbe non rattachée, pas de ventilation officielle", "courbe_corrigee": "10 kWh journalier, écart 1 kWh, coût non ventilé sous prix distincts", "retrait": "pas de référence officielle en absence d’une autre preuve", "sans_journalier": "courbe complète admissible sélectionnée, 10 kWh"},
+    "calculs": {"hc": [[["16", "600", "1800", "1/3600000"]], "4.8"], "hp": [[["32", "325", "1800", "1/3600000"]], "5.2"], "cout": [[["4.8", "0.10"], ["5.2", "0.20"]], "1.52"]}
+  },
+  {
+    "id": "hybride",
+    "entree": "J−2 à J+2 : preuve locale complète de 9 kWh, 3 HC et 6 HP attestés, référencée au même périmètre que le journalier Enedis de 11 kWh, sans preuve de sous-ensemble. Prix HC 0.10, HP 0.20. À J seulement l’officiel est corrigé à 10 kWh ; règle de divergence existante (0.5 kWh et 10 %, 3 jours), base de comparaison locale 9 kWh. Purge après réception.",
+    "attendu": [
+      {"etape": "Avant réception Enedis", "J_general_local": "9 kWh / 1.50 €"},
+      {"etape": "Réception et correction J", "J_general": "11 puis 10 kWh ; pas de sous-total officiel sous prix distincts", "J_comparatif_local": "9 kWh / 1.50 € ; écart +2 puis +1 kWh, pas de redistribution ni ajout", "divergences": "seule la paire et les fenêtres de 3 jours contenant J sont à vérifier ; ici J reste divergent (1/9 >10 %), les trois fenêtres restent divergentes"},
+      {"etape": "Purge et comparaison", "lecture": "général, local et série d’écarts stables ; aucun équipement vérifié", "variante_correction_J_9.4": "écart +0.4 kWh ; J non divergent et les fenêtres finissant à J, J+1, J+2 n’ont plus 3 jours divergents consécutifs"}
+    ],
+    "calculs": {"local": [[["3", "0.10"], ["6", "0.20"]], "1.50"], "ecart": [[["10"], ["-9"]], "1"], "ecart_variante": [[["9.4"], ["-9"]], "0.4"]}
+  },
+  {
+    "id": "fichier",
+    "entree": "Local hors ligne : fichier déclaré journalier J = 5 kWh, Base 0.20. Aperçu puis confirmation ; rejeu identique, fichier contradictoire 6 kWh, correction explicite autorisée distincte après nouvelle vérification.",
+    "attendu": ["Avant confirmation : aucune écriture ; après publication : 5 kWh / 1 € provenance déclarée, pas authentifiée.", "Rejeu : même bilan, aucune nouvelle consolidation ; conflit ordinaire : aucune substitution.", "Correction légitime publiée : 6 kWh / 1.20 € ; seulement J révisé."],
+    "calculs": {"initial": [[["5", "0.20"]], "1"], "corrige": [[["6", "0.20"]], "1.20"]}
+  },
+  {
+    "id": "import",
+    "entree": "Import initial d’une source Recorder : J−2 et J−1 attendus, J courant 00–06 admissible ; 3 unités jour-source après vérification. J−2 complet 6 kWh sans prix ; J−1 seulement 2 kWh disponibles, Base 0.20, trou définitivement indisponible. Aujourd’hui, Recorder admissible puis collecte active. Interrompre autour du commit J−1.",
+    "attendu": [
+      ["premier démarrage, coupure après création native avant SQLite", "à la reprise une seule demande, avec la clé et les paramètres initialement confirmés ; second démarrage : pas de nouvelle demande"],
+      ["avant vérification", "dénominateur inconnu, pas de pourcentage"],
+      ["au cours de récupération", "traiter aujourd’hui d’abord ; J−2 publié dès commit, 6 kWh / prix inconnu ; collecte active"],
+      ["fermeture navigateur puis arrêt avant commit J−1", "2/3 unités publiées (dont jour ouvert), curseur J−1 non avancé, état reprenable ; pas de résultat partiel du lot"],
+      ["après reprise ou coupure juste après commit J−1", "3/3 unités publiées une seule fois ; J−1 lisible 2 kWh / 0.40 € ; aucun 100 % global tant que la relecture finale reste due"],
+      ["vérification finale", "succès partiel à cause du trou constaté ; même état après reconnexion ; J−2 utilise un indicateur prix inconnu indépendant", "sans trou définitif : succès malgré prix absent ; erreur irrécupérable non vérifiable : échec avec bilan des commits ; annulation : aucun lot futur, les commits restent lisibles"]
+    ],
+    "calculs": {"cout_J_moins_1": [[["2", "0.20"]], "0.40"]}
+  },
+  {
+    "id": "concurrence-effacement",
+    "entree": "Import A préparé sur 3 kWh avec deux blocs disjoints (1 et 2 kWh). Collecte/correction B modifie le premier bloc (1→4), puis « effacer et repartir » intercalé avant des commits appareil/import préparés sous l’ancienne ère. Une réponse de 6 kWh est préparée et passe un contrôle préliminaire de l’ère E ; suspendre la remise au transport, committer E+1, puis reprendre. Tester aussi ordre inverse, rollback et réinitialisation interrompue entre commit SQLite et retrait natif.",
+    "attendu": [
+      ["avant B", "3 kWh et reprise cohérente"],
+      ["pendant correction B", "lecture ancienne cohérente avant commit ; si preuve contredite mais remplacement non publiable, état committé de 2 kWh valides et lacune, jamais l’ancien bloc prétendument courant"],
+      ["après B", "6 kWh (4+2), seul le bloc contredit remplacé ; commit A refusé, aucun curseur avancé par A"],
+      ["effacement annulé par rollback", "ancienne ère et 6 kWh, pas d’état hybride"],
+      ["effacement committé avant la remise", "ère changée, preuve/reprise effacées ; aucun envoi des 6 kWh malgré contrôle préliminaire réussi ; refuser ou relire à E+1. Si la réponse est remise d’abord, ne pas prétendre la rappeler."],
+      ["après effacement", "anciens travaux, formulaire et jeton refusés, non-admin refusé ; même une nouvelle lecture Recorder ordinaire sous E+1 ne peut réimporter les blocs antérieurs à la coupure"],
+      ["réinitialisation reprise", "retrait natif repris avant démarrage de collecte ; aucune restauration des données ni modification de Recorder"]
+    ],
+    "calculs": {"avant": [[["1"], ["2"]], "3"], "apres": [[["4"], ["2"]], "6"]}
+  },
+  {
+    "id": "paiements-reference",
+    "entree": "Échéancier synthétique 11 × 150 €, dix dates passées au 6 décembre, une à venir ; aucun constat bancaire ; cas séparé : cycle à 1 800 € confirmé et rattaché à l’échéancier entier.",
+    "attendu": {"programme": "1650", "presume_au_6_decembre": "1500", "restant_programme": "150", "regularisation_indicative_cycle_confirme": "150", "cycle_non_rattache": null, "borne": "aucun statut de paiement modifié ; le jour de l’échéance reste programmé sauf déclaration explicite"},
+    "calculs": {"programme": [[["11", "150"]], "1650"], "presume": [[["10", "150"]], "1500"], "restant": [[["1650"], ["-1500"]], "150"], "regularisation": [[["1800"], ["-1650"]], "150"]}
+  }
+]

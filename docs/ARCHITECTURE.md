@@ -25,3 +25,7 @@ La configuration des paiements distingue le plan de prélèvements de la périod
 ## Bêta 5 R1 — cycle de vie des preuves locales
 
 L’énergie et sa couverture sont distinctes des enveloppes utilisées pour appliquer le tarif. L’archivage applique la même règle d’appartenance que la lecture, puis ne retient que des blocs monétaires. Une réorganisation des profils ne rend pas les anciennes quantités périmées, mais ne permet pas de reconstituer des mesures fines après rétention. Voir la [matrice de conservation et de qualification R1](releases/0.1.0-beta.5-r1.md).
+
+## Cible Beta.5.N1 — noyau isolé
+
+Le [contrat N1](NUCLEUS-N1.md) fixe la référence énergétique durable et la valorisation à la lecture pour le futur noyau. Il ne décrit pas un changement du moteur installé.
