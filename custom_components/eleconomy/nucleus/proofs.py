@@ -13,6 +13,7 @@ DAILY = ("official", "file")
 CURVES = ("curve", "filecurve")
 QUALITIES = ("estimated", "unqualified", "statistical", "declared", "measured", "corrected")
 REGISTERS = set(REGIMES["hphc"].categories + REGIMES["tempo"].categories)
+PACKED_AUTHORITY = 9  # optional tenth field of the packed series, after target
 
 
 @dataclass(frozen=True, order=True)
@@ -26,6 +27,7 @@ class Series:
     calendar: bool = True
     relay: str = ""  # explicit continuity between disjoint epochs and identities
     target: str = ""  # exact native proof to which an attested subset belongs
+    authority: str = ""  # explicitly shared, normalised official revision domain
 
     def __post_init__(self):
         if (not self.source or type(self.epoch) is not int or self.epoch < 0
@@ -34,6 +36,7 @@ class Series:
                 or (self.role == "register" and self.category not in REGISTERS)
                 or (self.category and (self.role not in ("register", "partition") or self.category not in REGISTERS))
                 or bool(self.target) != (self.role == "partition")
+                or (self.authority and (not self.meter or self.origin not in ("official", "curve")))
                 or (self.origin in (*DAILY, *CURVES) and self.role != "energy")):
             raise ValueError("Invalid series")
 
@@ -342,7 +345,10 @@ def pack(groups, anchor):
                 runs.append([None, [[a-anchor, b-anchor] for a, b in c.support],
                              [str(c.kwh), c.quality, c.step, c.index]])
         s = g.series
-        result.append([[s.source, s.epoch, s.origin, s.role, s.category, s.meter, s.calendar, s.relay, s.target], runs])
+        series = [s.source, s.epoch, s.origin, s.role, s.category, s.meter, s.calendar, s.relay, s.target]
+        if s.authority:
+            series.append(s.authority)
+        result.append([series, runs])
     return result
 
 

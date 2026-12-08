@@ -6,7 +6,9 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from ..engine.model import REGIMES, SECOND, bounds, day_at
-from .proofs import QUALITIES, Cell, coverage, duration
+from .proofs import QUALITIES, Cell, coverage, duration, overlaps, union
+
+UNCERTAIN = ("estimated", "unqualified")
 
 
 @dataclass(frozen=True)
@@ -24,6 +26,7 @@ class Cost:
     subscription: Fraction | None = None
     subscription_complete: bool = False
     total: Fraction | None = None
+    partition_excess_kwh: Fraction | None = None
 
 
 class Tariffs:
@@ -68,25 +71,37 @@ def _priced(s, c, tariffs):
     return rows
 
 
-def _allocate(groups, tariffs):
+def _allocate(groups, tariffs, *, compare):
     q = eq = Fraction()
     value = estimate = None
     categories = defaultdict(Fraction)
     estimated_categories = defaultdict(Fraction)
+    attested = defaultdict(Fraction)
+    supports = []
     missing, reasons = set(), set()
     for g in groups:
         s = g.series
         cells = g.cells
-        if s.category and not s.calendar and len(cells) > 1:
+        deferred = s.category and not s.calendar and len(cells) > 1
+        proved = None
+        if deferred:
             # Deferred register reports have no attested distribution within
             # the observed domain. Keep their proof; do not time the kWh by it.
             support = coverage((g,))
-            cells = (Cell(support, sum(c.kwh for c in cells), cells[0].quality),)
+            proved = sum((c.kwh for c in cells if c.quality not in UNCERTAIN), Fraction())
+            quality = "estimated" if any(c.quality in UNCERTAIN for c in cells) else cells[0].quality
+            cells = (Cell(support, sum(c.kwh for c in cells), quality),)
         for c in cells:
             rows = _priced(s, c, tariffs)
             cats = {r[3] for r in rows}
+            known = proved if deferred else (c.kwh if c.quality not in UNCERTAIN else None)
             if len(cats) == 1 and None not in cats and s.role != "power":
-                categories[next(iter(cats))] += c.kwh
+                category = next(iter(cats))
+                categories[category] += c.kwh
+                if compare and known is not None:
+                    attested[category] += known
+            if compare and s.role != "power" and known is not None:
+                supports.append((c.support, known, s.category))
             prices = {r[4] for r in rows}
             if s.role == "power":
                 # This splits the already-estimated rectangle, not a measured
@@ -104,7 +119,7 @@ def _allocate(groups, tariffs):
                         estimated_categories[category] += part
             elif len(prices) == 1 and None not in prices:
                 part = c.kwh * next(iter(prices))
-                if c.quality in ("estimated", "unqualified"):
+                if c.quality in UNCERTAIN:
                     eq += c.kwh
                     estimate = (estimate or Fraction()) + part
                     reasons.add("energy")
@@ -124,28 +139,50 @@ def _allocate(groups, tariffs):
                 reasons.add("allocation")
             elif c.kwh:
                 missing.add("price" if None in prices else "indivisible")
-    return q, eq, value, estimate, dict(categories), dict(estimated_categories), missing, reasons
+    return q, eq, value, estimate, dict(categories), dict(estimated_categories), missing, reasons, (attested, supports)
+
+
+def _support_excess(claims, reference):
+    """Compare claims sharing the same measured budget without splitting cells."""
+    cells = tuple((support, kwh) for support, kwh, category in reference if not category)
+    covered = union(span for support, _ in cells for span in support)
+    excess = Fraction()
+    if not covered:
+        return excess
+    demand = defaultdict(Fraction)
+    for support, kwh, _ in claims:
+        if kwh and union((*covered, *support)) == covered:
+            cover = frozenset(i for i, (spans, _) in enumerate(cells) if overlaps(support, spans))
+            demand[cover] += kwh
+    for cover, quantity in demand.items():
+        # A narrower claim also spends this budget. Only examine covers
+        # actually needed by a claim; never search combinations of partitions.
+        used = quantity if len(cover) == 1 else sum(q for required, q in demand.items() if required <= cover)
+        cap = sum(cells[i][1] for i in cover)
+        excess = max(excess, used-cap)
+    return excess
 
 
 def value(view, tariffs, *, day=None, general=False, complete=False, provisional=False, valued=True):
     if not valued:
         return Cost(None, None, Fraction(), Fraction(), view.kwh, {}, {}, view.kwh, ("scope",), ())
-    variants = [(_allocate(groups, tariffs), groups) for groups in (view.native, view.alternative) if groups]
+    variants = [(_allocate(groups, tariffs, compare=bool(view.alternative)), groups)
+                for groups in (view.native, view.alternative) if groups]
     if not variants:
-        variants = [(_allocate((), tariffs), ())]
-    conflict = False
-    if len(variants) == 2 and any(g.series.category for g in view.alternative):
-        native_categories = variants[0][0][4]
-        alternative = defaultdict(Fraction)
-        for g in view.alternative:
-            if g.series.category:
-                alternative[g.series.category] += sum(c.kwh for c in g.cells)
-        # Two different categories of the same regime denote disjoint
-        # quantities. A partial partition need not assign the whole total.
-        conflict = any(kwh + sum(alternative[other] for other in regime.categories if other != cat) > view.kwh
-                       for cat, kwh in native_categories.items() for regime in REGIMES.values()
-                       if cat in regime.categories)
-        if conflict:
+        variants = [(_allocate((), tariffs, compare=False), ())]
+    excess = None
+    if len(variants) == 2:
+        native_categories, native_support = variants[0][0][-1]
+        alternative, alt_support = variants[1][0][-1]
+        # A category contributes its strongest lower bound, not the sum of
+        # two claims to the same kWh. Distinct categories are disjoint only
+        # within the same regime. This check is not a new allocation.
+        bound = max(sum(max(native_categories.get(cat, 0), alternative.get(cat, 0)) for cat in regime.categories)
+                    for regime in REGIMES.values())
+        # The alternative can be only a subset. Its missing energy cannot
+        # serve as an upper bound on the native reference.
+        excess = max(bound-view.kwh, _support_excess(alt_support, native_support)) or None
+        if excess is not None:
             variants.pop()
     result, _ = max(variants, key=lambda pair: (
         pair[0][0], any(g.series.category for g in pair[1]),
@@ -153,7 +190,7 @@ def value(view, tariffs, *, day=None, general=False, complete=False, provisional
         -max((c.resolution for g in pair[1] for c in g.cells), default=0),
         tuple(g.series for g in pair[1]),
     ))
-    q, eq, exact, estimate, categories, estimated_cats, missing, reasons = result
+    q, eq, exact, estimate, categories, estimated_cats, missing, reasons, _ = result
     kwh = view.kwh
     unknown = None if kwh is None else kwh-q-eq
     unattributed = None if kwh is None else kwh-sum(categories.values())
@@ -161,12 +198,12 @@ def value(view, tariffs, *, day=None, general=False, complete=False, provisional
         exact = None
     if unknown:
         missing.add("unattributed" if not missing else "incomplete")
-    if conflict:
+    if excess is not None:
         missing.add("partition_conflict")
     fixed, fixed_complete = tariffs.catalog.subscription(day) if general and day is not None else (None, False)
     total = None
-    if ((complete or provisional) and exact is not None and not eq and not unknown and not conflict
+    if ((complete or provisional) and exact is not None and not eq and not unknown and excess is None
             and (not general or fixed_complete)):
         total = exact + (fixed or 0)
     return Cost(exact, estimate, q, eq, unknown, categories, estimated_cats, unattributed,
-                tuple(sorted(missing)), tuple(sorted(reasons)), fixed, fixed_complete, total)
+                tuple(sorted(missing)), tuple(sorted(reasons)), fixed, fixed_complete, total, excess)

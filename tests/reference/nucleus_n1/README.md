@@ -23,3 +23,5 @@ Pour N2, comparer aussi la **forme normalisée de la preuve** (quantité par blo
 | Progression et modes | `import`, `fichier`, `enedis`, `hybride` ; vérifier l’état relu et les bilans indépendamment du navigateur. |
 
 Références normatives : [contrat N1](../../../docs/NUCLEUS-N1.md), [clôture R1](../../../docs/releases/0.1.0-beta.5-r1.md).
+
+**N2.R1** laisse les 29 scénarios et les 71 égalités inchangés. Les témoins supplémentaires dans [`test_nucleus_n2_r1.py`](../../test_nucleus_n2_r1.py) vérifient les permutations de révisions et l’alerte sur une ventilation liée contradictoire, sans supprimer le sous-total calculable de la référence. Un simple écart avec un comparatif local ne change pas la qualité du coût officiel.

@@ -14,7 +14,11 @@ L’option B est documentée sur `feature/beta-5-nucleus` : [contrat](NUCLEUS-N1
 
 ### Beta.5.N2 — noyau de laboratoire
 
-[Noyau SQLite isolé et recette synthétique](NUCLEUS-N2.md). Audit `quality-high` : **FAIL → FAIL → FAIL**, deux cycles correctifs consommés. Le retrait officiel et la détection de conflits Tempo conservent deux blocages reproduits ; le candidat n’est pas qualifié et N3 n’est pas engagé. La future transition ne convertira pas les consommations calculées ; elle conservera les paramètres métier et reconstruira les données encore accessibles. Aucun changement de comportement du moteur actif. Les verdicts applicatifs beta.5 et R1 restent **FAIL**.
+[Noyau SQLite isolé et recette synthétique](NUCLEUS-N2.md). Audit `quality-high` : **FAIL → FAIL → FAIL**, deux cycles correctifs consommés. Sur `c06be81`, le retrait officiel et la détection de conflits Tempo restent bloquants. La future transition ne convertira pas les consommations calculées ; elle conservera les paramètres métier et reconstruira les données encore accessibles. Aucun changement de comportement du moteur actif. Les verdicts applicatifs beta.5 et R1 restent **FAIL**.
+
+### Beta.5.N2.R1 — révisions officielles et fiabilité des coûts
+
+Qualification du correctif isolé **PASS AVEC RÉSERVES**, audit `quality-high` **FAIL → FAIL → PASS AVEC RÉSERVES** après deux cycles. Une courbe officielle récente survit au retrait ancien dans les deux ordres ; le sous-total reste lisible sur une ventilation liée contradictoire, sans TTC exact. Les 29 scénarios N1 restent inchangés. La réserve de couverture sur un plafond partagé par deux cellules a été vérifiée séparément par Build, sans modifier le candidat audité. Aucun raccordement au moteur actif, aucune migration, aucune activation ; N3 n’est pas engagé.
 
 ## 0.1.0-beta.4
 

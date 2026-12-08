@@ -17,7 +17,10 @@ from zoneinfo import ZoneInfo
 
 from ..engine.model import HALF, HOUR, REGIMES, SECOND, Reading, Source, advance, bounds, day_at, measure
 from ..engine.tariffs import Catalog, Contract
-from .proofs import Cell, Group, Series, View, cell, coverage, duration, gaps, group, overlaps, pack, select, union, unpack
+from .proofs import (
+    PACKED_AUTHORITY, Cell, Group, Series, View, cell, coverage, duration, gaps, group, overlaps, pack, select,
+    union, unpack,
+)
 from .valuation import Cost, Tariffs, value
 
 DAY = 24 * HOUR
@@ -246,11 +249,64 @@ class Store:
                 result[-1] = (result[-1][0], b, floor)
             else:
                 result.append((a, b, floor))
-        self._set(db, key, result)
+        if result != list(map(tuple, old)):
+            self._set(db, key, result)
 
     @staticmethod
     def _cut_key(scope, day, identity):
         return "cut:" + dump((scope, day.isoformat(), identity))
+
+    @staticmethod
+    def _overlap_version(marks, support):
+        return max((v for a, b, v in marks if overlaps(support, ((a, b),))), default=-1)
+
+    def _bind_official(self, db, p):
+        # Identity survives removal and candidate expiry. An absent authority
+        # is also a binding, not permission to change revisions retroactively.
+        key = "binding:" + dump((p.scope, p.series.key))
+        incoming = [p.series.meter, p.series.authority]
+        saved = self._get(db, key)
+        if saved is None:
+            self._set(db, key, incoming)
+        elif saved != incoming:
+            raise ValueError("Change official binding in a new epoch")
+
+    def _official_change(self, db, p, old):
+        """Merge an attested remote revision on its window, not on reception order."""
+        key = self._cut_key(p.scope, p.day, p.series.key)
+        withdrawal = self._cut_key(p.scope, p.day, ("official", p.series.meter, p.series.authority))
+        marks = self._get(db, key, ())
+        cuts = self._get(db, withdrawal, ()) if p.series.origin == "curve" else ()
+        known = set(old.cells)
+        offered = set(p.cells)
+        if p.correction is None and p.version:
+            raise Stale("A new official revision requires a correction window")
+
+        incoming = []
+        for c in offered:
+            previous = self._overlap_version(marks, c.support)
+            if p.version <= self._overlap_version(cuts, c.support) or p.version < previous:
+                continue
+            if p.version == previous and c not in known:
+                raise Stale("Official revision already describes this support")
+            incoming.append(c)
+        if offered and not incoming and p.correction is None:
+            raise Stale("Official proof predates a withdrawal or correction on its support")
+        if p.correction is None:
+            return (*old.cells, *incoming), withdrawal
+        if not p.version:
+            raise Stale("An official correction requires a positive revision")
+        kept = []
+        for c in old.cells:
+            previous = self._overlap_version(marks, c.support)
+            if overlaps(c.support, (p.correction,)):
+                if previous < p.version:
+                    continue
+                if previous == p.version and c not in offered:
+                    raise Stale("Contradictory replay of an official correction")
+            kept.append(c)
+        self._mark_cut(db, key, p.correction, p.version)
+        return (*kept, *incoming), withdrawal
 
     def _bridge_cut(self, db, scope, series, c):
         d = day_at(c.start, self.zone)
@@ -331,12 +387,27 @@ class Store:
                     continue
                 if p.series != old.series:
                     raise ValueError("Change identity in a new epoch")
-                withdrawal = self._cut_key(p.scope, p.day, ("official", p.series.meter))
-                if p.series.origin in ("official", "curve") and p.cells:
-                    if any(p.version <= v and overlaps(c.support, ((aa, bb),))
-                           for aa, bb, v in self._get(db, withdrawal, ()) for c in p.cells):
-                        raise Stale("Official proof predates a withdrawal on its support")
-                if p.correction is None:
+                if p.series.origin in ("official", "curve"):
+                    self._bind_official(db, p)
+                if p.series.authority:
+                    kept, withdrawal = self._official_change(db, p, old)
+                    if p.series.origin == "official" and not p.cells:
+                        self._mark_cut(db, withdrawal, p.correction, p.version)
+                        for k, g in tuple(candidates.items()):
+                            if (g.series.origin != "curve" or g.series.meter != p.series.meter
+                                    or g.series.authority != p.series.authority):
+                                continue
+                            marks = self._get(db, self._cut_key(p.scope, p.day, k), ())
+                            remaining = tuple(c for c in g.cells if not overlaps(c.support, (p.correction,))
+                                              or self._overlap_version(marks, c.support) > p.version)
+                            if remaining:
+                                candidates[k] = Group(g.series, remaining)
+                            else:
+                                candidates.pop(k)
+                                curve_id = dump(k)
+                                rows[curve_id] = (rows.get(curve_id, (0, None))[0], None)
+                    fresh = group(p.series, kept)
+                elif p.correction is None:
                     if p.version != version:
                         raise Stale("Incorrect source revision")
                     if p.series.origin in ("file", "filecurve") and any(
@@ -363,23 +434,11 @@ class Store:
                             point[2] = None  # endpoint no longer a proven starting point
                             point[4] = "correction"
                             self._set(db, point_key, point)
-                    # Authoritative retraction of a daily reference also fences
-                    # its official curves for this meter/day, not another meter.
-                    if p.series.origin == "official" and not p.cells:
-                        self._mark_cut(db, withdrawal, p.correction, p.version)
-                        for k, g in tuple(candidates.items()):
-                            if g.series.origin == "curve" and g.series.meter == p.series.meter:
-                                remaining = tuple(c for c in g.cells if not overlaps(c.support, (p.correction,)))
-                                if remaining:
-                                    candidates[k] = Group(g.series, remaining)
-                                else:
-                                    candidates.pop(k)
-                                    curve_id = dump(k)
-                                    rows[curve_id] = (rows.get(curve_id, (0, None))[0], None)
-                fresh = group(p.series, (*kept, *p.cells))
+                if not p.series.authority:
+                    fresh = group(p.series, (*kept, *p.cells))
                 if fresh == old and p.correction is None:
                     continue
-                rows[ident] = (p.version, None)
+                rows[ident] = (max(version, p.version), None)
                 if fresh.cells:
                     candidates[p.series.key] = fresh
                 else:
@@ -652,8 +711,14 @@ class Store:
         with self._tx(True, before_commit=before_commit) as db:
             self._authority(db, era)
             candidates_before = day_at(now-90*DAY, self.zone).isoformat()
+            # A comparable corrective curve can still take over when a late
+            # older withdrawal removes the journal. Keep only the admitted
+            # current packet, not its versions or unbound temporary curves.
             packets = db.execute("SELECT scope,day,bridge,series,version FROM packets"
-                                 " WHERE day<? AND payload IS NOT NULL ORDER BY day LIMIT ?",
+                                 " WHERE day<? AND payload IS NOT NULL AND NOT (version>0 AND"
+                                 " series LIKE '[\"curve\",%' AND"
+                                 f" json_extract(payload,'$[0][0][{PACKED_AUTHORITY}]') IS NOT NULL)"
+                                 " ORDER BY day LIMIT ?",
                                  (candidates_before, limit)).fetchall()
             for *key, version in packets:
                 if version:
@@ -674,6 +739,7 @@ class Store:
                 db.execute(f"DELETE FROM {table}")
             db.execute("DELETE FROM state WHERE key LIKE 'point:%'")
             db.execute("DELETE FROM state WHERE key LIKE 'cut:%'")
+            db.execute("DELETE FROM state WHERE key LIKE 'binding:%'")
             self._set(db, "cutoff", max(cutoff, self._get(db, "cutoff", cutoff)))
             self._set(db, "era", era+1)
             if factory:
