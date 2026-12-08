@@ -10,7 +10,11 @@ Qualification locale **FAIL**, après l’audit initial et les deux contre-audit
 
 ### Beta.5.N1 — contrat du futur noyau
 
-L’option B est documentée sur `feature/beta-5-nucleus` : [contrat](NUCLEUS-N1.md), [corpus synthétique](../tests/reference/nucleus_n1/README.md) et critères d’acceptation de N2. Audit documentaire `quality-high` : **FAIL** initial, puis **PASS** après un cycle correctif. Aucun moteur, migration, changement d’interface ni nouvelle qualification applicative. Les deux verdicts applicatifs **FAIL** ci-dessus restent inchangés. N2 n’est pas engagé.
+L’option B est documentée sur `feature/beta-5-nucleus` : [contrat](NUCLEUS-N1.md), [corpus synthétique](../tests/reference/nucleus_n1/README.md) et critères d’acceptation de N2. Audit documentaire `quality-high` : **FAIL** initial, puis **PASS** après un cycle correctif. Aucun moteur, migration, changement d’interface ni nouvelle qualification applicative dans N1. Les deux verdicts applicatifs **FAIL** ci-dessus restent inchangés.
+
+### Beta.5.N2 — noyau de laboratoire
+
+[Noyau SQLite isolé et recette synthétique](NUCLEUS-N2.md). Audit `quality-high` : **FAIL → FAIL → FAIL**, deux cycles correctifs consommés. Le retrait officiel et la détection de conflits Tempo conservent deux blocages reproduits ; le candidat n’est pas qualifié et N3 n’est pas engagé. La future transition ne convertira pas les consommations calculées ; elle conservera les paramètres métier et reconstruira les données encore accessibles. Aucun changement de comportement du moteur actif. Les verdicts applicatifs beta.5 et R1 restent **FAIL**.
 
 ## 0.1.0-beta.4
 

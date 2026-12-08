@@ -29,3 +29,5 @@ L’énergie et sa couverture sont distinctes des enveloppes utilisées pour app
 ## Cible Beta.5.N1 — noyau isolé
 
 Le [contrat N1](NUCLEUS-N1.md) fixe la référence énergétique durable et la valorisation à la lecture pour le futur noyau. Il ne décrit pas un changement du moteur installé.
+
+Le [noyau N2 de laboratoire](NUCLEUS-N2.md) isole la sélection, la persistance et la valorisation sans raccordement au moteur actif. La décision de transition consignée dans N1 exclut la conversion des anciens bilans et préserve les paramètres métier.

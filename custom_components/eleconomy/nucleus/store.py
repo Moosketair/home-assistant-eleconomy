@@ -1,0 +1,684 @@
+"""SQLite publication of energy evidence; no dependency on the active store."""
+
+from collections import defaultdict
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date, timedelta
+from decimal import Decimal
+from fractions import Fraction
+import json
+from os import link
+from pathlib import Path
+from secrets import token_hex
+import sqlite3
+from tempfile import NamedTemporaryFile
+from time import perf_counter
+from zoneinfo import ZoneInfo
+
+from ..engine.model import HALF, HOUR, REGIMES, SECOND, Reading, Source, advance, bounds, day_at, measure
+from ..engine.tariffs import Catalog, Contract
+from .proofs import Cell, Group, Series, View, cell, coverage, duration, gaps, group, overlaps, pack, select, union, unpack
+from .valuation import Cost, Tariffs, value
+
+DAY = 24 * HOUR
+APP_ID = 0x454C4E32
+SCHEMA = """
+CREATE TABLE state (key TEXT PRIMARY KEY, payload TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE days (
+    scope TEXT NOT NULL, day TEXT NOT NULL, bridge INTEGER NOT NULL,
+    revision INTEGER NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(scope, day, bridge)
+) WITHOUT ROWID;
+CREATE TABLE packets (
+    scope TEXT NOT NULL, day TEXT NOT NULL, bridge INTEGER NOT NULL, series TEXT NOT NULL,
+    version INTEGER NOT NULL, payload TEXT, PRIMARY KEY(scope, day, bridge, series)
+) WITHOUT ROWID;
+CREATE INDEX packet_expiry ON packets(day) WHERE payload IS NOT NULL;
+CREATE TABLE detail (at INTEGER NOT NULL, series TEXT NOT NULL, kind TEXT NOT NULL, payload TEXT NOT NULL,
+                     PRIMARY KEY (at, series, kind)) WITHOUT ROWID;
+CREATE TABLE jobs (id TEXT PRIMARY KEY, plan TEXT, progress TEXT NOT NULL) WITHOUT ROWID;
+"""
+
+
+class Stale(ValueError):
+    """Authority, correction version or an observed dependency changed."""
+
+
+def dump(payload):
+    return json.dumps(payload, separators=(",", ":"), sort_keys=True)
+
+
+@dataclass(frozen=True)
+class Change:
+    scope: str
+    day: date
+    series: Series
+    cells: tuple[Cell, ...]
+    bridge: bool = False
+    version: int = 0
+    correction: tuple[int, int] | None = None
+
+    @property
+    def key(self):
+        return self.scope, self.day.isoformat(), int(self.bridge)
+
+
+@dataclass(frozen=True)
+class Ticket:
+    entry: str
+    era: int
+    dependencies: tuple
+
+
+@dataclass(frozen=True)
+class Report:
+    view: View
+    cost: Cost
+    revision: int
+    domain: tuple[int, int]
+    closed: bool
+    local: View
+    local_cost: Cost | None
+    curve_difference: Fraction | None = None
+
+    @property
+    def gaps(self):
+        return tuple(gaps(self.view.support, *self.domain))
+
+    @property
+    def as_of(self):
+        return self.view.support[-1][1] if self.view.support else None
+
+    @property
+    def coverage(self):
+        per_quality = defaultdict(list)
+        for g in self.view.native:
+            for c in g.cells:
+                per_quality[g.series.origin, c.quality].extend(c.support)
+        return {key: duration(union(spans)) for key, spans in per_quality.items()}
+
+    def difference(self, absolute=Fraction("0.5"), relative=Fraction("0.1"), minimum=Fraction("0.2")):
+        if (not self.local.meter or self.local.meter != self.view.meter
+                or self.local.support != (self.domain,) or self.view.support != (self.domain,)):
+            return None
+        signed = self.view.kwh - self.local.kwh
+        ratio = signed / self.local.kwh if self.local.kwh >= minimum and self.local.kwh else None
+        return signed, ratio, abs(signed) > absolute and (ratio is None or abs(ratio) > relative)
+
+
+@dataclass(frozen=True)
+class Prepared:
+    entry: str
+    era: int
+    report: Report
+
+
+class Store:
+    """One entry and one new, explicitly laboratory SQLite file."""
+
+    def __init__(self, path, *, zone="Europe/Paris", mode="local", sample_timing=None):
+        self.path = Path(path)
+        self.zone = ZoneInfo(zone)
+        if mode not in ("local", "enedis", "hybrid") or (mode != "local" and zone != "Europe/Paris"):
+            raise ValueError("Invalid mode or civil zone")
+        self.mode = mode
+        self.sample_timing = sample_timing
+        if not self.path.exists():
+            self._create(zone, mode)
+        with self._connection() as db:
+            if db.execute("PRAGMA application_id").fetchone()[0] != APP_ID:
+                raise ValueError("Not a laboratory nucleus database")
+            if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                db.execute("PRAGMA journal_mode=WAL")
+            identity = self._get(db, "identity")
+            if not identity or identity[:2] != [zone, mode]:
+                raise ValueError("Different entry configuration")
+            self._entry = identity[2]
+
+    def _create(self, zone, mode):
+        # Publish only a complete file and never replace a file another
+        # process has just created. The lab filesystem must support hard links.
+        with NamedTemporaryFile(prefix=".nucleus-init-", dir=self.path.parent, delete=False) as tmp:
+            temporary = Path(tmp.name)
+        try:
+            db = sqlite3.connect(temporary)
+            try:
+                db.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nPRAGMA application_id={APP_ID};")
+                self._set(db, "identity", [zone, mode, token_hex(16)])
+                db.commit()
+            finally:
+                db.close()
+            try:
+                link(temporary, self.path)
+            except FileExistsError:
+                pass
+        finally:
+            temporary.unlink()
+
+    @contextmanager
+    def _connection(self):
+        db = sqlite3.connect(self.path, isolation_level=None, timeout=10)
+        try:
+            yield db
+        finally:
+            db.close()
+
+    @contextmanager
+    def _tx(self, write=False, *, before_commit=None):
+        with self._connection() as db:
+            t = perf_counter()
+            db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            acquired = perf_counter()
+            try:
+                yield db
+                if before_commit:
+                    before_commit()
+                db.commit()
+            except BaseException:
+                db.rollback()
+                raise
+            finally:
+                if write and self.sample_timing:
+                    self.sample_timing(acquired-t, perf_counter()-acquired)
+
+    @staticmethod
+    def _get(db, key, default=None):
+        row = db.execute("SELECT payload FROM state WHERE key=?", (key,)).fetchone()
+        return json.loads(row[0]) if row else default
+
+    @staticmethod
+    def _set(db, key, value):
+        db.execute("INSERT INTO state VALUES (?,?) ON CONFLICT(key) DO UPDATE SET payload=excluded.payload",
+                   (key, dump(value)))
+
+    def era(self):
+        with self._tx() as db:
+            return self._get(db, "era", 0)
+
+    def _authority(self, db, era):
+        if self._get(db, "era", 0) != era or self._get(db, "factory", False):
+            raise Stale("Unusable authority")
+
+    def ticket(self, changes=()):
+        with self._tx() as db:
+            return Ticket(self._entry, self._get(db, "era", 0), tuple((key, self._dependencies(db, key))
+                          for key in sorted(self._keys(changes))))
+
+    @staticmethod
+    def _keys(changes):
+        keys = set()
+        for p in changes:
+            keys.add(p.key)
+            if p.correction is not None and not p.bridge and p.series.origin in ("direct", "recorder"):
+                keys.update((p.scope, (p.day-timedelta(days=i)).isoformat(), 1) for i in range(3))
+        return keys
+
+    @staticmethod
+    def _dependencies(db, key):
+        day = db.execute("SELECT revision FROM days WHERE (scope,day,bridge)=(?,?,?)", key).fetchone()
+        # Candidates are merged inside the transaction, under their own
+        # correction versions. Their storage expiry is not a dependency.
+        return day[0] if day else 0
+
+    def _check(self, db, ticket, changes):
+        self._authority(db, ticket.era)
+        if ticket.entry != self._entry or self._keys(changes) != {k for k, _ in ticket.dependencies}:
+            raise Stale("Unbound preparation")
+        if any(self._dependencies(db, key) != observed for key, observed in ticket.dependencies):
+            raise Stale("Proof changed after preparation")
+
+    def _domain(self, key):
+        return bounds(date.fromisoformat(key[1]), self.zone)
+
+    def _mark_cut(self, db, key, window, version):
+        """One disjoint revision floor map, not a journal of past candidates."""
+        old = self._get(db, key, ())
+        edges = sorted({*window, *(t for a, b, _ in old for t in (a, b))})
+        result = []
+        cursor = 0
+        for a, b in zip(edges, edges[1:]):
+            while cursor < len(old) and old[cursor][1] <= a:
+                cursor += 1
+            previous = old[cursor][2] if cursor < len(old) and old[cursor][0] <= a else -1
+            floor = max(previous, version if window[0] <= a < window[1] else -1)
+            if floor < 0:
+                continue
+            if result and result[-1][1] == a and result[-1][2] == floor:
+                result[-1] = (result[-1][0], b, floor)
+            else:
+                result.append((a, b, floor))
+        self._set(db, key, result)
+
+    @staticmethod
+    def _cut_key(scope, day, identity):
+        return "cut:" + dump((scope, day.isoformat(), identity))
+
+    def _bridge_cut(self, db, scope, series, c):
+        d = day_at(c.start, self.zone)
+        end = day_at(c.end-1, self.zone)
+        floor = -1
+        while d <= end:
+            for a, b, v in self._get(db, self._cut_key(scope, d, series.key), ()):
+                if overlaps(c.support, ((a, b),)):
+                    floor = max(floor, v)
+            d += timedelta(days=1)
+        return floor
+
+    def _published(self, db, key, anchor):
+        row = db.execute("SELECT revision,payload FROM days WHERE (scope,day,bridge)=(?,?,?)", key).fetchone()
+        if not row:
+            return 0, View(), View(), None, ()
+        raw = json.loads(row[1])
+        parts = [unpack(x, anchor) for x in raw[:4]]
+        return (row[0], View(*parts[:2]), View(*parts[2:]), Fraction(raw[4]) if raw[4] is not None else None,
+                unpack(raw[5], anchor))
+
+    def _apply(self, db, changes):
+        by_day = defaultdict(list)
+        for p in changes:
+            by_day[p.key].append((p, False))
+        if len(by_day) > 64:
+            raise ValueError("Split publication into batches of at most 64 day-scopes")
+        for p in changes:
+            if p.correction is not None and not p.bridge and p.series.origin in ("direct", "recorder"):
+                for i in range(3):
+                    anchor = p.day-timedelta(days=i)
+                    start, end = bounds(anchor, self.zone)
+                    left, right = max(start, p.correction[0]), min(end+DAY+2*HOUR, p.correction[1])
+                    if left < right:
+                        bridge = Change(p.scope, anchor, p.series, (), True, p.version, (left, right))
+                        by_day[bridge.key].append((bridge, True))
+        changed = 0
+        cutoff = self._get(db, "cutoff")
+        for key, patches in sorted(by_day.items()):
+            a, b = self._domain(key)
+            rev, base, local, old_delta, old_curve = self._published(db, key, a)
+            retained = {g.series.key: g for g in (*base.native, *base.alternative,
+                                                  *local.native, *local.alternative, *old_curve)}
+            rows = {k: (v, raw) for k, v, raw in db.execute(
+                "SELECT series,version,payload FROM packets WHERE (scope,day,bridge)=(?,?,?)", key)}
+            candidates = dict(retained)
+            initial_rows = rows.copy()
+            for _, raw in rows.values():
+                if raw:
+                    g, = unpack(json.loads(raw), a)
+                    saved = retained.get(g.series.key)
+                    candidates[g.series.key] = group(g.series, (*saved.cells, *g.cells)) if saved else g
+            dirty = False
+            for p, dependent in patches:
+                if (not p.scope or p.series.role == "period" or type(p.version) is not int or p.version < 0
+                        or (p.series.origin in ("official", "curve", "file", "filecurve") and p.scope != "grid")
+                        or (p.series.role == "comparison" and not p.scope.startswith("comparison:"))
+                        or (p.bridge and p.series.origin not in ("direct", "recorder"))):
+                    raise ValueError("Invalid input domain")
+                if not p.cells and p.correction is None:
+                    continue
+                if p.correction is not None:
+                    left, right = p.correction
+                    if not a <= left < right <= b + (DAY + 2*HOUR if p.bridge else 0):
+                        raise ValueError("Invalid correction window")
+                for c in p.cells:
+                    if (not a <= c.start < b or
+                            (c.end > b if not p.bridge else not b < c.end <= b + DAY + 2*HOUR)
+                            or (cutoff is not None and c.start < cutoff)
+                            or (p.correction is not None and not left <= c.start < c.end <= right)):
+                        raise ValueError("Proof outside admitted domain")
+                    if p.bridge and p.version < self._bridge_cut(db, p.scope, p.series, c):
+                        raise Stale("Bridge predates a correction on its support")
+                ident = dump(p.series.key)
+                version, _ = rows.get(ident, (0, None))
+                old = candidates.get(p.series.key, Group(p.series, ()))
+                if dependent and not any(overlaps(c.support, (p.correction,)) for c in old.cells):
+                    continue
+                if p.series != old.series:
+                    raise ValueError("Change identity in a new epoch")
+                withdrawal = self._cut_key(p.scope, p.day, ("official", p.series.meter))
+                if p.series.origin in ("official", "curve") and p.cells:
+                    if any(p.version <= v and overlaps(c.support, ((aa, bb),))
+                           for aa, bb, v in self._get(db, withdrawal, ()) for c in p.cells):
+                        raise Stale("Official proof predates a withdrawal on its support")
+                if p.correction is None:
+                    if p.version != version:
+                        raise Stale("Incorrect source revision")
+                    if p.series.origin in ("file", "filecurve") and any(
+                            g.series.origin in ("file", "filecurve", "official", "curve")
+                            and (g.series != p.series or p.series.origin == "file")
+                            for g in candidates.values()):
+                        if all(c in old.cells for c in p.cells):
+                            continue
+                        raise ValueError("Conflicting declaration")
+                    kept = old.cells
+                else:
+                    if p.version <= version:
+                        if p.version == version and tuple(c for c in old.cells
+                                if overlaps(c.support, (p.correction,))) == tuple(sorted(set(p.cells))):
+                            continue
+                        raise Stale("Obsolete correction")
+                    kept = tuple(c for c in old.cells if not overlaps(c.support, (p.correction,)))
+                    if not p.bridge and p.series.origin in ("direct", "recorder"):
+                        self._mark_cut(db, self._cut_key(p.scope, p.day, p.series.key), p.correction, p.version)
+                    if p.series.origin == "direct" and not dependent:
+                        point_key = self._point_key(p.scope, p.series)
+                        point = self._get(db, point_key)
+                        if point and left < point[1] <= right:
+                            point[2] = None  # endpoint no longer a proven starting point
+                            point[4] = "correction"
+                            self._set(db, point_key, point)
+                    # Authoritative retraction of a daily reference also fences
+                    # its official curves for this meter/day, not another meter.
+                    if p.series.origin == "official" and not p.cells:
+                        self._mark_cut(db, withdrawal, p.correction, p.version)
+                        for k, g in tuple(candidates.items()):
+                            if g.series.origin == "curve" and g.series.meter == p.series.meter:
+                                remaining = tuple(c for c in g.cells if not overlaps(c.support, (p.correction,)))
+                                if remaining:
+                                    candidates[k] = Group(g.series, remaining)
+                                else:
+                                    candidates.pop(k)
+                                    curve_id = dump(k)
+                                    rows[curve_id] = (rows.get(curve_id, (0, None))[0], None)
+                fresh = group(p.series, (*kept, *p.cells))
+                if fresh == old and p.correction is None:
+                    continue
+                rows[ident] = (p.version, None)
+                if fresh.cells:
+                    candidates[p.series.key] = fresh
+                else:
+                    candidates.pop(p.series.key, None)
+                dirty = True
+            if not dirty:
+                continue
+            # A bridge is anchored by its starting day and never prices that
+            # civil day. Allow its whole proven support for prefix arbitration.
+            selection_domain = (a, max((c.end for g in candidates.values() for c in g.cells), default=b)) if key[2] else (a, b)
+            ordered = tuple(sorted(candidates.values(), key=lambda g: g.series))
+            selected, comparison = select(ordered, selection_domain, self.mode, bridge=bool(key[2]))
+            other_curve = next((g for g in ordered if g.series.origin == "curve"
+                                and coverage((g,)) == ((a, b),) and g.series.meter
+                                and g.series.meter == selected.meter), None)
+            delta = (selected.kwh - sum(c.kwh for c in other_curve.cells)
+                     if other_curve and selected.native[0].series.origin == "official" else None)
+            curve_comparison = (other_curve,) if delta is not None and other_curve not in selected.alternative else ()
+            chosen = {g.series.key: set(g.cells) for g in (*selected.native, *selected.alternative,
+                                                          *comparison.native, *comparison.alternative,
+                                                          *curve_comparison)}
+            # Only rejected evidence has a temporary payload. After expiry
+            # selected groups alone still reconstruct their original streams.
+            for k, g in candidates.items():
+                ident = dump(k)
+                version = rows.get(ident, (0, None))[0]
+                extra = tuple(c for c in g.cells if c not in chosen.get(k, ()))
+                rows[ident] = (version, dump(pack((Group(g.series, extra),), a)) if extra else None)
+            for ident, (version, raw) in rows.items():
+                previous = initial_rows.get(ident)
+                if version or raw:
+                    if previous != (version, raw):
+                        db.execute("INSERT OR REPLACE INTO packets VALUES (?,?,?,?,?,?)",
+                                   (*key, ident, version, raw))
+                elif previous:
+                    db.execute("DELETE FROM packets WHERE (scope,day,bridge,series)=(?,?,?,?)", (*key, ident))
+            payload = dump([*(pack(g, a) for g in (selected.native, selected.alternative,
+                                                    comparison.native, comparison.alternative)),
+                            str(delta) if delta is not None else None, pack(curve_comparison, a)])
+            if (selected, comparison, delta, curve_comparison) != (base, local, old_delta, old_curve):
+                db.execute("INSERT OR REPLACE INTO days VALUES (?,?,?,?,?)", (*key, rev+1, payload))
+                changed += 1
+        return changed
+
+    def apply(self, changes, ticket, *, before_commit=None):
+        changes = tuple(changes)
+        with self._tx(True, before_commit=before_commit) as db:
+            self._check(db, ticket, changes)
+            return self._apply(db, changes)
+
+    @staticmethod
+    def _point_key(scope, s):
+        return "point:" + dump((scope, s.key))
+
+    def collect(self, observations, *, era, session, continuous=False, max_index_gap=26*HOUR,
+                max_w_gap=300*SECOND, max_kw=100, before_commit=None):
+        """Caller supplies a bounded batch of (scope, Series, Reading, unit[, restored])."""
+        if not session or not 0 < max_index_gap <= 26*HOUR or max_w_gap <= 0 or max_kw <= 0:
+            raise ValueError("Invalid acquisition policy")
+        with self._tx(True, before_commit=before_commit) as db:
+            self._authority(db, era)
+            cutoff = self._get(db, "cutoff")
+            pending = defaultdict(list)
+            for i, (scope, s, observation, unit, *rest) in enumerate(observations):
+                if i >= 512:
+                    raise ValueError("Split collection into smaller batches")
+                if (s.origin != "direct" or s.role == "comparison" or not scope
+                        or type(observation.at) is not int):
+                    raise ValueError("Invalid observation")
+                if (rest and rest[0]) or (cutoff is not None and observation.at < cutoff):
+                    continue
+                if self.mode == "enedis":
+                    continue
+                key = self._point_key(scope, s)
+                saved = self._get(db, key)
+                if saved and observation.at <= saved[1]:
+                    continue
+                kind = s.role if s.role in ("period", "power") else "energy"
+                raw = None if observation.invalidate else observation.value
+                if raw is not None:
+                    if kind == "period":
+                        if unit is not None or raw not in {c for r in REGIMES.values() for c in r.categories}:
+                            raise ValueError("Invalid tariff state")
+                    else:
+                        raw = measure(raw, unit, kind)
+                reading = Reading(observation.at, raw, observation.reset)
+                previous = None
+                if saved and (saved[0] == session or (continuous and kind == "energy")):
+                    previous = Reading(saved[1], Decimal(saved[2]) if saved[2] is not None and kind != "period"
+                                       else saved[2], saved[3])
+                point, span, reason = advance(Source(s.role, s.source, s.source, kind, scope),
+                                              previous, reading, max_w_gap if kind == "power" else max_index_gap, max_kw)
+                self._set(db, key, [session, point.at, str(point.value) if point.value is not None else None,
+                                    point.reset, reason])
+                db.execute("INSERT OR REPLACE INTO detail VALUES (?,?,?,?)",
+                           (reading.at, key, "raw", dump([str(reading.value), reading.reset, reason])))
+                if span:
+                    left, end = span.start, span.end
+                    while left < end:
+                        label = day_at(left, self.zone)
+                        boundary = bounds(label, self.zone)[1]
+                        stop = end if kind == "energy" and span.value else min(end, boundary)
+                        amount = (Fraction(previous.value) * (stop-left) / HOUR if kind == "power"
+                                  else Fraction(span.value))
+                        pending[scope, label, s, stop > boundary].append(cell(
+                            left, stop, amount, quality="estimated" if kind == "power" else "measured",
+                            index=s.role == "energy"))
+                        left = stop
+            changes = []
+            for (scope, label, s, bridge), cells in pending.items():
+                p = Change(scope, label, s, tuple(cells), bridge)
+                version = db.execute("SELECT version FROM packets WHERE (scope,day,bridge,series)=(?,?,?,?)",
+                                     (*p.key, dump(s.key))).fetchone()
+                revision = version[0] if version else 0
+                valid = tuple(c for c in cells if not bridge or revision >= self._bridge_cut(db, scope, s, c))
+                if valid:
+                    changes.append(Change(scope, label, s, valid, bridge, revision))
+            return self._apply(db, changes)
+
+    def checkpoint(self, scope, series):
+        with self._tx() as db:
+            return self._get(db, self._point_key(scope, series))
+
+    def close(self, at, *, era):
+        """Record all dates now civil-closed, without synthesising any readings."""
+        with self._tx(True) as db:
+            self._authority(db, era)
+            label = day_at(at, self.zone).isoformat()
+            if label > self._get(db, "closed_before", ""):
+                self._set(db, "closed_before", label)
+
+    def boundary_needed(self, at, series):
+        with self._tx() as db:
+            catalog = self._catalog(db)
+            if at == bounds(day_at(at, self.zone), self.zone)[0]:
+                return True
+            before, after = catalog.rate(at-1), catalog.rate(at)
+            if series.role == "register":
+                def key(rate):
+                    c = rate.contract
+                    return (c.regime, c.prices.get(series.category)) if c else None
+
+                return key(before) != key(after)
+            return before != after
+
+    def set_contract(self, effective, revision, regime, payload, *, era):
+        validated = Contract.parse(effective, revision, regime, payload)
+        if regime == "tempo" and self.zone.key != "Europe/Paris":
+            raise ValueError("Tempo requires Europe/Paris")
+        with self._tx(True) as db:
+            self._authority(db, era)
+            rows = self._get(db, "contracts", {})
+            history = rows.setdefault(str(effective), [])
+            record = [validated.revision, validated.regime, payload]
+            if history and revision <= history[-1][0]:
+                if record == history[-1]:
+                    return
+                raise Stale("Obsolete catalogue revision")
+            history.append(record)
+            self._set(db, "contracts", rows)
+
+    def set_color(self, day, color, *, era):
+        with self._tx(True) as db:
+            self._authority(db, era)
+            colors = self._get(db, "colors", {})
+            if color is None:
+                colors.pop(day.isoformat(), None)
+            else:
+                colors[day.isoformat()] = color
+            Catalog(self.zone, colors={day: color} if color is not None else {})
+            self._set(db, "colors", colors)
+
+    def _catalog(self, db):
+        contracts = [Contract.parse(int(effective), *history[-1])
+                     for effective, history in self._get(db, "contracts", {}).items()]
+        colors = {date.fromisoformat(d): c for d, c in self._get(db, "colors", {}).items()}
+        return Catalog(self.zone, contracts, colors)
+
+    def live(self, scope, power, at, *, session, period=None, max_age=300*SECOND, prefer_observed=False):
+        with self._tx() as db:
+            def fresh(s):
+                point = self._get(db, self._point_key(scope, s)) if s else None
+                return point[2] if point and point[0] == session and 0 <= at-point[1] <= max_age else None
+
+            watts = fresh(power)
+            return self._catalog(db).live(at, Decimal(watts)*1000 if watts else None, fresh(period),
+                                          prefer_observed=prefer_observed)
+
+    def _report(self, db, scope, day, tariffs, *, open_at=None):
+        key = (scope, day.isoformat(), 0)
+        a, b = self._domain(key)
+        revision, view, local, delta, _ = self._published(db, key, a)
+        closed = key[1] < self._get(db, "closed_before", "")
+        provisional = not closed and open_at is not None and a < open_at <= b and view.support == ((a, open_at),)
+        return Report(view, value(view, tariffs, day=day, general=scope == "grid", valued=scope != "site_load",
+                                  complete=closed and view.support == ((a, b),), provisional=provisional),
+                      revision, (a, b), closed, local,
+                      value(local, tariffs, valued=scope != "site_load") if local.native else None, delta)
+
+    def read(self, scope, day, *, open_at=None):
+        with self._tx() as db:
+            return self._report(db, scope, day, Tariffs(self._catalog(db)), open_at=open_at)
+
+    def prepared_read(self, scope, day):
+        with self._tx() as db:
+            return Prepared(self._entry, self._get(db, "era", 0),
+                            self._report(db, scope, day, Tariffs(self._catalog(db))))
+
+    def deliver(self, prepared, send):
+        """Nonblocking actual handoff, serialised against an erase commit."""
+        with self._tx(True) as db:
+            if prepared.entry != self._entry:
+                raise Stale("Response for a different entry")
+            self._authority(db, prepared.era)
+            send(prepared.report)
+
+    def window(self, scope, start, end):
+        """Project the selected evidence on an exact UTC domain (e.g. 06–06)."""
+        if start >= end:
+            raise ValueError("Empty window")
+        with self._tx() as db:
+            a, b = (day_at(t, self.zone).isoformat() for t in (start, end-1))
+            rows = db.execute("SELECT day,bridge FROM days WHERE scope=? AND day BETWEEN ? AND ? ORDER BY day,bridge",
+                              (scope, a, b)).fetchall()
+            views, bridges = [], []
+            for label, bridge in rows:
+                left, right = bounds(date.fromisoformat(label), self.zone)
+                _, chosen, _, _, _ = self._published(db, (scope, label, bridge), left)
+                if bridge:
+                    bridges.append(chosen)
+                else:
+                    native = []
+                    for g in chosen.native:
+                        cells = []
+                        for c in g.cells:
+                            if start <= c.start and c.end <= end:
+                                cells.append(c)
+                            elif g.series.role == "power" and c.start < end and start < c.end:
+                                aa, bb = max(start, c.start), min(end, c.end)
+                                cells.append(cell(aa, bb, c.kwh*(bb-aa)/(c.end-c.start), quality=c.quality))
+                        if cells:
+                            native.append(Group(g.series, tuple(cells)))
+                    projected = tuple(native)
+                    views.append(View(projected, chosen.alternative if projected == chosen.native else ()))
+            used = coverage(g for v in views for g in v.native)
+            for bridge in bridges:
+                cells = tuple(Group(g.series, tuple(c for c in g.cells if start <= c.start and c.end <= end
+                                                    and not overlaps(c.support, used))) for g in bridge.native)
+                addition = View(tuple(g for g in cells if g.cells))
+                if addition.native:
+                    if addition.native == bridge.native:
+                        addition = bridge
+                    views.append(addition)
+                    used = union((*used, *addition.support))
+            tariffs = Tariffs(self._catalog(db))
+            return tuple((v, value(v, tariffs, valued=scope != "site_load")) for v in views if v.native)
+
+    def add_half_detail(self, at, key, amount, *, era):
+        """Optional already-derived detail only; not a financial input."""
+        with self._tx(True) as db:
+            self._authority(db, era)
+            if at % HALF or at < self._get(db, "cutoff", at):
+                raise ValueError("Invalid graph detail")
+            db.execute("INSERT OR REPLACE INTO detail VALUES (?,?,?,?)", (at, key, "half", str(Fraction(amount))))
+
+    def purge(self, now, *, era, before_commit=None, limit=1024):
+        """Drop bounded temporary batches; does not write days or read tariffs."""
+        if not 0 < limit <= 4096:
+            raise ValueError("Invalid purge bound")
+        with self._tx(True, before_commit=before_commit) as db:
+            self._authority(db, era)
+            candidates_before = day_at(now-90*DAY, self.zone).isoformat()
+            packets = db.execute("SELECT scope,day,bridge,series,version FROM packets"
+                                 " WHERE day<? AND payload IS NOT NULL ORDER BY day LIMIT ?",
+                                 (candidates_before, limit)).fetchall()
+            for *key, version in packets:
+                if version:
+                    db.execute("UPDATE packets SET payload=NULL WHERE (scope,day,bridge,series)=(?,?,?,?)", key)
+                else:
+                    db.execute("DELETE FROM packets WHERE (scope,day,bridge,series)=(?,?,?,?)", key)
+            n = len(packets)
+            for kind, days in (("raw", 3), ("half", 90)):
+                n += db.execute("DELETE FROM detail WHERE (at,series,kind) IN (SELECT at,series,kind "
+                                "FROM detail WHERE at<? AND kind=? ORDER BY at LIMIT ?)",
+                                (now-days*DAY, kind, limit)).rowcount
+            return n
+
+    def simulate_erase(self, cutoff, *, era, factory=False, before_commit=None):
+        with self._tx(True, before_commit=before_commit) as db:
+            self._authority(db, era)
+            for table in ("days", "packets", "detail", "jobs"):
+                db.execute(f"DELETE FROM {table}")
+            db.execute("DELETE FROM state WHERE key LIKE 'point:%'")
+            db.execute("DELETE FROM state WHERE key LIKE 'cut:%'")
+            self._set(db, "cutoff", max(cutoff, self._get(db, "cutoff", cutoff)))
+            self._set(db, "era", era+1)
+            if factory:
+                self._set(db, "factory", True)
+
+    def factory_pending(self):
+        with self._tx() as db:
+            return self._get(db, "factory", False)
