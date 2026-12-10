@@ -195,8 +195,9 @@ async def test_payment_binding_survives_reload_and_renders_in_ha(setup_ha, monke
     def seed():
         start = TODAY-timedelta(days=14)
         epoch = runtime.epochs["energy"]
-        with runtime.store.transaction() as db:
-            db.execute("UPDATE epochs SET opened=? WHERE id=?", (bounds(start, runtime.store.zone)[0], epoch))
+        if not hasattr(runtime.store, "application_id"):
+            with runtime.store.transaction() as db:
+                db.execute("UPDATE epochs SET opened=? WHERE id=?", (bounds(start, runtime.store.zone)[0], epoch))
         for i in range(14):
             assert import_day(runtime.store, epoch, start+timedelta(days=i), [(None, None, "0")])
         runtime.store.maintain(runtime.now())

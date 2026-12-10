@@ -162,6 +162,9 @@ def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False, *, unt
             stats = statistics_during_period(
                 hass, instant(start - HOUR), instant(end), ids, "hour", {"energy": unit}, {"sum", "state", "last_reset"},
             ).get(source.entity, ())
+            current = get_metadata(hass, statistic_ids=ids)
+            if statistics_unit(current, source.entity) != unit or current[source.entity][0] != meta[source.entity][0]:
+                raise ValueError("Statistic identity or unit changed during recovery")
             spans = tuple(statistical_spans(stats, unit, start, end, policy.max_kw, since, check_reset=True))
             if spans:
                 results["statistics"] = spans

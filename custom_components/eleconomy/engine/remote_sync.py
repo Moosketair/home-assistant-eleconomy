@@ -1,5 +1,6 @@
 """Persisted request reservation and idempotent application of daily revisions."""
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -76,9 +77,9 @@ class RemoteLedger:
                 state["queued"] = kind
                 self._write(db, state)
 
-    def reserve(self, now, kind=None):
+    def reserve(self, now, kind=None, *, _db=None):
         today = day_at(now, TEMPO_ZONE)
-        with self.store.transaction() as db:
+        with (self.store.transaction() if _db is None else nullcontext(_db)) as db:
             state = self._read(db)
             if now < state.get("next", 0) or state.get("error") in ("reauth", "forbidden"):
                 return None
@@ -137,7 +138,7 @@ class RemoteLedger:
                 return None
             serial = state.get("serial", 0) + 1
             request = [str(start), str(end), backfill, kind]
-            state.update(serial=serial, next=now+interval, attempted=now, request=request, operation=kind)
+            state.update(serial=serial, next=now+interval, interval=interval, attempted=now, request=request, operation=kind)
             if routine and not backfill and kind in ("daily", "curve"):
                 state["recent_kind"] = kind
             self._write(db, state)
@@ -243,8 +244,8 @@ class RemoteLedger:
             self._write(db, state)
             return True
 
-    def fail(self, window, code, now, retry_after=None):
-        with self.store.transaction() as db:
+    def fail(self, window, code, now, retry_after=None, *, _db=None):
+        with (self.store.transaction() if _db is None else nullcontext(_db)) as db:
             state = self._read(db)
             if not self._active(state, window):
                 return

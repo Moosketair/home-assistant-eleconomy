@@ -5,6 +5,7 @@ export type Metric = "kwh" | "total" | "energy";
 export type Decimal = string | number | null | undefined;
 export type Segment = { key: string; ratio: number; value: Decimal };
 export interface Row {
+  trans_civil?: {kwh: Decimal; energy: Decimal}[];
   label?: string; day?: string; at?: number; kwh?: Decimal; total?: Decimal; energy?: Decimal;
   subscription?: Decimal; status?: string; energy_status?: string; kwh_status?: string; quality?: string;
   open?: boolean; through?: number|null; closed_total?: Decimal; includes_today?: boolean; estimated?: boolean;
@@ -14,6 +15,7 @@ export interface Row {
   priced_kwh?:Decimal; unpriced_kwh?:Decimal; index_difference_kwh?:Decimal; index_status?:string;
   energy_complete_days?: number; subscription_complete_days?: number; subscription_complete?: boolean;
   tariff_conflict?: unknown; tariff_conflict_days?: number; pending_days?: number;
+  partition_excess_kwh?: Decimal; estimated_energy?: Decimal;
   categories_kwh?: Record<string, Decimal>; category_cost?: Record<string, Decimal>;
   segments?: Partial<Record<Metric, Segment[]>>;
 }
@@ -28,7 +30,13 @@ export interface Context {
   mode?: "local"|"hybrid"|"enedis";
   rate_status?: "manual"|"available"|"unavailable"|"refused";
   history_status?: string | null; history_attention?: number;
+  imports?: ImportProgress[];
   thresholds: {absolute: Decimal; relative: Decimal; minimum: Decimal; consecutive: number};
+}
+export interface ImportProgress {
+  kind: "recorder"|"enedis"|"file"; phase: string; status: string;
+  cursor: number; total: number|null; published: number; issues: number; percent: number|null;
+  complete_days?: number; partial_days?: number; missing_days?: number; source_count?: number;
 }
 export interface Curve {
   origin:string; curve_quality:string; value:Decimal; coverage:number; complete:boolean;
@@ -48,6 +56,7 @@ export interface Contract {
 }
 export interface Live {
   power: Power | null;
+  today?: Row;
   tariff: {
     day: string; as_of: number; regime: string|null; category: string|null; price_eur_per_kwh: Decimal;
     eur_per_hour: Decimal; next_at: number|null; next_category: string|null; tempo_today: string|null;

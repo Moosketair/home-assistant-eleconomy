@@ -6,7 +6,7 @@ import re
 
 from homeassistant.helpers import entity_registry as er
 
-from .engine.model import REGIMES, Reading, Source, kind, measure, stamp
+from .engine.model import MAX_COMPARISONS, MAX_EQUIPMENT, REGIMES, Reading, Source, kind, measure, stamp
 
 DOMAIN = "eleconomy"
 
@@ -93,7 +93,7 @@ def source_config(hass, data: dict) -> list[dict]:
         add(data["power"], "power", ("power",), source_regime="base")
     for role, name in (("comparison", "comparisons"), ("equipment", "equipment")):
         entities = data.get(name, [])
-        if len(entities) > (12 if role == "comparison" else 64):
+        if len(entities) > (MAX_COMPARISONS if role == "comparison" else MAX_EQUIPMENT):
             raise ValueError("too_many")
         for entity in entities:
             # Archive distinct physical equipment channels instead of summing aliases/parents.

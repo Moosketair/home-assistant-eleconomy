@@ -103,8 +103,15 @@ export class Panel extends LitElement {
     window.addEventListener("location-changed", this.onRoute);
     this.onRoute();
     this.poll.start(30,120,() => void this.fetchLive(true),() => void this.fetchPage(true),change=>{
+      if (change.kind==="cut" && (!this.context || this.context.entry_id===change.entry_id)) {
+        this.reads.clear();
+        this.resetDetails();
+        void this.fetchPage();
+        return;
+      }
       if (!this.visible() || this.context?.entry_id!==change.entry_id) return;
       if (change.kind==="live") void this.fetchLive(true,false);
+      else if (change.kind==="import") void this.reads.load("context",ui("context"),true);
       else if (this.active!=="contrat" || change.kind==="plan") void this.fetchPage(true,change.kind==="plan");
     },()=>this.requestUpdate());
     this.poll.sync(this.hass);
@@ -172,7 +179,7 @@ export class Panel extends LitElement {
   private async fetchLive(refresh = false, curve = true) {
     if (!this.visible() || !this.context) return;
     if (!(this.active === "contrat" || this.active === "fiabilite"
-      || (this.active === "resume" && this.prefs.summary.some(b => b === "power" || b === "tariff")))) return;
+      || (this.active === "resume" && this.prefs.summary.some(b => b === "power" || b === "tariff" || b === "today")))) return;
     const {entry_id} = this.context;
     void this.reads.load("live",ui("live",{entry_id}),refresh);
     if (curve && this.active === "resume" && this.prefs.summary.includes("power") && this.context.recorder_ok)
@@ -298,7 +305,7 @@ export class Panel extends LitElement {
       ${c.recorder_ok && ["loading","error"].includes(samples.state) ? wait(samples,l,() => nothing) : nothing}`;
     } else if (b === "tariff") body = wait(live,l,v => tariff(v,l,c.zone,undefined,this.prefs.indicators));
     else if (b === "today" || b === "month" || b === "year") body = wait(d,l,v => html`
-      ${observedBill(v.observed[b],l,c.zone,b!=="today")}
+      ${observedBill(b==="today"?(live.data?.today??v.observed.today):v.observed[b],l,c.zone,b!=="today")}
       ${wait(this.reads.read<Comparison>(`compare-${b}`),l,cmp=>comparisonView(cmp,l,c.zone,this.prefs.indicators))}`);
     else if (b === "yesterday") body = wait(this.reads.read<Timeline>("last7"),l,v => financeRow(v.bars.at(-2) ?? {},l));
     else if (b === "history") body = html`${this.graphTools()}${wait(this.reads.read<Timeline>("last7"),l,v => this.timeline(v))}`;
@@ -343,7 +350,12 @@ export class Panel extends LitElement {
       running:this.t("En cours","Running"),paused:this.t("En pause","Paused"),
       failed:this.t("Interrompu : relancez depuis les options","Failed: restart in options"),
       complete:this.t("Terminé","Finished"),
-    } as Record<string,string>)[status];
+      active:this.t("En cours","Running"),
+      interrupted:this.t("Interrompu : relancez depuis les options","Interrupted: restart in options"),
+      cancelled:this.t("Annulé","Cancelled"),
+      success:this.t("Terminé","Finished"),
+      partial:this.t("Terminé avec des données partielles","Finished with partial data"),
+    } as Record<string,string>)[status] ?? missing(this.l);
   }
   private historyDetails(rows:Record<string,HistorySource>, c:Context) {
     const l=this.l, reasons:Record<string,string>={
@@ -550,7 +562,7 @@ export class Panel extends LitElement {
       });
       if (generation!==this.importGeneration || !this.visible()) return;
       const result=await api.callApi<ImportResult>("POST","eleconomy/history_import",{
-        entry:c.entry_id,csv:encoded,meter,attested:true,...(receipt?{receipt}:{}),
+         entry:c.entry_id,csv:encoded,meter,attested:true,correct:input.has("correct"),...(receipt?{receipt}:{}),
         ...(/^historique_conso_\d{14}_\d{4}-\d{2}-\d{2}\.csv$/.test(file.name)?{filename:file.name}:{}),
       });
       if (generation!==this.importGeneration) return;
@@ -590,8 +602,11 @@ export class Panel extends LitElement {
           <label>${this.t("Fichier CSV","CSV file")} <input name="file" type="file" accept=".csv,text/csv" required></label>
           <label>${this.t("PRM du compteur","Meter ID (PRM)")} <input name="meter" type="password" inputmode="numeric"
             autocomplete="off" maxlength="14" pattern="[0-9]{14}" required></label></div>
-          <label><input name="attested" type="checkbox" required>
-            ${this.t("J’atteste que ce fichier décrit le soutirage de ce compteur.","I confirm this file describes grid import for this meter.")}</label>
+           <label><input name="attested" type="checkbox" required>
+             ${this.t("J’atteste que ce fichier décrit le soutirage de ce compteur.","I confirm this file describes grid import for this meter.")}</label>
+           <label><input name="correct" type="checkbox">
+             ${this.t("Autoriser la correction des jours déjà importés depuis un fichier du même type.",
+               "Allow correction of days already imported from the same file type.")}</label>
           <div class="tools"><button type="submit" value="preview">${this.t("Analyser sans écrire","Preview without writing")}</button>
             <button type="button" @click=${()=>this.cancelImport()}>${this.t("Fermer","Close")}</button></div>
         </fieldset>
@@ -1220,6 +1235,39 @@ export class Panel extends LitElement {
       }));
   }
   private syncingRemote=false;
+  private importProgress(c:Context) {
+    const kinds={recorder:this.t("Home Assistant", "Home Assistant"),
+      enedis:this.t("Enedis", "Enedis"), file:this.t("Fichier", "File")};
+    const phases:Record<string,string>={
+      verify:this.t("Vérification des sources","Checking sources"),
+      recover:this.t("Récupération","Retrieving data"),
+      validate:this.t("Validation","Validating"),
+      publish:this.t("Publication","Publishing"),
+      costs:this.t("Vérification des bilans et coûts","Checking balances and costs"),
+      final:this.t("Vérification finale","Final checks"),
+    };
+    const status:Record<string,string>={
+      success:this.t("Terminé","Finished"), partial:this.t("Terminé avec des données partielles","Finished with partial data"),
+      interrupted:this.t("Interrompu · reprise possible","Interrupted · can resume"),
+      cancelled:this.t("Annulé","Cancelled"), failed:this.t("Échec","Failed"),
+    };
+    return (c.imports??[]).map(job=>html`<section class="callout" role="status">
+      <strong>${this.t("Import","Import")} · ${kinds[job.kind]}</strong>
+      · ${status[job.status]??phases[job.phase]}
+      ${job.status==="active" || job.status==="interrupted" ? html`·
+        ${job.total==null ? html`<progress aria-label=${phases[job.phase]}></progress>` :
+          html`<progress max="100" value=${job.percent??0} aria-label=${phases[job.phase]}></progress>
+          ${job.percent??0} %`}
+        ${job.cursor} ${this.t("traités","processed")}${job.total==null?"":` / ${job.total}`}
+      ` : nothing}
+      ${job.complete_days==null ? nothing : html`· ${job.complete_days} ${this.t("complets","complete")},
+        ${job.partial_days} ${this.t("partiels","partial")}, ${job.missing_days} ${this.t("absents","missing")}
+        · ${job.source_count} ${this.t("sources","sources")}`}
+      ${job.issues ? html`· ${job.issues} ${this.t("unités à vérifier","units to review")}` : nothing}
+      ${this.active==="fiabilite"?nothing:html`· <a href=${tabPath("fiabilite")} @click=${(e:MouseEvent)=>this.goto(e,"fiabilite")}>
+        ${this.t("Fiabilité","Reliability")}</a>`}
+    </section>`);
+  }
   protected render() {
     const l=this.l;
     const context=this.reads.read<Context>("context");
@@ -1237,8 +1285,9 @@ export class Panel extends LitElement {
       </header>
       <nav aria-label="Eleconomy">${tabs.map((key,i)=>html`<a href=${tabPath(key)} aria-current=${key===tab?"page":"false"} @click=${(e:MouseEvent)=>this.goto(e,key)}>
         ${icon(tabIcons[i])}<span>${tabsText(i,l)}</span></a>`)}</nav>
-       ${wait(context,l,c=>tab==="resume"?this.summary(c):tab==="historique"?html`${this.history(c)}${this.fileImport(c)}`:
-         tab==="equipements"?this.equipment(c):tab==="contrat"?this.contract(c):this.reliability(c))}
+        ${wait(context,l,c=>html`${this.importProgress(c)}
+          ${tab==="resume"?this.summary(c):tab==="historique"?html`${this.history(c)}${this.fileImport(c)}`:
+          tab==="equipements"?this.equipment(c):tab==="contrat"?this.contract(c):this.reliability(c)}`)}
     </main>`;
   }
   static styles = [common,analysisStyles,css`

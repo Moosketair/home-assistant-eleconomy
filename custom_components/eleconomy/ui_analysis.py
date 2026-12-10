@@ -8,7 +8,7 @@ from fractions import Fraction
 from io import StringIO
 
 from .engine.evidence import catalog_from
-from .engine.finance import day_cost, days, rounded
+from .engine.finance import days, rounded
 from .engine.model import HALF, HOUR, bounds, day_at, instant
 from .engine.remote_sync import GATEWAYS
 from .engine.tariffs import ONE_DAY
@@ -29,10 +29,7 @@ def _month(day, offset):
 def _rows(finance, db, catalog, scope, start, end, today, now):
     rows = finance.rows(db, catalog, scope, start, end)
     if start <= today < end:
-        rows[(today-start).days] = day_cost(
-            db, catalog, today, scope, equipment=scope.startswith("equipment:"),
-            source_day=finance.store.day(today, scope, db=db), open_at=now,
-        )
+        rows[(today-start).days] = finance.day_row(db, catalog, scope, today, open_at=now)
     return rows
 
 
@@ -146,15 +143,21 @@ def background(finance, scope, now):
                 continue
             curve = report.get("curve")
             if curve and curve["origin"] != "file" and curve["curve_quality"] in ("measured", "corrected"):
-                points, detailed, _ = curve_detail(db, day, curve)
+                if hasattr(store, "curve_view"):
+                    detail = store.curve_view(db, catalog, day, scope)
+                    detailed = detail["detail_retained"]
+                    points = [(p["start"], p["end"], p["kwh"]) for p in detail["intervals"]]
+                else:
+                    legacy, detailed, _ = curve_detail(db, day, curve)
+                    points = [(p.start, p.end, p.kwh) for p in legacy]
                 night_start = bounds(day, store.zone)[0]
                 night_end = bounds(day, store.zone, hour=5)[0]
-                night = [p for p in points if night_start <= p.start < p.end <= night_end]
-                if (detailed and night and all(p.kwh > 0 for p in night)
-                        and sum(p.end-p.start for p in night) == night_end-night_start):
+                night = [(kwh, b-a) for a, b, kwh in points if night_start <= a < b <= night_end]
+                if (detailed and night and all(kwh > 0 for kwh, _ in night)
+                        and sum(length for _, length in night) == night_end-night_start):
                     remote_nights += 1
                     nights += 1
-                    samples.extend((Fraction(p.kwh)*HOUR/(p.end-p.start), p.end-p.start) for p in night)
+                    samples.extend((Fraction(kwh)*HOUR/length, length) for kwh, length in night)
                     continue
             if report["total"]["quality"] == "consolidated":
                 # The estimate can use an attested local profile, but that
@@ -199,6 +202,8 @@ def background(finance, scope, now):
 
 
 def _temperature(store, db, scope, day):
+    if hasattr(store, "temperature"):
+        return store.temperature(db, day)
     report = store.day(day, scope, db=db)
     if report and not report["pending"]:
         a, b = bounds(day, store.zone)
@@ -229,10 +234,14 @@ def calendar_month(finance, scope, start, now, equipment, budget_goal=None):
             for asset in equipment:
                 rows = finance.rows(db, catalog, asset, start, closed_end)
                 stat = _summary(rows)
+                if hasattr(finance, "include_trans_civil"):
+                    stat = finance.include_trans_civil(db, catalog, asset, start, closed_end, stat)
                 if stat["kwh_status"] in ("complete", "estimated"):
                     devices[asset] = stat
         ranked = sorted(devices, key=lambda a: (-devices[a]["kwh"], a))[:5]
         summary = _summary(observed)
+        if hasattr(finance, "include_trans_civil"):
+            summary = finance.include_trans_civil(db, catalog, scope, start, observed_end, summary, now=now)
         budget = Fraction(Decimal(budget_goal)) if budget_goal is not None and start <= today < end else None
         return {"start": str(start), "end": str(end), "month_closed": end <= today, "days": bars, "summary": summary,
                 "devices": {key: devices[key] for key in ranked}, "device_end": str(closed_end),
@@ -255,7 +264,8 @@ def calendar_detail(finance, scope, day, now, equipment):
         report = store.day(day, scope, db=db)
         return {"row": row, "devices": devices, "outdoor_c": _temperature(store, db, scope, day),
                 "bars": _half_hours(store, db, catalog, scope, day, report, now),
-                "curve": curve_view(db, catalog, day, report)}
+                "curve": store.curve_view(db, catalog, day, scope) if hasattr(store, "curve_view")
+                else curve_view(db, catalog, day, report)}
 
 
 def _csv_text(value):

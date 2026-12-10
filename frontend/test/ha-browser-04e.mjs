@@ -85,7 +85,7 @@ try {
     buffer:Buffer.from("Date;Valeur (en kWh)\n04/12/2026;8,25\n09/12/2026;99\n"),
   });
   await upload.locator('input[name="meter"]').fill(meter);
-  await upload.locator('input[type="checkbox"]').check();
+  await upload.locator('input[name="attested"]').check();
   await upload.getByRole("button",{name:"Analyser sans écrire"}).click();
   await upload.getByRole("heading",{name:"Aperçu de l’import"}).waitFor();
   await upload.getByText("fixture-synthetique.csv",{exact:true}).waitFor();
@@ -97,13 +97,13 @@ try {
   assert.match(await upload.locator(".import-result").textContent(),/Données importées\s*1 jour.*Jours en conflit \(ignorés\)\s*1/s);
   await capture("06-resultat-import",upload);
   await page.setViewportSize({width:1280,height:940});
-  await panel.getByRole("link",{name:"Fiabilité",exact:true}).click();
+  await panel.locator("nav").getByRole("link",{name:"Fiabilité",exact:true}).click();
   const gateway=panel.locator(".tile").filter({hasText:"MyElectricalData V2"}).filter({hasText:"Expérimental"});
   await gateway.waitFor();
   assert.equal(await gateway.locator("details").getAttribute("open"),null);
   await gateway.getByText("Dernière lecture réussie",{exact:true}).waitFor();
   await capture("07-fiabilite",gateway.getByRole("heading").first());
-  await panel.getByRole("link",{name:"Contrat et budget",exact:true}).click();
+  await panel.locator("nav").getByRole("link",{name:"Contrat et budget",exact:true}).click();
   const tech=panel.locator(".tile").filter({hasText:"Informations techniques Enedis"});
   await tech.getByText(/22\s+h\s+00.*06\s+h\s+00/).waitFor();
   assert.match(await tech.textContent(),/à confirmer/);

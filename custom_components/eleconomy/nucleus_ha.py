@@ -1,0 +1,821 @@
+"""HA storage and wire projections over the single nucleus reference."""
+
+from contextlib import contextmanager
+from dataclasses import asdict, replace
+from datetime import date, timedelta
+from decimal import Decimal
+from fractions import Fraction
+from itertools import islice
+import json
+from os.path import lexists
+from pathlib import Path
+from secrets import token_hex
+import sqlite3
+from stat import S_ISREG
+from threading import Condition
+
+from .engine.evidence import catalog_from
+from .engine.finance import Finance, days
+from .engine.model import HALF, HOUR, TEMPO_ZONE, Reading, Source, advance, bounds, day_at, instant
+from .engine.schema import CREATE_SCHEMA
+from .nucleus.proofs import Group, Series, View, cell, coverage, duration, group, local_views, overlaps, union, unpack
+from .nucleus.imports import Imports
+from .nucleus.store import Change, Store, dump
+from .nucleus.valuation import Tariffs, value
+
+CATALOG_TABLES = frozenset({"contracts", "contract_revisions", "tempo_revisions", "finance_commands"})
+CATALOG_DDL = tuple(sql for sql in CREATE_SCHEMA if sql.split()[2] in CATALOG_TABLES | {"tariff_heads"})
+
+
+class TransitionRequired(ValueError):
+    """Do not open, repair or replace an older database."""
+
+
+def _scope(scope):
+    return "grid" if scope == "grid_import" else scope
+
+
+def _quantity(value):
+    return None if value is None else Decimal(value.numerator) / Decimal(value.denominator)
+
+
+def _source_scope(src):
+    return src["role"] if src["role"].startswith("comparison:") else _scope(src["scope"])
+
+
+def _origin(series):
+    return {
+        "direct": "live", "official": series.source, "curve": series.source + "_curve",
+        "file": "file_daily", "filecurve": "file_curve",
+    }.get(series.origin, series.origin)
+
+
+def _asset(view):
+    if not view.native:
+        return None
+    sources = {part.series for part in view.native}
+    series = view.native[0].series
+    origins = {_origin(s) for s in sources}
+    epoch = series.epoch if len({s.epoch for s in sources}) == 1 and series.epoch else None
+    stat = sum(duration(c.support) for g in view.native for c in g.cells if c.quality == "statistical")
+    power = series.role == "power"
+    quality = ("estimated_power" if power else "consolidated" if series.origin == "official"
+               else "declared" if series.origin.startswith("file") else "recorder_unverified"
+               if stat == duration(view.support) else "mixed" if stat else "measured")
+    return {
+        "value": str(_quantity(view.kwh)), "epoch": epoch, "origin": next(iter(origins)) if len(origins) == 1 else "mixed",
+        "kind": "power" if power else "energy", "quality": quality, "role": series.role,
+        "category": series.category or None,
+        "coverage": duration(view.support)-stat, "statistical_coverage": stat,
+        "direct_coverage": sum(duration(c.support) for g in view.native if g.series.origin == "direct"
+                               and not power for c in g.cells),
+        "ranges": view.support[:64], "ranges_truncated": len(view.support) > 64,
+    }
+
+
+class HAStore(Store):
+    """Five nucleus tables and the four existing catalogue-only metadata tables."""
+
+    application_id = 0x454C4E33
+    schema = Store.schema + ";\n".join(CATALOG_DDL) + ";\n"
+
+    def __init__(self, path, *, entry_id, zone, mode, policy, thresholds):
+        self.pending_path = Path(path)
+        self.entry_id = entry_id
+        self.policy, self.thresholds = policy, thresholds
+        self._options = zone, mode
+        from zoneinfo import ZoneInfo
+
+        self.zone, self.mode = ZoneInfo(zone), mode
+        self.epochs_by_id = {}
+        self.session = token_hex(16)
+        # HA's live collector and import executors share this store. SQLite's
+        # busy retry alone can starve a waiting import under steady reports.
+        self._writer_order = Condition()
+        self._writer_next = self._writer_serving = 0
+
+    @contextmanager
+    def _tx(self, write=False, *, before_commit=None, commit_guard=None):
+        if not write:
+            with super()._tx(before_commit=before_commit, commit_guard=commit_guard) as db:
+                yield db
+            return
+        order = self._writer_order
+        with order:
+            turn = self._writer_next
+            self._writer_next += 1
+            order.wait_for(lambda: turn == self._writer_serving)
+        try:
+            with super()._tx(True, before_commit=before_commit, commit_guard=commit_guard) as db:
+                yield db
+        finally:
+            with order:
+                self._writer_serving += 1
+                order.notify_all()
+
+    def initialize(self, _day=None):
+        old = str(self.pending_path).removesuffix(".nucleus.sqlite") + ".sqlite"
+        if any(lexists(old+suffix) for suffix in ("", "-wal", "-shm", "-journal")):
+            raise TransitionRequired("Eleconomy v10 history is preserved; reconstruction requires N4")
+        if lexists(self.pending_path):
+            st = self.pending_path.lstat()
+            if not S_ISREG(st.st_mode) or st.st_nlink != 1:
+                raise TransitionRequired("Aliased Eleconomy database preserved")
+            with self.pending_path.open("rb") as db_file:
+                header = db_file.read(100)
+            if header[:16] != b"SQLite format 3\0" or int.from_bytes(header[68:72]) != self.application_id:
+                raise TransitionRequired("Foreign Eleconomy database preserved; reconstruction requires N4")
+            for suffix in ("-wal", "-shm", "-journal"):
+                sidecar = Path(str(self.pending_path)+suffix)
+                if lexists(sidecar):
+                    meta = sidecar.lstat()
+                    if not S_ISREG(meta.st_mode) or meta.st_nlink != 1:
+                        raise TransitionRequired("Aliased Eleconomy SQLite sidecar preserved")
+            # The owner is planted in the initial rollback-journalled file and
+            # never changes. Preflight can read it without creating sidecars.
+            try:
+                with self._owner_connection() as db:
+                    if self._get(db, "owner") != self.entry_id:
+                        raise TransitionRequired("Eleconomy database belongs to another entry; file preserved")
+            except sqlite3.Error:
+                raise TransitionRequired("Unrecognized Eleconomy database owner; file preserved") from None
+        elif any(lexists(str(self.pending_path)+suffix) for suffix in ("-wal", "-shm", "-journal")):
+            raise TransitionRequired("Eleconomy SQLite sidecars exist without their database; files preserved")
+        self.pending_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        super().__init__(self.pending_path, zone=self._options[0], mode=self._options[1], reconfigure_mode=True,
+                         owner=self.entry_id)
+
+    @contextmanager
+    def _owner_connection(self):
+        db = sqlite3.connect(self.pending_path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)
+        try:
+            yield db
+        finally:
+            db.close()
+
+    def initial_history(self, today, depth):
+        with self._tx(True) as db:
+            request = self._get(db, "initial_history")
+            if request is None:
+                request = {"id": "initial-recorder", "first": str(today-timedelta(days=depth)),
+                           "end": str(today), "range": "initial"}
+                self._set(db, "initial_history", request)
+            return request
+
+    @contextmanager
+    def transaction(self, *, write=True):
+        with self._tx(write) as db:
+            yield db
+
+    def _catalog(self, db):
+        return catalog_from(db, self.zone)
+
+    @staticmethod
+    def _catalog_stamp(db):
+        return (db.execute("SELECT count(*) FROM contract_revisions").fetchone()[0],
+                db.execute("SELECT count(*) FROM tempo_revisions").fetchone()[0])
+
+    _setting = staticmethod(Store._get)
+
+    def configure(self, sources, now, history_by_role, confirmation, confirmed_at, blocked, proofs):
+        with self._tx(True) as db:
+            old = self._get(db, "active_sources", {})
+            saved = self._get(db, "sources", {})
+            first = not self._get(db, "configured")
+            n = max(map(int, saved), default=0)
+            active = {}
+            for source in sources:
+                role = source.role
+                src = asdict(source)
+                previous = saved.get(str(old.get(role)))
+                proof = proofs.get(role)
+                remote_relay = (previous is not None and previous.get("opened_local") and self.mode == "hybrid"
+                                and (role in ("energy", "power") or role.startswith("tariff:")))
+                same = previous is not None and previous["source"] == src and not remote_relay
+                suspended = previous.get("suspended") if previous else None
+                fresh = (previous and confirmation and previous.get("confirmation") != confirmation
+                         and suspended is not None and confirmed_at.get(role, -1) > suspended)
+                if same and (role in blocked or
+                             suspended is not None and not fresh or
+                             suspended is None and (proof is None or previous.get("proof") == proof)):
+                    record = previous
+                    if suspended is None and role not in blocked:
+                        record["confirmation"] = confirmation
+                else:
+                    n += 1
+                    record = {"epoch": n, "source": src, "opened": now, "proof": proof,
+                              "confirmation": confirmation,
+                              "opened_local": self.mode == "local",
+                              "prior_role": not first}
+                    revoked = [r["suspended"] for r in saved.values()
+                               if r["source"]["entity"] == source.entity and "suspended" in r]
+                    if revoked and (not confirmation or confirmed_at.get(role, -1) <= max(revoked)):
+                        record["suspended"] = max(revoked)
+                    saved[str(n)] = record
+                active[role] = record["epoch"]
+                if role in blocked:
+                    record["suspended"] = max(record.get("suspended", 0), blocked[role])
+            for role, epoch in old.items():
+                if active.get(role) != epoch:
+                    saved[str(epoch)]["closed"] = now
+            self._set(db, "sources", saved)
+            self._set(db, "active_sources", active)
+            self._set(db, "configured", True)
+            self.epochs_by_id = {int(key): row for key, row in saved.items()}
+            return active
+
+    def series(self, epoch, origin="direct"):
+        src = self.epochs_by_id[epoch]["source"]
+        role = src["role"]
+        category = role.partition(":")[2] if role.startswith("tariff:") else ""
+        if category and category != "base":
+            kind = "register"
+        elif role.startswith("comparison:") and src["kind"] == "energy":
+            # Separate scope, kept for comparison only at presentation.
+            kind = "energy"
+        else:
+            kind = src["kind"]
+        meter = self.epochs_by_id[epoch].get("meter", "local" if role in ("energy", "power") or category else "")
+        # A redundant Base register cannot replace or count alongside the general.
+        scope = "comparison:base" if category == "base" else _source_scope(src)
+        return scope, Series(role, epoch, origin, kind, category if kind == "register" else "",
+                             meter, calendar=kind != "register")
+
+    def suspensions(self):
+        with self._tx() as db:
+            rows, active = self._get(db, "sources", {}), self._get(db, "active_sources", {})
+            return {role: rows[str(epoch)]["suspended"] for role, epoch in active.items()
+                    if "suspended" in rows[str(epoch)]}
+
+    def suspended_roles(self):
+        return set(self.suspensions())
+
+    def _gap(self, source):
+        return self.policy.energy_gap if source.kind == "energy" else self.policy.power_gap
+
+    def ingest(self, events):
+        era = self.era()
+        observations = []
+        blocked, temperatures, colors = {}, [], {}
+        for epoch, reading in events:
+            src = self.epochs_by_id[epoch]["source"]
+            if reading.invalidate:
+                blocked[epoch] = reading.at
+            if src["kind"] == "temperature":
+                temperatures.append((epoch, reading))
+                continue
+            if src["regime"] == "tempo" and src["kind"] == "period" and reading.value:
+                colors[day_at(reading.at, TEMPO_ZONE, 6)] = reading.value.partition("_")[0]
+            scope, s = self.series(epoch)
+            unit = {"energy": "kWh", "power": "kW", "period": None}[src["kind"]]
+            observations.append((scope, s, reading, unit))
+        # Bound each publication to at most 64 day-scopes, including bridges.
+        count = sum(self.collect(observations[i:i+16], era=era, session=self.session,
+                                 max_index_gap=self.policy.energy_gap, max_w_gap=self.policy.power_gap,
+                                 max_kw=self.policy.max_kw) for i in range(0, len(observations), 16))
+        if blocked or temperatures or colors:
+            with self._tx(True) as db:
+                self._authority(db, era)
+                if blocked:
+                    rows = self._get(db, "sources")
+                    for epoch, at in blocked.items():
+                        rows[str(epoch)]["suspended"] = at
+                    self._set(db, "sources", rows)
+                for epoch, reading in temperatures:
+                    self._temperature_point(db, epoch, reading)
+                for day, color in colors.items():
+                    Finance._put_color(db, day, color, "sensor")
+        return count
+
+    def _temperature_point(self, db, epoch, reading):
+        key = f"point:temperature:{epoch}"
+        saved = self._get(db, key)
+        if saved and saved[0] == self.session and reading.at <= saved[1]:
+            return
+        previous = (Reading(saved[1], Decimal(saved[2])) if saved and saved[0] == self.session
+                    and saved[2] is not None else None)
+        src = Source(**self.epochs_by_id[epoch]["source"])
+        point, span, _ = advance(src, previous, reading, self.policy.power_gap, self.policy.max_kw)
+        self._set(db, key, [self.session, point.at, str(point.value) if point.value is not None else None])
+        if span:
+            left = span.start
+            while left < span.end:
+                day = day_at(left, self.zone)
+                a, b = bounds(day, self.zone)
+                stop = min(span.end, b)
+                old = db.execute("SELECT payload FROM detail WHERE at=? AND series=? AND kind='temperature'",
+                                 (a, key)).fetchone()
+                old_coverage, old_sum = json.loads(old[0]) if old else (0, "0")
+                db.execute("INSERT OR REPLACE INTO detail VALUES (?,?,?,?)", (
+                    a, key, "temperature", dump([old_coverage+stop-left, str(Decimal(old_sum)+span.value*(stop-left))])))
+                left = stop
+
+    def temperature(self, db, day):
+        a, b = bounds(day, self.zone)
+        matches = [json.loads(row[0]) for row in db.execute(
+            "SELECT payload FROM detail WHERE at=? AND kind='temperature'", (a,))]
+        exact = [str(Decimal(total)/coverage) for coverage, total in matches if coverage == b-a]
+        return exact[0] if len(exact) == 1 else None
+
+    def history_fence(self, epoch, since):
+        record = self.epochs_by_id[epoch]
+        with self._tx() as db:
+            return max(since, self._get(db, "cutoff", 0), record.get("closed", 0),
+                       record.get("opened", 0) if record.get("prior_role") else 0)
+
+    def recorder_changes(self, epoch, day, results, correct=False):
+        with self._tx() as db:
+            return self._recorder_changes(db, epoch, day, results, correct)
+
+    def _recorder_changes(self, db, epoch, day, results, correct):
+        a, b = bounds(day, self.zone)
+        floor = self._get(db, "cutoff", 0)
+        changes = []
+        for origin, spans in results.items():
+            scope, s = self.series(epoch, origin)
+            cells = tuple(cell(p.start, p.end, p.value,
+                               quality="statistical" if origin == "statistics" else
+                               "estimated" if s.role == "power" else "measured",
+                               step=HOUR if origin == "statistics" else 0,
+                               index=origin == "recorder" and s.role == "energy")
+                          for p in spans if max(a, floor) <= p.start < p.end <= b)
+            if not cells:
+                continue
+            change = Change(scope, day, s, cells)
+            version, prior = self.series_cells(db, change)
+            fresh = tuple(c for c in cells if not any(overlaps(c.support, p.support) for p in prior))
+            if fresh:
+                changes.append(replace(change, cells=fresh, version=version))
+            if correct and origin == "statistics":
+                previous = {c.support: c for c in prior}
+                for c in cells:
+                    if c.support in previous and c != previous[c.support]:
+                        version += 1
+                        changes.append(replace(change, cells=(c,), version=version, correction=(c.start, c.end)))
+        return changes
+
+    def series_cells(self, db, change):
+        ident = change.series.key
+        a = self._domain(change.key)[0]
+        _, main, local, _, curves = self._published(db, change.key, a)
+        selected = (*main.native, *main.alternative, *local.native, *local.alternative, *curves)
+        version, raw = db.execute(
+            "SELECT version,payload FROM packets WHERE (scope,day,bridge,series)=(?,?,?,?)",
+            (*change.key, dump(ident))).fetchone() or (0, None)
+        candidates = unpack(json.loads(raw), a) if raw else ()
+        found = {c for g in (*selected, *candidates) if g.series.key == ident for c in g.cells}
+        return version, tuple(sorted(found))
+
+    def import_day(self, epoch, day, origin, spans, tariff=False, *, bootstrap_since=0, commit_guard=None):
+        if tariff:
+            return 0
+        with self._tx(True, commit_guard=commit_guard) as db:
+            self._authority(db, self._get(db, "era", 0))
+            samples = [p for p in spans if p.start >= bootstrap_since]
+            return self._apply(db, self._recorder_changes(db, epoch, day, {origin: samples}, False))
+
+    def maintain(self, now, *, published=None):
+        era = self.era()
+        self.close(now, era=era)
+        self.purge(now, era=era, raw_hours=self.policy.raw_hours, half_days=self.policy.half_days)
+
+    def reset_state(self):
+        with self._tx() as db:
+            return self._reset_state(db)
+
+    def _reset_state(self, db):
+        return self._get(db, "ha_reset", {})
+
+    def _automatic_floor(self, db):
+        return self._get(db, "cutoff", 0)
+
+    def erase_energy(self, at, operation, retired=None, rebuild=None):
+        with self._tx(True) as db:
+            era = self._get(db, "era", 0)
+            factory = operation == "factory"
+            self._erase(db, None if operation == "erase_rebuild" else at, era, factory)
+            if operation == "erase_rebuild":
+                db.execute("DELETE FROM state WHERE key='cutoff'")
+            self._set(db, "last_publication", None)
+            db.execute("DELETE FROM state WHERE key GLOB 'import_latest:*' OR key='tempo_history'")
+            rows = db.execute("SELECT key,payload FROM state WHERE key GLOB 'remote_state:*'").fetchall()
+            for key, raw in rows:
+                state = json.loads(raw)
+                if isinstance(state, str):
+                    state = json.loads(state)
+                self._set(db, key, json.dumps({**{k: state[k] for k in ("next", "identity", "credential_id")
+                                                 if k in state}, "serial": state.get("serial", 0)+1}))
+            db.execute("DELETE FROM tempo_revisions WHERE origin IS NOT 'manual'")
+            if factory:
+                for table in ("contract_revisions", "contracts", "tempo_revisions", "finance_commands"):
+                    db.execute(f"DELETE FROM {table}")
+                db.execute("DELETE FROM state WHERE key NOT IN ('identity','owner','factory','era','cutoff')")
+            info = {"at": at, "operation": operation, "era": era+1, "retired": retired, "rebuild": rebuild}
+            self._set(db, "ha_reset", info)
+            return info
+
+    def maintenance_status(self):
+        with self._tx() as db:
+            return {"status": "complete", "recalculation_pending_days": 0,
+                    "last_publication": self._get(db, "last_publication")}
+
+    def import_statuses(self, recorder=None):
+        jobs = Imports(self)
+        with self._tx() as db:
+            ids = [self._get(db, "import_latest:" + k) for k in ("enedis", "file")]
+            if recorder is not None:
+                ids.append(recorder)
+            output = []
+            for ident in ids:
+                if not ident or not db.execute("SELECT 1 FROM jobs WHERE id=?", (ident,)).fetchone():
+                    continue
+                plan, status = jobs._load(db, ident)
+                total = len(plan) if plan is not None else None
+                terminal = status["status"] in ("success", "partial")
+                output.append({
+                    **{k: v for k, v in status.items() if k not in ("outcomes", "parameters")},
+                    "kind": status["parameters"]["kind"],
+                    "total": total,
+                    "percent": 100 if terminal else min(99, 100*status["cursor"]//total) if total else None,
+                })
+            return output
+
+    def verify_imports(self):
+        with self._tx() as db:
+            era = self._get(db, "era", 0)
+            ids = [self._get(db, "import_latest:" + kind) for kind in ("file", "enedis")]
+        for ident in ids:
+            if ident:
+                jobs = Imports(self)
+                status = jobs.status(ident)
+                if status["status"] == "active" and status["phase"] in ("costs", "final"):
+                    jobs.verify(ident, era=era)
+
+    def diagnostic_integrity(self):
+        with self._tx() as db:
+            return {"quick_check": "ok" if db.execute("PRAGMA quick_check").fetchall() == [("ok",)] else "failed",
+                    "schema": 3, "database_bytes": self.path.stat().st_size, "sqlite_version": sqlite3.sqlite_version}
+
+    def queue_recalculation(self, start, end, at):
+        # Publication is atomic already; verify just the selected range.
+        with self._tx() as db:
+            predicates, params = ["bridge=0"], []
+            if start is not None:
+                predicates.append("day>=?")
+                params.append(start)
+            if end is not None:
+                predicates.append("day<?")
+                params.append(end)
+            rows = db.execute(f"SELECT scope,day FROM days WHERE {' AND '.join(predicates)}", params)
+            tariffs = Tariffs(self._catalog(db))
+            for scope, day in rows:
+                self._report(db, scope, date.fromisoformat(day), tariffs)
+        return {"status": "complete", "remaining_days": 0}
+
+    def diagnostics(self):
+        return self.maintenance_status()
+
+    def assets(self, *, before):
+        with self._tx() as db:
+            records = self._get(db, "sources", {}).values()
+            eligible = (r for r in sorted(records, key=lambda x: -x["epoch"]) if r["epoch"] < before
+                        and r["source"]["role"].startswith("equipment:"))
+            return {r["epoch"]: {**r["source"], "opened": r["opened"], "closed": r.get("closed")}
+                    for r in islice(eligible, 100)}
+
+    def day(self, day, scope, *, db=None, alternatives=False):
+        if db is None:
+            with self._tx() as db:
+                return self.day(day, scope, db=db, alternatives=True)
+        a, b = bounds(day, self.zone)
+        key = (_scope(scope), str(day), 0)
+        rev, main, local, delta, curves = self._published(db, key, a)
+        total = _asset(main)
+        curve = self._curve_group(main, curves)
+        if total and local.native and local.meter == main.meter:
+            total["reference_epochs"] = sorted({g.series.epoch for g in local.native})
+        views = [_asset(local)] if local.native else [total] if total and total["epoch"] else []
+        if alternatives:
+            groups = (*main.native, *local.native)
+            for raw, in db.execute("SELECT payload FROM packets WHERE (scope,day,bridge)=(?,?,?)"
+                                   " AND payload IS NOT NULL", key):
+                groups += unpack(json.loads(raw), a)
+            by_stream = {}
+            for item in groups:
+                if item.series.role in ("energy", "power") and item.series.origin in ("direct", "recorder", "statistics"):
+                    by_stream.setdefault(item.series, set()).update(item.cells)
+            views = [_asset(View(parts)) for parts in local_views(
+                tuple(group(s, cells) for s, cells in by_stream.items()), (a, b))]
+        if not total and not views:
+            return None
+        return {"start": a, "end": b, "total": total, "local": views, "pending": False, "revision": rev,
+                "curve": self._curve_summary(curve, a, b) if curve else None,
+                "curve_difference_kwh": delta}
+
+    @staticmethod
+    def _curve_group(view, comparative):
+        return next((g for g in (*view.native, *view.alternative, *comparative)
+                     if g.series.origin in ("curve", "filecurve")), None)
+
+    @staticmethod
+    def _curve_summary(curve, a, b):
+        spans = coverage((curve,))
+        return {"origin": "file" if curve.series.origin == "filecurve" else curve.series.source,
+                "curve_quality": ("measured" if all(c.quality in ("measured", "corrected") for c in curve.cells)
+                                  else "declared" if curve.series.origin == "filecurve" else "unqualified"),
+                "value": _quantity(sum((c.kwh for c in curve.cells), Fraction())), "coverage": duration(spans),
+                "complete": spans == ((a, b),), "points": len(curve.cells),
+                "resolution_min": min(c.resolution for c in curve.cells),
+                "resolution_max": max(c.resolution for c in curve.cells)}
+
+    def curve_view(self, db, catalog, day, scope):
+        a, b = bounds(day, self.zone)
+        _, main, _, delta, other = self._published(db, (_scope(scope), str(day), 0), a)
+        curve = self._curve_group(main, other)
+        if curve is None:
+            return None
+        tariff = Tariffs(catalog)
+        intervals = []
+        boundary = self._get(db, "closed_before")
+        retained = boundary is None or day >= date.fromisoformat(boundary)-timedelta(days=self.policy.half_days)
+        for c in curve.cells if retained else ():
+            part = value(View((Group(curve.series, (c,)),)), tariff)
+            category = next(iter(part.categories)) if len(part.categories) == 1 else None
+            intervals.append({"start": c.start, "end": c.end, "kwh": _quantity(c.kwh), "quality": c.quality,
+                              "category": category, "watts": _quantity(c.kwh * 1000 * HOUR/(c.end-c.start)),
+                              "price": (_quantity(part.justified/c.kwh) if part.justified is not None and c.kwh else None),
+                              "energy": part.justified})
+        return {**self._curve_summary(curve, a, b), "start": a, "end": b, "intervals": intervals,
+                "used_for_tariff": curve in (*main.native, *main.alternative),
+                "detail_retained": retained, "compacted": False,
+                "difference_kwh": _quantity(delta)}
+
+    def day_report(self, day, scope):
+        with self._tx() as db:
+            return {**(self.day(day, scope, db=db, alternatives=True) or {}), **self.detail(day, scope, db=db)}
+
+    def detail(self, day, scope, *, db=None):
+        if db is None:
+            with self._tx() as db:
+                return self.detail(day, scope, db=db)
+        tariff_day = []
+        a, b = bounds(day, TEMPO_ZONE, 6)
+        if self.zone == TEMPO_ZONE:
+            by_stream = {}
+            for label in (day, day+timedelta(days=1)):
+                for bridge in (0, 1):
+                    key = (_scope(scope), str(label), bridge)
+                    anchor = self._domain(key)[0]
+                    _, main, local, _, _ = self._published(db, key, anchor)
+                    groups = (*main.alternative, *local.alternative)
+                    for raw, in db.execute("SELECT payload FROM packets WHERE (scope,day,bridge)=(?,?,?)"
+                                           " AND payload IS NOT NULL", key):
+                        groups += unpack(json.loads(raw), anchor)
+                    for g in groups:
+                        if g.series.role == "register":
+                            by_stream.setdefault(g.series, set()).update(c for c in g.cells if a <= c.start < c.end <= b)
+            for parts in local_views(tuple(group(s, cells) for s, cells in by_stream.items() if cells), (a, b)):
+                row = _asset(View(parts))
+                if row:
+                    tariff_day.append({**row, "start": a, "end": b})
+        return {"tariff_day": tariff_day, "half": self.half_rows(db, self._catalog(db), scope, day, None)}
+
+    def history(self, scope, start, end):
+        with self._tx() as db:
+            return {str(d): self.day(d, scope, db=db) for d in days(start, end)}
+
+    def history_range(self, scope, start, end):
+        with self._tx() as db:
+            return {"days": {str(d): self.day(d, scope, db=db) for d in days(start, end)},
+                    "trans_civil": self.trans_civil(db, self._catalog(db), scope, start, end)}
+
+    def trans_civil(self, db, catalog, scope, start, end, now=None):
+        return self._period_crossings(db, catalog, scope, start, end, now)[0]
+
+    def _period_crossings(self, db, catalog, scope, start, end, now):
+        # A civil line must not pretend to own either part of a crossing.
+        if (end-start).days < 2:
+            return [], None
+        key = _scope(scope)
+        if db.execute("SELECT 1 FROM days WHERE scope=? AND day>=? AND day<? AND bridge=1 LIMIT 1",
+                      (key, str(start), str(end))).fetchone() is None:
+            return [], None
+        a, end_at = bounds(start, self.zone)[0], bounds(end, self.zone)[0]
+        b = min(end_at, now) if now is not None else end_at
+        if a >= b:
+            return [], None
+        civil, bridges = self._window_views(db, key, a, b)
+        tariffs = Tariffs(catalog)
+        result, costs, used = [], [], []
+        for view in bridges:
+            # A lone register can be inspected on a tariff window; it is
+            # not evidence for the general purchase quantity.
+            if any(g.series.role == "register" for g in view.native):
+                continue
+            cost = value(view, tariffs, valued=scope != "site_load")
+            used.append(view)
+            costs.append(cost)
+            amounts = (cost.justified, cost.estimated)
+            result.append({
+                **_asset(view), "support": view.support, "kwh": _quantity(view.kwh),
+                "energy": sum(v for v in amounts if v is not None) if any(v is not None for v in amounts) else None,
+                "justified_energy": cost.justified, "estimated_energy": cost.estimated,
+                "priced_kwh": _quantity(cost.justified_kwh+cost.estimated_kwh),
+                "unpriced_kwh": _quantity(cost.unpriced_kwh), "unallocated_kwh": _quantity(cost.unattributed_kwh),
+                "categories_kwh": {k: _quantity(v) for k, v in cost.categories.items()}, "category_cost": cost.category_cost,
+            })
+        if not result:
+            return [], None
+        support = union(span for view in (*civil, *used) for span in view.support)
+        through = support[-1][1]
+        continuous = support == ((a, through),)
+        full = continuous and through == end_at
+        open_prefix = (continuous and b < end_at
+                       and through > bounds(day_at(b, self.zone), self.zone)[0])
+        justified = None
+        if full or open_prefix:
+            costs.extend(value(view, tariffs, valued=scope != "site_load") for view in civil)
+            if all(c.justified is not None and c.estimated is None and not c.unpriced_kwh
+                   and c.partition_excess_kwh is None for c in costs):
+                justified = sum((c.justified for c in costs), Fraction())
+        quantity = _quantity(sum((view.kwh for view in (*civil, *used)), Fraction()))
+        return result, (full, open_prefix, justified, through, quantity)
+
+    def differences(self, scope, day, *, db):
+        output = self._differences(db, scope, day)
+        for key, row in output.items():
+            if row["concordance"] != "divergent":
+                continue
+            run = 1
+            for i in range(1, self.thresholds.consecutive):
+                prior = self._differences(db, scope, day-timedelta(days=i)).get(key)
+                if prior is None or prior["concordance"] != "divergent":
+                    break
+                run += 1
+            row["divergent"] = run >= self.thresholds.consecutive
+        return output
+
+    def _differences(self, db, scope, day):
+        a, b = bounds(day, self.zone)
+        _, official, local, _, _ = self._published(db, (_scope(scope), str(day), 0), a)
+        pairs = []
+        if local.native and local.meter and official.meter == local.meter:
+            pairs.append((local, official, _asset(official)["origin"]))
+        primary = local if local.native else official
+        for source in self.epochs_by_id.values():
+            role = source["source"]["role"]
+            if not role.startswith("comparison:") or source["source"]["scope"] != scope:
+                continue
+            _, other, _, _, _ = self._published(db, (role, str(day), 0), a)
+            if other.native:
+                pairs.append((primary, other, str(source["epoch"])))
+        result = {}
+        for first, second, name in pairs:
+            if first.support != ((a, b),) or second.support != ((a, b),):
+                continue
+            ref = _asset(first)
+            signed = second.kwh - first.kwh
+            relative = (100*signed/first.kwh
+                        if first.kwh >= Fraction(self.thresholds.minimum) and first.kwh else None)
+            diverges = (abs(signed) > Fraction(self.thresholds.absolute) and
+                        (relative is None or abs(relative) > Fraction(self.thresholds.relative)))
+            result[f"{ref['epoch']}/{name}"] = {
+                "signed_kwh": str(_quantity(signed)), "relative": str(_quantity(relative)) if relative is not None else None,
+                "concordance": "divergent" if diverges else "concordant",
+                "coverage": b-a, "reference_epoch": ref["epoch"], "divergent": False,
+            }
+        return result
+
+    def _remote_epochs(self, db):
+        fingerprint = self._get(db, "remote_meter")
+        return tuple(epoch for epoch in self.epochs_by_id if fingerprint and
+                     self._get(db, f"remote_epoch:{epoch}") == fingerprint)
+
+    def half_rows(self, db, catalog, scope, day, now):
+        a, b = bounds(day, self.zone)
+        if now is not None and day < instant(now).astimezone(self.zone).date() - timedelta(days=self.policy.half_days):
+            return []
+        _, selected, _, _, _ = self._published(db, (_scope(scope), str(day), 0), a)
+        tariffs = Tariffs(catalog)
+        parts = {}
+        for g in selected.native:
+            buckets = {}
+            for c in g.cells:
+                # Only cells wholly owned by a bin. No synthetic half-hours from stats.
+                at = a + (c.start-a)//HALF*HALF
+                if c.end <= at + HALF and (now is None or c.end <= now):
+                    buckets.setdefault(at, []).append(c)
+            for at, cells in buckets.items():
+                parts.setdefault(at, []).append(Group(g.series, tuple(cells)))
+        output = []
+        for at in range(a, b, HALF):
+            view = View(tuple(parts.get(at, ())))
+            end = min(at+HALF, b)
+            cost = value(view, tariffs, valued=scope != "site_load", complete=view.support == ((at, end),))
+            row = HAFinance.project(view, cost, (at, end), day, scope, tariffs)
+            row.update(at=at, total=None)
+            output.append(row)
+        return output if parts else []
+
+
+class HAFinance(Finance):
+    """Keep the catalogue editor and summaries; all energy costs come from value()."""
+
+    def catalog(self, db):
+        return self.store._catalog(db)
+
+    def rows(self, db, catalog, scope, start, end):
+        if not 0 < (end-start).days <= 3660:
+            raise ValueError("Finance range out of bounds")
+        tariffs = Tariffs(catalog)
+        return [self.day_row(db, catalog, scope, day, tariffs=tariffs) for day in days(start, end)]
+
+    def include_trans_civil(self, db, catalog, scope, start, end, summary, *, now=None):
+        parts, period = self.store._period_crossings(db, catalog, scope, start, end, now)
+        if not parts:
+            return summary
+        previous = summary.get("trans_civil", ())
+        added = [part for part in parts if part not in previous]
+        out = {**summary, "trans_civil": parts,
+               "status": "partial", "total": None}
+        for key in ("kwh", "energy", "priced_kwh", "unpriced_kwh", "unallocated_kwh"):
+            known = [row[key] for row in (summary, *added) if row.get(key) is not None]
+            out[key] = sum(known) if known else None
+        for key in ("categories_kwh", "category_cost"):
+            totals = dict(summary[key])
+            for part in added:
+                for category, amount in (part[key] or {}).items():
+                    totals[category] = totals.get(category, 0) + amount
+            out[key] = totals
+        if out.get("kwh_status") == "unavailable":
+            out["kwh_status"] = "partial"
+        full, open_prefix, justified, through, quantity = period
+        full = full and out["kwh"] == quantity
+        out["period_support_complete"] = full
+        if full and "kwh_status" in out:
+            out["kwh_status"] = ("estimated" if any(q.startswith("estimated")
+                                                   for q in out.get("qualities", ())) else "complete")
+        if ((full or open_prefix) and out["kwh"] == quantity and justified is not None and out["energy"] == justified
+                and summary["expected_days"] == summary["subscription_complete_days"]):
+            out.update(total=out["energy"]+(out["subscription"] or 0),
+                       status="complete" if full else "provisional")
+            if open_prefix:
+                out.update(through=through, includes_today=True)
+        return out
+
+    def day_row(self, db, catalog, scope, day, *, open_at=None, tariffs=None):
+        tariffs = tariffs or Tariffs(catalog)
+        report = self.store._report(db, _scope(scope), day, tariffs, open_at=open_at)
+        return self.project(report.view, report.cost, report.domain, day, scope, tariffs,
+                            open_at=open_at, local=report.local, local_cost=report.local_cost)
+
+    @staticmethod
+    def project(view, cost, domain, day, scope, tariffs, *, open_at=None, local=View(), local_cost=None):
+        a, b = domain
+        equipment = scope.startswith("equipment:")
+        asset = _asset(view) or {}
+        complete = view.support == (domain,)
+        conflict = cost.partition_excess_kwh
+        subtotal = cost.justified if cost.estimated is None else (cost.justified or 0) + cost.estimated
+        energy_state = ("conflict" if conflict else "unavailable" if subtotal is None
+                        else "estimated" if cost.estimated is not None
+                        else "complete" if complete and not cost.unpriced_kwh else "partial")
+        status = ("provisional" if open_at is not None else "complete") if cost.total is not None else (
+            "partial" if subtotal is not None or cost.subscription is not None else "unavailable")
+        local_reference = ({"kwh": _quantity(local.kwh), "energy": local_cost.justified,
+                            "priced_kwh": _quantity(local_cost.justified_kwh),
+                            "categories_kwh": {k: _quantity(v) for k, v in local_cost.categories.items()},
+                            "difference_kwh": _quantity(view.kwh-local.kwh) if complete and view.meter
+                            and view.meter == local.meter and local.support == (domain,) else None}
+                           if local_cost is not None else None)
+        regimes = {rate.contract.regime if rate.contract else None for _, _, rate in tariffs.slices(a, b)}
+        register_groups = tuple(g for g in view.alternative if g.series.role == "register")
+        index_difference = (view.kwh - sum(c.kwh for g in register_groups for c in g.cells)
+                            if register_groups and view.kwh is not None else None)
+        return {
+            "day": str(day), "scope": scope, "equipment": equipment, "kwh": _quantity(view.kwh),
+            "coverage_us": asset.get("coverage", 0), "day_us": b-a,
+            "direct_coverage_us": asset.get("direct_coverage", 0),
+            "statistical_coverage_us": asset.get("statistical_coverage", 0),
+            "power_coverage_us": asset.get("coverage", 0) if asset.get("kind") == "power" else 0,
+            "origin": asset.get("origin"), "quality": asset.get("quality"), "epoch": asset.get("epoch"),
+            "energy": subtotal, "energy_status": energy_state, "status": status, "total": cost.total,
+            "justified_energy": cost.justified, "estimated_energy": cost.estimated,
+            "estimated_kwh": _quantity(cost.estimated_kwh), "estimation_reasons": list(cost.estimation_reasons),
+            "priced_kwh": _quantity(cost.justified_kwh + cost.estimated_kwh) if view.native else None,
+            "unpriced_kwh": _quantity(cost.unpriced_kwh), "unallocated_kwh": _quantity(cost.unattributed_kwh),
+            "subscription": cost.subscription, "subscription_complete": equipment or cost.subscription_complete,
+            "categories_kwh": {k: _quantity(v) for k, v in cost.categories.items()},
+            "category_cost": cost.category_cost or {},
+            "tariff_status": "conflict" if conflict else "unknown" if subtotal is None else
+                             "known" if not cost.unpriced_kwh and cost.estimated is None else "partial",
+            "tariff_conflict": {"excess_kwh": _quantity(conflict)} if conflict is not None else None,
+            "partition_excess_kwh": _quantity(conflict), "missing": list(cost.missing),
+            "index_status": ("residual" if index_difference else "matched") if index_difference is not None else None,
+            "index_difference_kwh": _quantity(index_difference), "pending": False, "local_reference": local_reference,
+            "valuation": "site_load_not_grid_import" if scope == "site_load" else
+                         "equipment_at_contract_price" if equipment else "purchase",
+            "regime": regimes.pop() if len(regimes) == 1 else None,
+            **({"open": True, "through": view.support[-1][1] if view.support else None, "since": a}
+               if open_at is not None else {}),
+        }

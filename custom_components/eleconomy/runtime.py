@@ -2,27 +2,31 @@
 
 import asyncio
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import asdict
-from datetime import timedelta
 from decimal import Decimal
 from functools import partial
 import logging
 import sqlite3
+from threading import Lock
 
 from homeassistant.core import HassJob, callback
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import async_track_state_change_event, async_track_state_report_event
 from homeassistant.util import dt as dt_util
 
-from .engine.finance import Finance
 from .automatic_rates import read_publication
 from .engine.model import HOUR, TEMPO_ZONE, Reading, Source, Thresholds, bounds, day_at, instant, stamp
 from .engine.periods import RECENT_REPORT, valid_until
-from .engine.store import Policy, Store
+from .engine.store import Policy
 from .finance_flow import graph_source_terms, saved_payment_plan
 from .gateway_secrets import load_gateway, remove_gateway
-from .history import history_request, replay
+from .history import history_request
 from .incarnations import incarnations
+from .nucleus_ha import HAFinance, HAStore
+from .nucleus_file import NucleusFile
+from .nucleus_recorder import replay
+from .nucleus.store import Stale
 from .recorder_port import fetch, fetch_current
 from .remote_port import RemoteSync, tempo_schedule
 from .sources import reading, recorder_identity_since, registry_identity
@@ -48,20 +52,25 @@ class Runtime:
         self.scope = config["scope"]
         self.history_days = config["history_days"]
         self.history_request = config.get("history_request")
+        self.initial_history = None
         self.history_reset = {}
         self.offpeak_method = config.get("offpeak_method")
         self.period_reports = {}
         self.history_status = {}
         self.history_task = None
         self.recorder_replay_lock = asyncio.Lock()
+        self._recorder_identity_lock = Lock()
+        self._recorder_generations = {}
         self.confirmation = config.get("confirmation", "")
         self.confirmed_at = config.get("confirmed_at", {})
         self.proofs = config.get("incarnations", {})
         self.incarnations = incarnations(hass)
         self.watches = {name: self.incarnations.watch(name) for name, src in self.sources.items()
                         if src.identity.startswith("unregistered:")}
-        self.store = Store(
-            path, hass.config.time_zone, config.get("mode", "local"), managed=True, policy=Policy(
+        mode = config.get("mode", "local")
+        zone = TEMPO_ZONE.key if mode != "local" or config.get("regime") == "tempo" else hass.config.time_zone
+        self.store = HAStore(
+            path, entry_id=entry.entry_id, zone=zone, mode=mode, policy=Policy(
                 config["raw_hours"], config["half_days"],
                 int(config["energy_gap_minutes"] * HOUR / 60),
                 int(config["power_gap_minutes"] * HOUR / 60), Decimal(str(config["max_kw"])),
@@ -73,14 +82,13 @@ class Runtime:
         self.remote_config = config.get("remote") if self.store.mode != "local" else None
         self.retired_gateway = config.get("retired_gateway")
         self.remote = None
-        self.finance = Finance(self.store)
+        self.finance = HAFinance(self.store)
         self.tempo_auto = config.get("tempo_auto", False)
         self.tempo_task = None
         self.automatic_rate = config.get("automatic_rate")
         self.rate_status = "manual" if not self.automatic_rate else "unavailable"
         self.rate_lock = asyncio.Lock()
-        from .engine.file_import import FileImport
-        self.file_import = FileImport()
+        self.file_import = NucleusFile()
         self.file_lock = asyncio.Lock()
         self.finance_command = config.get("finance_command")
         self._finance_snapshot = config, saved_payment_plan(config)
@@ -137,7 +145,7 @@ class Runtime:
         current = (self.entry.options or self.entry.data).get("history_request")
         if current and current["id"] != self.history_reset.get("retired"):
             return current
-        return self.history_reset.get("rebuild")
+        return self.history_reset.get("rebuild") if self.history_reset else self.initial_history
 
     async def start(self):
         self.incarnations.configured = self.watches
@@ -146,7 +154,11 @@ class Runtime:
         self.history_reset = await self.hass.async_add_executor_job(self.store.reset_state)
         if self.history_reset.get("operation") == "factory":
             raise FactoryResetPending
-        await self.hass.async_add_executor_job(self.store.seed_retention, now)
+        await self.hass.async_add_executor_job(partial(self.store.close, now,
+                                                       era=self.history_reset.get("era", 0)))
+        if self.history_days and not self.history_reset and self.store.mode != "enedis":
+            self.initial_history = await self.hass.async_add_executor_job(
+                self.store.initial_history, day_at(now, self.store.zone), self.history_days)
         self.history_request = self.configured_history_request
         if self.remote_config:
             data = await load_gateway(self.hass, self.remote_config["credential_id"])
@@ -158,6 +170,7 @@ class Runtime:
             await remove_gateway(self.hass, self.retired_gateway)
         if self.finance_command:
             await self.hass.async_add_executor_job(self.finance.apply, self.finance_command)
+        await self.refresh_imports()
         history_start = (now - (self.history_days + 1) * 24 * HOUR if self.history_days else
                          bounds(day_at(now, self.store.zone), self.store.zone)[0])
         history_by_role = {
@@ -226,8 +239,6 @@ class Runtime:
                 self.current_importer = self.entry.async_create_background_task(
                     self.hass, self._import_current(), "Eleconomy current-day recovery",
                 )
-            if self.history_days:
-                self.importer = self.entry.async_create_background_task(self.hass, self._import(), "Eleconomy Recorder")
         self.history_task = None
         requested = self.configured_history_request
         if requested and self.history_request == requested:
@@ -260,15 +271,35 @@ class Runtime:
     @callback
     def _registry_update(self, event):
         for entity in (event.data.get("entity_id"), event.data.get("old_entity_id")):
-            if entity in self.sources and entity not in self.watches and not self._identity_matches(self.sources[entity]):
-                self._invalidate(entity, stamp(event.time_fired))
+            if entity in self.sources and entity not in self.watches:
+                with self._recorder_identity_lock:
+                    self._recorder_generations[entity] = self.recorder_generation(entity) + 1
+                if not self._identity_matches(self.sources[entity]):
+                    self._invalidate(entity, stamp(event.time_fired))
 
     @callback
     def _invalidate(self, entity, at):
         if at > self.invalid_since.get(entity, -1):
-            self.invalid.add(entity)
-            self.invalid_since[entity] = at
+            with self._recorder_identity_lock:
+                self.invalid.add(entity)
+                self.invalid_since[entity] = at
+                self._recorder_generations[entity] = self.recorder_generation(entity) + 1
             self._enqueue(entity, Reading(at, None, invalidate=True))
+
+    def recorder_generation(self, entity):
+        return self._recorder_generations.get(entity, 0)
+
+    @contextmanager
+    def recorder_commit_guard(self, tokens):
+        # Executor holds this guard only across the final SQLite commit,
+        # never during recovery, proof preparation or writer admission.
+        with self._recorder_identity_lock:
+            if self.stopping.is_set() or any(
+                entity in self.invalid or generation != self.recorder_generation(entity)
+                for entity, generation in tokens
+            ):
+                raise Stale("Recorder identity changed before commit")
+            yield
 
     @callback
     def _capture(self, event):
@@ -436,7 +467,9 @@ class Runtime:
                 if not pending:
                     pending = [self.queue.popleft() for _ in range(min(BATCH_SIZE, len(self.queue)))]
                 if pending:
-                    await self.hass.async_add_executor_job(self.store.ingest, pending)
+                    changed = await self.hass.async_add_executor_job(self.store.ingest, pending)
+                    if changed:
+                        self.notify("live")
                     pending = []
             except (OSError, sqlite3.Error, ValueError):
                 self._error()
@@ -488,8 +521,10 @@ class Runtime:
             registered = recorder_identity_since(self.hass, source)
             if registered is None:
                 return
+            tokens = ((entity, self.recorder_generation(entity)),)
             replacement = self.replacement_since(source)
-            since = max(registered, replacement)
+            since = await self.hass.async_add_executor_job(self.store.history_fence, self.epochs[source.role],
+                                                            max(registered, replacement))
             args = (self.hass, source, self.store.policy, day, zone, raw, since)
             results = await (instance.async_add_executor_job(fetch, *args, tariff) if until is None else
                              instance.async_add_executor_job(fetch_current, *args, until))
@@ -498,10 +533,13 @@ class Runtime:
                     or self.replacement_since(source) != replacement):
                 return
             for origin, spans in results.items():
-                await self.commit_history(
-                    partial(self.store.import_day, self.epochs[source.role], day, origin, spans,
-                            tariff, bootstrap_since=since),
+                changed = await self.commit_history(
+                     partial(self.store.import_day, self.epochs[source.role], day, origin, spans,
+                             tariff, bootstrap_since=since,
+                             commit_guard=partial(self.recorder_commit_guard, tokens)),
                 )
+                if changed:
+                    self.notify("live")
 
     async def _import_current(self):
         """One bounded raw read at startup/day change, then hourly statistics."""
@@ -538,47 +576,6 @@ class Runtime:
             except TimeoutError:
                 pass
 
-    async def _import(self):
-        from homeassistant.components.recorder import get_instance
-
-        try:
-            instance = get_instance(self.hass)
-        except KeyError:
-            self.recorder_failed = True
-            return
-        full = True
-        while not self.stopping.is_set():
-            end = day_at(self.now(), self.store.zone)
-            tempo_end = day_at(self.now(), TEMPO_ZONE, 6)
-            failed = False
-            for offset in range(1, (self.history_days if full else min(3, self.history_days)) + 1):
-                day = end - timedelta(days=offset)
-                for source in self.sources.values():
-                    if self.stopping.is_set():
-                        return
-                    try:
-                        windows = [(day, self.store.zone, False)]
-                        if source.regime == "tempo" and source.kind == "energy":
-                            windows.append((tempo_end - timedelta(days=offset), TEMPO_ZONE, True))
-                        for label, zone, tariff in windows:
-                            await self._recover_window(
-                                instance, source, label, zone, tariff,
-                                not instance.auto_purge or offset <= instance.keep_days + 1,
-                            )
-                    except Exception:  # Recorder is optional, including on unsupported Core versions.
-                        failed = True
-            if failed and not self.recorder_failed:
-                _LOGGER.warning("Some Eleconomy Recorder reads could not be imported")
-            self.recorder_failed = failed
-            full = failed  # retry an interrupted import; snapshots are idempotent
-            self.tick = True
-            self.wake.set()
-            try:
-                async with asyncio.timeout(6 * 3600):
-                    await self.stopping.wait()
-            except TimeoutError:
-                pass
-
     async def commit_history(self, operation, *args):
         """Do not release the enclosing replay lock until the executor has finished writing."""
         future = self.hass.async_add_executor_job(operation, *args)
@@ -596,6 +593,15 @@ class Runtime:
         if cancelled:
             raise asyncio.CancelledError
         return value
+
+    async def refresh_imports(self):
+        try:
+            await self.hass.async_add_executor_job(self.store.verify_imports)
+        except (OSError, sqlite3.Error, ValueError):
+            # The durable cursor remains at costs; next startup or operation
+            # can re-verify without replaying the input.
+            pass
+        self.notify("import")
 
     async def _shutdown(self):
         # Core enumerates its shutdown jobs before cancelling background tasks.
@@ -618,14 +624,16 @@ class Runtime:
             self.history_reset = await self.hass.async_add_executor_job(
                 self.store.erase_energy, at, operation, retired, rebuilt,
             )
+            # Native send_result is synchronous to enqueue. All reads see
+            # stopping while the executor commits, then a different reset token.
+            self.maintenance_confirmation = None
+            self.hass.bus.async_fire(UPDATE_EVENT, {"entry_id": self.entry.entry_id, "kind": "cut"})
             self.factory_pending = operation == "factory"
             self.history_request = self.configured_history_request
             self.history_status = {}
             self.latest_power = None
             self.period_reports.clear()
-            from .engine.file_import import FileImport
-
-            self.file_import = FileImport()
+            self.file_import = NucleusFile()
         finally:
             if not self.factory_pending:
                 self.subscribe()

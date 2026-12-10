@@ -3,6 +3,7 @@
 import asyncio
 from datetime import date, timedelta
 from decimal import Decimal
+from fractions import Fraction
 import json
 import os
 from pathlib import Path
@@ -79,15 +80,15 @@ async def test_beta5_maintenance_permissions_cutoff_and_factory_reset(setup_ha):
             assert hass.states.get(meter).state == "42"
             assert store.reset_state()["operation"] == "factory"
             with store.transaction(write=False) as db:
-                for table in ("epochs", "profiles", "contracts", "daily"):
+                for table in ("days", "packets", "detail", "jobs", "contracts"):
                     assert not db.execute(f"SELECT 1 FROM {table}").fetchone()
+                assert store._get(db, "sources") is None
 
 
 async def test_beta5_cut_rejects_repair_submission_that_started_before_reset(setup_ha, monkeypatch):
     from custom_components.eleconomy import config_flow
-    from custom_components.eleconomy.maintenance_api import _erase
 
-    hass, _ = await setup_ha(recorder=True)
+    hass, url = await setup_ha(recorder=True)
     meter = er.async_get(hass).async_get_or_create("sensor", "fixture", "repair-race").entity_id
     hass.states.async_set(meter, "42", ENERGY)
     entry = await complete(hass, await init(hass), {"energy": meter})
@@ -96,6 +97,7 @@ async def test_beta5_cut_rejects_repair_submission_that_started_before_reset(set
     assert (await opts.async_configure(ident, {"next_step_id":"history_only"}))["step_id"] == "history_only"
     captured, resume = asyncio.Event(), asyncio.Event()
     original = config_flow.repair_bindings
+    admin = await token(hass, "Synthetic repair administrator", GROUP_ID_ADMIN)
 
     async def pause(*args, **kwargs):
         captured.set()
@@ -106,8 +108,16 @@ async def test_beta5_cut_rejects_repair_submission_that_started_before_reset(set
         switching.setattr(config_flow, "repair_bindings", pause)
         task = asyncio.create_task(opts.async_configure(ident, {"history_range":"all"}))
         await asyncio.wait_for(captured.wait(),5)
-        await _erase(hass, entry, entry.runtime_data, "erase_now", entry.options or entry.data)
-        resume.set()
+        try:
+            async with ClientSession() as session, session.ws_connect(f"{url}/api/websocket") as socket:
+                await auth(socket, admin)
+                maintenance = {"type": "eleconomy/maintenance", "entry_id": entry.entry_id}
+                await socket.send_json({"id": 1, **maintenance, "action": "prepare", "operation": "erase_now"})
+                confirmation = (await socket.receive_json())["result"]["confirmation"]
+                await socket.send_json({"id": 2, **maintenance, "action": "erase_now", "confirmation": confirmation})
+                assert (await socket.receive_json())["success"]
+        finally:
+            resume.set()
         assert (await task)["reason"] == "configuration_changed"
     assert entry.runtime_data.configured_history_request is None
     fresh_id = (await opts.async_init(entry.entry_id))["flow_id"]
@@ -332,7 +342,7 @@ async def test_beta5_financial_witness_browser(setup_ha, monkeypatch):
     form = await prepare_initial(hass, await init(hass), options, tariffs={"hp": hp, "hc": hc}, prices={
         "supplier": "Barème synthétique", "effective": "2026-02-07", "monthly_subscription": "23.39",
         "confirm_ttc": True, "eur_hp": "0.17568", "eur_hc": "0.135828",
-        "hc": [{"start": "22:00", "end": "06:00"}],
+        "hc": [{"start": "22:30", "end": "06:30"}],
     })
     entry = (await hass.config_entries.flow.async_configure(form["flow_id"], {"next": "create"}))["result"]
     await hass.async_block_till_done()
@@ -354,22 +364,28 @@ async def test_beta5_financial_witness_browser(setup_ha, monkeypatch):
 
     def populate():
         def put(entity, label, origin, spans):
-            assert store.import_day(epoch(entity), label, origin, spans, bootstrap_since=before_a)
+            store.import_day(epoch(entity), label, origin, spans, bootstrap_since=before_a)
         with_cells = "recorder_unverified"
         put(power, estimated, "recorder", [Span(before_a, before_a+2*HOUR, Decimal(".24"), "estimated_power")])
+        # A true Recorder hour spans 22:30. Native energy remains known but
+        # only the compatible tariff registers justify a cost for this day.
         for entity, quantity in ((main,"25.612"),(hp,"14.976"),(hc,"10.357")):
             put(entity, yesterday, "statistics", [
-                Span(at, at+HOUR, Decimal(quantity if at==b-HOUR else "0"), with_cells)
+                Span(at, at+HOUR, Decimal(quantity if at==b-2*HOUR else "0"), with_cells)
                 for at in range(a,b,HOUR)
             ])
-        # A legacy aggregate without hourly attribution, plus a justifiable
+        # A single indivisible index delta, plus a justifiable
         # statistical hour from the following day.
-        put(device, yesterday, "statistics", [Span(a,b,Decimal("20.35"),with_cells)])
+        put(device, yesterday, "recorder", [Span(a,b,Decimal("20.35"))])
         put(device, today, "statistics", [Span(b+HOUR,b+2*HOUR,Decimal(2),with_cells)])
         put(main,today,"statistics",[Span(b+i*HOUR,b+(i+1)*HOUR,Decimal("1.446"),with_cells) for i in range(10)])
         put(main,today,"recorder",[Span(b+10*HOUR,b+10*HOUR+HOUR//3,Decimal("5.03"))])
         store.maintain(fixture_now)
-        store.queue_recalculation(str(today),str(today+timedelta(days=1)),fixture_now)
+        row, = runtime.finance.history(runtime.scope, yesterday, today)["days"]
+        assert row["kwh"] == Decimal("25.612")
+        assert row["index_difference_kwh"] == Decimal(".279")
+        assert row["justified_energy"] == Fraction("4.037754276")
+        assert row["total"] is None and row["unpriced_kwh"] == Decimal(".279")
 
     await hass.async_add_executor_job(populate)
     admin = await browser_tokens(hass,url,"Finance synthétique",GROUP_ID_ADMIN)

@@ -67,6 +67,8 @@ def _live_power(runtime, source, now):
     if state is None:
         return None
     at = stamp(state.last_reported)
+    if at < runtime.history_reset.get("at", 0):
+        return None
     point = reading(state, source, at)
     if not 0 <= now-at <= runtime.store.policy.power_gap or (
         point.value is None or point.value > runtime.store.policy.max_kw
@@ -119,6 +121,15 @@ def _live(runtime, now, watts, period):
         terms = current_terms(catalog, now, watts, period["category"],
                               prefer_observed=runtime.offpeak_method == "both" and period["period_status"] == "reported")
         return {**terms, "period_status": period["period_status"]}
+
+
+def _live_day(runtime, now, watts, period):
+    with runtime.store.transaction(write=False) as db:
+        catalog = catalog_from(db, runtime.store.zone)
+        terms = current_terms(catalog, now, watts, period["category"],
+                              prefer_observed=runtime.offpeak_method == "both" and period["period_status"] == "reported")
+        today = runtime.finance.day_row(db, catalog, runtime.scope, day_at(now, catalog.zone), open_at=now)
+        return {**terms, "period_status": period["period_status"]}, today
 
 
 def _equipment_graph(runtime):
@@ -214,22 +225,25 @@ async def interface(hass, connection, msg):
                 (s for s in runtime.sources.values() if s.role.startswith("equipment:")), 1)}
         if view == "context":
             result = _context(runtime, now)
+            job = runtime.configured_history_request or {}
+            result["imports"] = await execute(runtime.store.import_statuses, job.get("id"))
         elif view == "live":
             power = _live_power(runtime, source, now)
             period = runtime.active_period_status(now)
-            terms = await execute(_live, runtime, now,
-                                  power["value"] if power and scope != "site_load" else None, period)
+            terms, today_result = await execute(_live_day, runtime, now,
+                                                power["value"] if power and scope != "site_load" else None, period)
             if source and not _safe_source(runtime, source):
                 power = None
                 terms["eur_per_hour"] = None
-            result = {"power": power, "tariff": terms}
+            result = {"power": power, "tariff": terms, "today": today_result}
         elif view == "power":
             result = {"samples": [], "status": "unavailable"}
             if runtime.store.mode != "enedis" and source and _safe_source(runtime, source) and "recorder" in hass.config.components:
                 recorder_fence = recorder_identity_since(hass, source)
                 if recorder_fence and get_instance(hass).is_alive():
                     samples = await get_instance(hass).async_add_executor_job(
-                        power_samples, hass, source, max(recorder_fence, now - msg["minutes"] * HOUR // 60),
+                        power_samples, hass, source, max(recorder_fence, reset.get("at", 0),
+                                                         now - msg["minutes"] * HOUR // 60),
                         now, runtime.store.policy.power_gap, runtime.store.policy.max_kw,
                     )
                     result = {"samples": samples, "status": "measured" if samples else "unavailable"}
@@ -264,6 +278,8 @@ async def interface(hass, connection, msg):
                 result.update(power=power, eur_per_hour=live["eur_per_hour"] if live else None)
         elif view == "reliability":
             result = {"days": await execute(reliability, runtime.store, scope, start, end),
+                      "imports": await execute(runtime.store.import_statuses,
+                                               (runtime.configured_history_request or {}).get("id")),
                       "ha_history": {key: value for key, value in runtime.history_status.items()
                                       if key in ("status", "done", "total", "covered", "missing", "unsupported",
                                                  "sources")}}
@@ -296,7 +312,8 @@ async def interface(hass, connection, msg):
             if not edit["confirmed"] or (isinstance(at, int) != (edit["action"] in ("correct", "reschedule", "cancel"))):
                 raise ValueError
             async with runtime.rate_lock:
-                if runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime:
+                if (not connection.user.is_admin or runtime.stopping.is_set()
+                        or getattr(entry, "runtime_data", None) is not runtime or runtime.history_reset is not reset):
                     connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
                     return
                 result = await execute(runtime.finance.edit_tariff, edit["action"],
@@ -311,7 +328,7 @@ async def interface(hass, connection, msg):
     except (OSError, sqlite3.Error):
         connection.send_error(msg["id"], const.ERR_UNKNOWN_ERROR, "Eleconomy storage unavailable")
         return
-    if (runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
+    if (not connection.user.is_admin or runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
             or runtime.history_reset is not reset):
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
         return

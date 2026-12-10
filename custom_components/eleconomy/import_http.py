@@ -41,6 +41,7 @@ class ImportView(HomeAssistantView):
             return self.response({"error": "unavailable"}, 409)
         if runtime.file_lock.locked():
             return self.response({"error": "import_busy"}, 409)
+        reset = runtime.history_reset
         async with runtime.file_lock:
             try:
                 body = bytearray()
@@ -50,12 +51,12 @@ class ImportView(HomeAssistantView):
                             return self.response({"error": "file_too_large"}, 413)
                         body.extend(chunk)
                 data = await self.hass.async_add_executor_job(json.loads, body)
-                if (not isinstance(data, dict) or set(data) - {"entry", "csv", "meter", "attested", "receipt", "filename"}
+                if (not isinstance(data, dict) or set(data) - {"entry", "csv", "meter", "attested", "receipt", "filename", "correct"}
                         or not isinstance(data.get("entry"), str) or not ENTRY.fullmatch(data["entry"])
                         or data["entry"] != entry.entry_id or not isinstance(data.get("meter"), str)
                         or not METER.fullmatch(data["meter"]) or type(data.get("attested")) is not bool
                         or not data["attested"] or not isinstance(data.get("csv"), str)
-                        or len(data["csv"]) > MAX_ENCODED):
+                        or len(data["csv"]) > MAX_ENCODED or type(data.get("correct", False)) is not bool):
                     raise ValueError
                 filename = data.get("filename")
                 if filename is not None and (not isinstance(filename, str) or len(filename) > 80):
@@ -64,7 +65,8 @@ class ImportView(HomeAssistantView):
                 if "receipt" in data and (not isinstance(receipt, str) or not RECEIPT.fullmatch(receipt)):
                     raise ValueError
                 async with runtime.rate_lock:
-                    if runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime:
+                    if (not user.is_admin or runtime.stopping.is_set() or runtime.history_reset is not reset
+                            or getattr(entry, "runtime_data", None) is not runtime):
                         return self.response({"error": "unavailable"}, 409)
                     remote = runtime.remote
                     reference = (entry.options or entry.data).get("remote", {}).get("credential_id")
@@ -75,18 +77,22 @@ class ImportView(HomeAssistantView):
                     job = self.hass.async_add_executor_job(
                         runtime.file_import.run, runtime.store, data["csv"], data["meter"],
                         remote.credentials.meter if remote else None, runtime.now(), user.id, receipt, filename,
+                        data.get("correct", False),
                     )
                     try:
                         result = await asyncio.shield(job)
                     except asyncio.CancelledError:
                         result = await job
                         if result.get("imported"):
-                            runtime.tick = True
-                            runtime.wake.set()
+                            runtime.notify("days")
                         raise
                     if result.get("imported"):
-                        runtime.tick = True
-                        runtime.wake.set()
+                        runtime.notify("days")
+                if receipt is not None and not result.get("stale"):
+                    await runtime.refresh_imports()
+                if (not user.is_admin or runtime.stopping.is_set() or runtime.history_reset is not reset
+                        or getattr(entry, "runtime_data", None) is not runtime):
+                    return self.response({"error": "unavailable"}, 409)
                 return self.response(result, 409 if result.get("stale") else 200)
             except (ValueError, UnicodeError, OverflowError, csv.Error, RecursionError, TimeoutError):
                 return self.response({"error": "invalid_file"}, 400)

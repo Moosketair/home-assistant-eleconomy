@@ -93,7 +93,13 @@ export class Card extends LitElement {
   private start() {
     const n=this.config?.refresh??30;
     this.poll.start(n || 45,Math.max(n*4,120),() => void this.fetchLive(true),() => void this.fetchAll(true), change=>{
-      if (this.reads.read<Context>("context").data?.entry_id !== change.entry_id || !this.usable()) return;
+      const current=this.reads.read<Context>("context").data;
+      if (change.kind==="cut" && (!current || current.entry_id===change.entry_id)) {
+        this.reads.clear();
+        void this.fetchAll();
+        return;
+      }
+      if (current?.entry_id !== change.entry_id || !this.usable() || change.kind==="import") return;
       if (change.kind==="live") void this.fetchLive(true,false);
       else void this.fetchAll(true,change.kind==="plan");
     },()=>this.requestUpdate());
@@ -105,7 +111,7 @@ export class Card extends LitElement {
   }
   private async fetchLive(refresh = false, curve = true) {
     const cfg=this.config;
-    if (!this.usable() || !cfg || !cfg.blocks.some(b=>b==="power"||b==="tariff")) return;
+    if (!this.usable() || !cfg || !cfg.blocks.some(b=>b==="power"||b==="tariff"||b==="today")) return;
     const ctx=this.reads.read<Context>("context").data;
     if (!ctx) return;
     const props={entry_id:ctx.entry_id};
@@ -142,7 +148,9 @@ export class Card extends LitElement {
     const l=this.l;
     const [fr,en,ico]=blockNames[key];
     const money=(data:Dashboard)=>{
-      if(key==="today"||key==="month")return observedBill(data.observed[key],l,ctx.zone,key==="month",c.subscription,c.decimals);
+      if(key==="today"||key==="month")return observedBill(
+        key==="today"?(this.reads.read<Live>("live").data?.today??data.observed.today):data.observed.month,
+        l,ctx.zone,key==="month",c.subscription,c.decimals);
       if(key==="budget")return budget(data,l,c.decimals,c.indicators,ctx.zone);
       if(key==="forecast")return forecast(data.month,l,c.decimals);
       if(data.settlement.cycle_not_linked)return unlinkedPayments(l);
@@ -250,10 +258,19 @@ export class CardEditor extends LitElement {
   private page="home";
   private dragged?:CardBlock;
   private readonly reads=new Reads(()=>this.requestUpdate());
+  private readonly polls=new Polls();
   setConfig(config:Record<string,unknown>) {this.raw=config??{};}
-  disconnectedCallback(){this.reads.update();super.disconnectedCallback();}
+  connectedCallback(){
+    super.connectedCallback();
+    this.polls.start(0,0,()=>{},()=>{},change=>{
+      const current=this.reads.read<Context>("context").data;
+      if(change.kind==="cut" && (!current || current.entry_id===change.entry_id))this.reads.clear();
+    },()=>{});
+  }
+  disconnectedCallback(){this.polls.stop();this.reads.update();super.disconnectedCallback();}
   protected updated(){
     this.reads.update(this.hass);
+    this.polls.sync(this.isConnected ? this.hass : undefined);
     const cfg=configOf(this.raw);
     if(this.page!=="appearance" || !cfg.graph || !cfg.blocks.includes("history"))return;
     void this.loadChartSeries(cfg);

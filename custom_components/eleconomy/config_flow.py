@@ -750,6 +750,7 @@ class ConfigFlow(Onboarding, _Steps, config_entries.ConfigFlow, domain=DOMAIN):
     def _finish(self, settings):
         if self.context["source"] == config_entries.SOURCE_RECONFIGURE:
             return self.async_update_reload_and_abort(self._get_reconfigure_entry(), options=settings)
+        settings = {**settings, "nucleus": 3}
         if settings.get("remote"):
             return self.async_create_entry(title="Eleconomy",
                                            data={k: v for k, v in settings.items() if k != "remote"},
@@ -809,6 +810,7 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
                 request = history_request(user_input, day_at(runtime.now(), runtime.store.zone))
                 if request is not None:
                     repair_request(request, user_input, runtime, self._history_bindings, bindings, candidates)
+                    request["correct"] = True
             except (TypeError, ValueError, KeyError):
                 errors["base"] = "invalid_history_repair"
             else:

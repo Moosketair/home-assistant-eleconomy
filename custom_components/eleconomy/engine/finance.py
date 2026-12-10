@@ -519,6 +519,10 @@ class Finance:
     def __init__(self, store):
         self.store = store
 
+    def day_row(self, db, catalog, scope, day, *, open_at=None):
+        return day_cost(db, catalog, day, scope, equipment=scope.startswith("equipment:"),
+                        source_day=self.store.day(day, scope, db=db), open_at=open_at)
+
     def apply(self, command, expected_contract=None):
         """Idempotent local configuration edit; history is append-only."""
         with self.store.transaction() as db:
@@ -786,14 +790,19 @@ class Finance:
             if before_read:
                 before_read()
             rows = self.rows(db, catalog, scope, start, end)
-        groups = defaultdict(list)
-        for row in rows:
-            day = date.fromisoformat(row["day"])
-            iso = day.isocalendar()
-            for key in (f"{iso.year}-W{iso.week:02d}", row["day"][:7], str(day.year)):
-                groups[key].append(row)
-        return {"days": rows, "periods": {key: summarize(group) for key, group in groups.items()},
-                "summary": summarize(rows)}
+            groups = defaultdict(list)
+            for row in rows:
+                day = date.fromisoformat(row["day"])
+                iso = day.isocalendar()
+                for key in (f"{iso.year}-W{iso.week:02d}", row["day"][:7], str(day.year)):
+                    groups[key].append(row)
+            def projected(group, first, stop):
+                summary = summarize(group)
+                return (self.include_trans_civil(db, catalog, scope, first, stop, summary)
+                        if hasattr(self, "include_trans_civil") else summary)
+            return {"days": rows, "periods": {
+                key: projected(group, date.fromisoformat(group[0]["day"]), date.fromisoformat(group[-1]["day"])+ONE_DAY)
+                for key, group in groups.items()}, "summary": projected(rows, start, end)}
 
     def live(self, at, watts, observed=None):
         with self.store.transaction(write=False) as db:

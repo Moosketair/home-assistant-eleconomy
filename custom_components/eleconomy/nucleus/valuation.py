@@ -27,6 +27,7 @@ class Cost:
     subscription_complete: bool = False
     total: Fraction | None = None
     partition_excess_kwh: Fraction | None = None
+    category_cost: dict | None = None
 
 
 class Tariffs:
@@ -76,6 +77,7 @@ def _allocate(groups, tariffs, *, compare):
     value = estimate = None
     categories = defaultdict(Fraction)
     estimated_categories = defaultdict(Fraction)
+    category_cost = defaultdict(Fraction)
     attested = defaultdict(Fraction)
     supports = []
     missing, reasons = set(), set()
@@ -117,7 +119,7 @@ def _allocate(groups, tariffs, *, compare):
                     reasons.add("energy")
                     if category:
                         estimated_categories[category] += part
-            elif len(prices) == 1 and None not in prices:
+            elif None not in prices and (len(prices) == 1 or c.kwh == 0):
                 part = c.kwh * next(iter(prices))
                 if c.quality in UNCERTAIN:
                     eq += c.kwh
@@ -126,6 +128,8 @@ def _allocate(groups, tariffs, *, compare):
                 else:
                     q += c.kwh
                     value = (value or Fraction()) + part
+                    if len(cats) == 1 and None not in cats:
+                        category_cost[next(iter(cats))] += part
             elif (c.kwh and c.index and c.end-c.start <= 600 * SECOND and len(rows) == 2
                   and rows[0][2] == rows[1][2] and None not in cats and len(cats) == 2
                   and None not in prices
@@ -139,7 +143,8 @@ def _allocate(groups, tariffs, *, compare):
                 reasons.add("allocation")
             elif c.kwh:
                 missing.add("price" if None in prices else "indivisible")
-    return q, eq, value, estimate, dict(categories), dict(estimated_categories), missing, reasons, (attested, supports)
+    return (q, eq, value, estimate, dict(categories), dict(estimated_categories), missing, reasons,
+            dict(category_cost), (attested, supports))
 
 
 def _support_excess(claims, reference):
@@ -181,7 +186,9 @@ def value(view, tariffs, *, day=None, general=False, complete=False, provisional
                     for regime in REGIMES.values())
         # The alternative can be only a subset. Its missing energy cannot
         # serve as an upper bound on the native reference.
-        excess = max(bound-view.kwh, _support_excess(alt_support, native_support)) or None
+        register_claim = (sum((c.kwh for g in view.alternative for c in g.cells), Fraction())
+                          if all(g.series.role == "register" for g in view.alternative) else Fraction())
+        excess = max(max(bound, register_claim)-view.kwh, _support_excess(alt_support, native_support)) or None
         if excess is not None:
             variants.pop()
     result, _ = max(variants, key=lambda pair: (
@@ -190,7 +197,7 @@ def value(view, tariffs, *, day=None, general=False, complete=False, provisional
         -max((c.resolution for g in pair[1] for c in g.cells), default=0),
         tuple(g.series for g in pair[1]),
     ))
-    q, eq, exact, estimate, categories, estimated_cats, missing, reasons, _ = result
+    q, eq, exact, estimate, categories, estimated_cats, missing, reasons, category_cost, _ = result
     kwh = view.kwh
     unknown = None if kwh is None else kwh-q-eq
     unattributed = None if kwh is None else kwh-sum(categories.values())
@@ -206,4 +213,4 @@ def value(view, tariffs, *, day=None, general=False, complete=False, provisional
             and (not general or fixed_complete)):
         total = exact + (fixed or 0)
     return Cost(exact, estimate, q, eq, unknown, categories, estimated_cats, unattributed,
-                tuple(sorted(missing)), tuple(sorted(reasons)), fixed, fixed_complete, total, excess)
+                tuple(sorted(missing)), tuple(sorted(reasons)), fixed, fixed_complete, total, excess, category_cost)

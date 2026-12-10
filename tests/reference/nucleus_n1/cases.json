@@ -217,7 +217,7 @@
       ["pendant correction B", "lecture ancienne cohérente avant commit ; si preuve contredite mais remplacement non publiable, état committé de 2 kWh valides et lacune, jamais l’ancien bloc prétendument courant"],
       ["après B", "6 kWh (4+2), seul le bloc contredit remplacé ; commit A refusé, aucun curseur avancé par A"],
       ["effacement annulé par rollback", "ancienne ère et 6 kWh, pas d’état hybride"],
-      ["effacement committé avant la remise", "ère changée, preuve/reprise effacées ; aucun envoi des 6 kWh malgré contrôle préliminaire réussi ; refuser ou relire à E+1. Si la réponse est remise d’abord, ne pas prétendre la rappeler."],
+      ["effacement committé avant l’enfilement", "ère changée, preuve/reprise effacées ; aucun nouvel enfilement des 6 kWh malgré contrôle préliminaire réussi ; refuser ou relire à E+1. Si la réponse autorisée est enfilée dans le WebSocket natif d’abord, Core peut la transmettre plus tard."],
       ["après effacement", "anciens travaux, formulaire et jeton refusés, non-admin refusé ; même une nouvelle lecture Recorder ordinaire sous E+1 ne peut réimporter les blocs antérieurs à la coupure"],
       ["réinitialisation reprise", "retrait natif repris avant démarrage de collecte ; aucune restauration des données ni modification de Recorder"]
     ],

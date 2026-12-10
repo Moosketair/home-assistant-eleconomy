@@ -36,8 +36,23 @@ async def _install(hass, settings, **kwargs):
 
 async def _history_done(hass, runtime):
     await asyncio.wait_for(asyncio.shield(runtime.history_task), 15)
-    assert runtime.history_status["status"] == "complete"
+    expected = ("success", "partial") if hasattr(runtime.store, "application_id") else ("complete",)
+    assert runtime.history_status["status"] in expected
     await hass.async_add_executor_job(runtime.store.maintain, runtime.now())
+
+
+def _nucleus_evidence(store, origin=None):
+    """Observe durable selection, independently of adapters' cursors."""
+    with store.transaction(write=False) as db:
+        result = []
+        for scope, label, bridge in db.execute("SELECT scope,day,bridge FROM days ORDER BY day,scope,bridge"):
+            key = (scope, label, bridge)
+            a, _ = store._domain(key)
+            _, main, local, _, _ = store._published(db, key, a)
+            result.extend((label, g.series.origin, scope, g.cells)
+                          for g in (*main.native, *main.alternative, *local.native, *local.alternative)
+                          if origin is None or g.series.origin == origin)
+        return result
 
 
 async def _flush_recorder(hass):
@@ -213,8 +228,7 @@ async def test_repair_finished_request_preserves_epoch_and_is_idempotent(setup_h
         report = next(iter(runtime.history_status["sources"].values()))
         assert report["complete_days"] == 91 and report["partial_days"] == 1
         assert report["identity_proof"] == "administrator"
-        detail = await hass.async_add_executor_job(runtime.store.detail, day, "grid_import")
-        assert detail["historical_corrections"] == []
+        assert row["revision"] == 1
 
 
 async def test_declared_replacement_only_tightens_recorder_fence(setup_ha, monkeypatch):
@@ -242,6 +256,7 @@ async def test_declared_replacement_only_tightens_recorder_fence(setup_ha, monke
 
 async def test_declared_replacement_fences_both_real_recorder_replays(setup_ha, monkeypatch):
     from custom_components.eleconomy import runtime as runtime_module
+    from custom_components.eleconomy import nucleus_recorder
 
     hass, url = await setup_ha(recorder=True, browser=bool(os.environ.get("ELECONOMY_PROOF_BROWSER")))
     midnight = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -259,9 +274,7 @@ async def test_declared_replacement_fences_both_real_recorder_replays(setup_ha, 
     old.subscribe()
 
     def profiles(store, origin):
-        with store.transaction(write=False) as db:
-            return db.execute("SELECT day, payload FROM profiles WHERE origin=? AND grain='day' ORDER BY day",
-                              (origin,)).fetchall()
+        return _nucleus_evidence(store, "direct" if origin == "live" else origin)
 
     direct = await hass.async_add_executor_job(profiles, old.store, "live")
     assert direct and not await hass.async_add_executor_job(profiles, old.store, "statistics")
@@ -278,25 +291,23 @@ async def test_declared_replacement_fences_both_real_recorder_replays(setup_ha, 
     # Model a legacy saved catch-up setting and let the repair-triggered
     # reload start both loops. No earlier snapshot has imported these days.
     hass.config_entries.async_update_entry(entry, options={**(entry.options or entry.data), "history_days": 6})
-    legacy_seen = asyncio.Event()
     reads = []
     fetch = runtime_module.fetch
 
-    def probe(ha, source, policy, day, zone, raw, since, tariff):
-        result = fetch(ha, source, policy, day, zone, raw, since, tariff)
+    def probe(ha, source, policy, day, zone, raw, since, tariff=False, **kwargs):
+        result = fetch(ha, source, policy, day, zone, raw, since, tariff, **kwargs)
         reads.append((day, since, sum(map(len, result.values()))))
-        if day == today-timedelta(days=6):
-            ha.loop.call_soon_threadsafe(legacy_seen.set)
         return result
 
     monkeypatch.setattr(runtime_module, "fetch", probe)
+    monkeypatch.setattr(runtime_module, "fetch_current", probe)
+    monkeypatch.setattr(nucleus_recorder, "fetch", probe)
     replaced = today-timedelta(days=4)
     first_full_day = replaced+timedelta(days=1)
     fence = bounds(first_full_day, old.store.zone)[0]
     from custom_components.eleconomy.sources import recorder_identity_since
     assert 0 < recorder_identity_since(hass, old.sources[entity]) < fence
     for action in ("replaced", "unknown"):
-        legacy_seen.clear()
         reads.clear()
         reply = await _repair(hass, entry, entity, replaced, history_identity=action)
         assert reply["type"] == "create_entry", reply.get("errors")
@@ -304,10 +315,9 @@ async def test_declared_replacement_fences_both_real_recorder_replays(setup_ha, 
         runtime = entry.runtime_data
         assert runtime.epochs == old.epochs
         await _history_done(hass, runtime)
-        await asyncio.wait_for(legacy_seen.wait(), 10)
         async with runtime.recorder_replay_lock:
             kept = await hass.async_add_executor_job(profiles, runtime.store, "statistics")
-            assert kept and min(date.fromisoformat(day) for day, _ in kept) == first_full_day, (
+            assert kept and min(date.fromisoformat(row[0]) for row in kept) == first_full_day, (
                 reads, runtime.history_status)
             assert reads and all(since >= fence for _, since, _ in reads)
             assert any(n > 0 for _, _, n in reads)
@@ -318,7 +328,8 @@ async def test_declared_replacement_fences_both_real_recorder_replays(setup_ha, 
 
 
 async def test_superseded_continuity_cannot_resume_after_failed_unload(setup_ha, monkeypatch):
-    from custom_components.eleconomy.history import replay
+    from custom_components.eleconomy.nucleus.imports import Imports
+    from custom_components.eleconomy.nucleus_recorder import replay
     from custom_components.eleconomy.runtime import Runtime
 
     hass, _ = await setup_ha(recorder=True)
@@ -332,17 +343,16 @@ async def test_superseded_continuity_cannot_resume_after_failed_unload(setup_ha,
     runtime.subscribe()
 
     def snapshot(store):
-        with store.transaction(write=False) as db:
-            return db.execute("SELECT day, origin, grain, payload FROM profiles ORDER BY day, origin, grain").fetchall()
+        return _nucleus_evidence(store)
 
-    direct = [row for row in await hass.async_add_executor_job(snapshot, runtime.store) if row[1] == "live"]
+    direct = [row for row in await hass.async_add_executor_job(snapshot, runtime.store) if row[1] == "direct"]
     assert direct
     first = asyncio.Event()
     commit = Runtime.commit_history
 
     async def pause_after_first_batch(self, operation, *args):
         result = await commit(self, operation, *args)
-        if operation == self.store.import_history_batch and not first.is_set():
+        if getattr(getattr(operation, "func", operation), "__func__", None) is Imports.publish and not first.is_set():
             first.set()
             raise asyncio.CancelledError
         return result
@@ -353,12 +363,13 @@ async def test_superseded_continuity_cannot_resume_after_failed_unload(setup_ha,
     await hass.async_block_till_done()
     old = entry.runtime_data
     await asyncio.wait_for(asyncio.shield(old.history_task), 10)
-    progress = await hass.async_add_executor_job(old.store.history_progress)
-    assert progress["status"] == "paused" and progress["done"] == 7
-    assert progress["id"] == old.history_request["id"] and old.history_request["continuity"]
+    previous_id = old.history_request["id"]
+    progress = await hass.async_add_executor_job(Imports(old.store).status, previous_id)
+    assert progress["status"] == "interrupted" and progress["cursor"] == 1
+    assert old.history_request["continuity"]
     profiles = await hass.async_add_executor_job(snapshot, old.store)
-    assert [row for row in profiles if row[1] == "live"] == direct
-    assert len([row for row in profiles if row[1] == "statistics"]) == 7
+    assert [row for row in profiles if row[1] == "direct"] == direct
+    assert len([row for row in profiles if row[1] == "statistics"]) == 1
 
     stop = old.stop
     refused = asyncio.Event()
@@ -376,10 +387,10 @@ async def test_superseded_continuity_cannot_resume_after_failed_unload(setup_ha,
     await hass.async_block_till_done()
     assert entry.runtime_data is old
     new_request = entry.options["history_request"]
-    assert new_request["id"] != progress["id"] and "continuity" not in new_request
+    assert new_request["id"] != previous_id and "continuity" not in new_request
     if old.history_task is not None:  # The old candidate incorrectly starts this task again.
         await asyncio.wait_for(asyncio.shield(old.history_task), 10)
-    assert (await hass.async_add_executor_job(old.store.history_progress)) == progress
+    assert (await hass.async_add_executor_job(Imports(old.store).status, previous_id)) == progress
     assert await hass.async_add_executor_job(snapshot, old.store) == profiles
     assert old.history_status == {"id": new_request["id"], "status": "paused"}
 
@@ -389,9 +400,9 @@ async def test_superseded_continuity_cannot_resume_after_failed_unload(setup_ha,
     await _history_done(new_hass, current)
     assert current.history_status["id"] == new_request["id"]
     assert current.history_status["covered"] == 0
-    finished = await new_hass.async_add_executor_job(current.store.history_progress)
+    finished = await new_hass.async_add_executor_job(Imports(current.store).status, new_request["id"])
     await replay(current, old.history_request)  # A delayed launch must not replace the new cursor.
-    assert await new_hass.async_add_executor_job(current.store.history_progress) == finished
+    assert await new_hass.async_add_executor_job(Imports(current.store).status, new_request["id"]) == finished
     assert await new_hass.async_add_executor_job(snapshot, current.store) == profiles
 
 

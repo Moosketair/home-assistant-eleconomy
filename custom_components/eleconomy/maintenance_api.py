@@ -23,9 +23,11 @@ OPTIONS = {
 }
 
 
-async def _erase(hass, entry, runtime, action, original_options):
+async def _erase(hass, connection, entry, runtime, action, original_options, reset):
     async with entry.setup_lock, runtime.maintenance_lock:
-        if (getattr(entry, "runtime_data", None) is not runtime or runtime.stopping.is_set()
+        if (not connection.user.is_admin or hass.config_entries.async_get_entry(entry.entry_id) is not entry
+                or getattr(entry, "runtime_data", None) is not runtime or runtime.stopping.is_set()
+                or runtime.history_reset is not reset
                 or (entry.options or entry.data) is not original_options):
             raise ValueError("Stale maintenance confirmation")
         await runtime.erase(action)
@@ -89,6 +91,7 @@ async def maintenance(hass, connection, msg):
         return
 
     execute = hass.async_add_executor_job
+    reset = runtime.history_reset
     try:
         if action == "status":
             result = await execute(runtime.store.maintenance_status)
@@ -124,7 +127,7 @@ async def maintenance(hass, connection, msg):
                     or not secrets.compare_digest(saved[2], msg["confirmation"])):
                 raise ValueError
             runtime.maintenance_confirmation = None  # consume before the first await
-            task = hass.async_create_task(_erase(hass, entry, runtime, action, saved[4]),
+            task = hass.async_create_task(_erase(hass, connection, entry, runtime, action, saved[4], reset),
                                           "Eleconomy confirmed maintenance")
             result = await asyncio.shield(task)
     except ValueError:
@@ -132,5 +135,10 @@ async def maintenance(hass, connection, msg):
         return
     except (OSError, sqlite3.Error, RuntimeError):
         connection.send_error(msg["id"], const.ERR_UNKNOWN_ERROR, "Maintenance did not fully complete")
+        return
+    if (not connection.user.is_admin or (action not in DESTRUCTIVE and (
+            runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
+            or runtime.history_reset is not reset))):
+        connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy operation no longer current")
         return
     connection.send_result(msg["id"], result)

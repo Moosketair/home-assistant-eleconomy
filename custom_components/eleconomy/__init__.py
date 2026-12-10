@@ -39,10 +39,12 @@ async def async_setup(hass, config):
 async def async_setup_entry(hass, entry):
     from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 
-    from .engine.store import IncompatibleSchema
+    from .nucleus_ha import TransitionRequired
     from .runtime import FactoryResetPending, Runtime
 
-    path = Path(hass.config.path(".storage", "eleconomy", f"{entry.entry_id}.sqlite"))
+    if entry.data.get("nucleus") != 3:
+        raise ConfigEntryError("Eleconomy v10 history is preserved; reconstruction requires N4")
+    path = Path(hass.config.path(".storage", "eleconomy", f"{entry.entry_id}.nucleus.sqlite"))
     try:
         runtime = Runtime(hass, entry, path)
         await runtime.start()
@@ -51,7 +53,7 @@ async def async_setup_entry(hass, entry):
         # waits for it and never starts collectors for a tombstoned entry.
         hass.async_create_background_task(_resume_factory_reset(hass, entry), "Eleconomy pending entry removal")
         raise ConfigEntryError("Eleconomy reset pending; remove the entry in Home Assistant if cleanup fails") from None
-    except IncompatibleSchema as exc:
+    except TransitionRequired as exc:
         raise ConfigEntryError(str(exc)) from None
     except (KeyError, OSError, sqlite3.Error, ValueError):
         raise ConfigEntryNotReady("Eleconomy storage or settings unavailable; history not reset") from None

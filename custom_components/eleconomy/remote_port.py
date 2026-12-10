@@ -11,7 +11,8 @@ from aiohttp import ClientTimeout
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .engine.gateways import Credentials, GatewayError
-from .engine.remote_sync import GATEWAYS, RemoteLedger
+from .engine.remote_sync import GATEWAYS
+from .nucleus_remote import NucleusLedger
 from .engine.tempo_feed import HISTORY_URL, TODAY_URL, historical, published
 
 
@@ -48,7 +49,7 @@ class HATransport:
 class RemoteSync:
     def __init__(self, runtime, config):
         self.runtime = runtime
-        self.ledger = RemoteLedger(runtime.store, config["gateway"], config["history"])
+        self.ledger = NucleusLedger(runtime.store, config["gateway"], config["history"])
         self.credentials = Credentials(config["meter"], config["bearer"])
         self.credential_id = config["credential_id"]
         self.provider = GATEWAYS[self.ledger.gateway](HATransport(runtime.hass), self.credentials)
@@ -90,6 +91,7 @@ class RemoteSync:
                 window = await execute(self.ledger.reserve, rt.now())
                 if window is None or rt.stopping.is_set():
                     return
+                rt.notify("import")
                 try:
                     rows = await self.provider.read(window.kind, window.start, window.end, historical=window.backfill)
                 except GatewayError as err:
@@ -97,12 +99,13 @@ class RemoteSync:
                     # refusal/Retry-After even while unload drains the transport.
                     # The ledger fences stale replies by the durable reservation.
                     await execute(self.ledger.fail, window, err.code, rt.now(), err.retry_after)
+                    rt.notify("import")
                 else:
                     if not rt.stopping.is_set() and await execute(
                         self.ledger.complete, window, rows, rt.now(), self.credentials.meter,
                     ):
-                        rt.tick = True
-                        rt.wake.set()
+                        rt.notify("days")
+                        await rt.refresh_imports()
                 self.failed = False
             except (OSError, sqlite3.Error, ValueError):
                 self.failed = True

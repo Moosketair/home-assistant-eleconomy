@@ -185,3 +185,41 @@ test("the last component detaches a shared subscription even during its handshak
   await pending;
   assert.equal(detached,1);
 });
+
+test("cut rejects old reads in every mounted view and does not coalesce new work with them",async()=>{
+  const pending:((obj:unknown)=>void)[]=[];
+  let event:(change:{kind:string; entry_id:string})=>void=()=>{};
+  const hass={connection:{subscribeMessage:async (on:typeof event)=>{event=on;return ()=>{};}},
+    user:{id:"a",is_admin:true},callWS:()=>new Promise(resolve=>pending.push(resolve))} as Hass;
+  const a=new Reads(()=>{}), b=new Reads(()=>{}), pa=new Polls(), pb=new Polls();
+  const root=globalThis as unknown as Record<string,unknown>;
+  root.document={hidden:true,addEventListener:()=>{},removeEventListener:()=>{}};
+  root.window={setInterval:()=>1,clearInterval:()=>{}};
+  const params=ui("dashboard",{entry_id:"synthetic"});
+  try {
+    for (const [view,poll] of [[a,pa],[b,pb]] as const) {
+      view.update(hass);
+      poll.start(0,0,()=>{},()=>{},change=>{
+        assert.equal(change.kind,"cut");
+        view.clear();
+        void view.load("day",params);
+      },()=>{});
+      poll.sync(hass);
+    }
+    const old=a.load("day",params);
+    void b.load("day",params);
+    assert.equal(pending.length,1);
+    event({kind:"cut",entry_id:"synthetic"});
+    assert.equal(pending.length,2);
+    pending[0]({kwh:5});
+    assert.equal(await old,undefined);
+    assert.deepEqual([a.read("day"),b.read("day")],[{state:"loading"},{state:"loading"}]);
+    pending[1]({kwh:null});
+    await a.load("day",params);
+    assert.deepEqual([a.read("day").data,b.read("day").data],[{kwh:null},{kwh:null}]);
+  } finally {
+    pa.stop(); pb.stop();
+    delete root.document;
+    delete root.window;
+  }
+});

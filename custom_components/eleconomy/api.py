@@ -61,7 +61,7 @@ async def history(hass, connection, msg):
             if not 0 < (end - start).days <= 366:
                 raise ValueError
             def read():
-                return {"days": runtime.store.history(scope, start, end)}
+                return _wire(runtime.store.history_range(scope, start, end))
         elif not any(key in msg for key in ("day", "start", "end")):
             connection.send_result(msg["id"], {"scope": runtime.scope, "power": runtime.active_power()})
             return
@@ -74,7 +74,7 @@ async def history(hass, connection, msg):
     except (OSError, sqlite3.Error):
         connection.send_error(msg["id"], const.ERR_UNKNOWN_ERROR, "Eleconomy storage unavailable")
         return
-    if (runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
+    if (not connection.user.is_admin or runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
             or runtime.history_reset is not reset):
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
         return
@@ -163,7 +163,7 @@ async def financial(hass, connection, msg):
     except (OSError, sqlite3.Error):
         connection.send_error(msg["id"], const.ERR_UNKNOWN_ERROR, "Eleconomy storage unavailable")
         return
-    if (runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
+    if (not connection.user.is_admin or runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
             or runtime.history_reset is not reset):
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
         return

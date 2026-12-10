@@ -26,8 +26,23 @@ from tests.test_ha import ENERGY, POWER, init, prepare_initial, setup_ha
 
 @pytest.mark.asyncio
 @pytest.mark.ha
-async def test_benchmark_recorder(setup_ha):
+async def test_benchmark_recorder(setup_ha, monkeypatch):
     assert {name for _, name in socket.if_nameindex()} == {"lo"}, "Use a dedicated loopback-only namespace"
+    from custom_components.eleconomy import nucleus_recorder
+    from custom_components.eleconomy.nucleus.imports import Imports
+
+    stages = {"recorder_s": 0.0, "publication_s": 0.0, "verification_s": 0.0}
+    def time_call(fn, key):
+        def timed(*args, **kwargs):
+            start = perf_counter()
+            try:
+                return fn(*args, **kwargs)
+            finally:
+                stages[key] += perf_counter()-start
+        return timed
+    monkeypatch.setattr(nucleus_recorder, "fetch", time_call(nucleus_recorder.fetch, "recorder_s"))
+    monkeypatch.setattr(Imports, "publish", time_call(Imports.publish, "publication_s"))
+    monkeypatch.setattr(Imports, "verify", time_call(Imports.verify, "verification_s"))
     hass, _ = await setup_ha(recorder=True)
     last = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     representative = os.getenv("ELECONOMY_BETA5_LOAD") == "1"
@@ -78,18 +93,25 @@ async def test_benchmark_recorder(setup_ha):
     await hass.async_block_till_done()
     runtime = entry.runtime_data
     cycles = 0
-    max_pending = 0
+    peak_wal = 0
+    live_api_ms = []
     async def reports():
-        nonlocal cycles, max_pending
+        nonlocal cycles, peak_wal
         while not runtime.history_task.done():
             cycles += 1
             hass.states.async_set(power, str(1000 + cycles%1000), POWER)
             for i, entity in enumerate(entities):
                 if cycles % (i%9+1) == 0:
                     hass.states.async_set(entity, str(10000+cycles/1_000_000), ENERGY)
-            if cycles % 50 == 0:
-                status = await hass.async_add_executor_job(runtime.store.maintenance_status)
-                max_pending = max(max_pending, status["recalculation_pending_days"])
+            if cycles % 20 == 0:
+                wal = runtime.store.path.with_name(runtime.store.path.name+"-wal")
+                if wal.exists():
+                    peak_wal = max(peak_wal, wal.stat().st_size)
+                from custom_components.eleconomy.ui_api import _live_day
+                t = perf_counter()
+                await hass.async_add_executor_job(_live_day, runtime, runtime.now(), "1000",
+                                                 runtime.active_period_status(runtime.now()))
+                live_api_ms.append(1000*(perf_counter()-t))
             await asyncio.sleep(.035)
 
     load = asyncio.create_task(reports()) if representative else None
@@ -100,24 +122,21 @@ async def test_benchmark_recorder(setup_ha):
             load.cancel()
             await asyncio.gather(load, return_exceptions=True)
     processing = perf_counter()-started
-    assert runtime.history_status["status"] == "complete"
-    assert runtime.history_status["covered"] == days*n
+    assert runtime.history_status["status"] in ("success", "partial")
+    assert runtime.history_status["cursor"] >= days*n and runtime.history_status["percent"] == 100
     started = perf_counter()
 
-    def finish():
-        while runtime.store.pending():
-            runtime.store.maintain(runtime.now())
-        with runtime.store.transaction(write=False) as db:
-            return (db.execute("SELECT COUNT(*) FROM profiles WHERE origin='statistics' AND grain='day'").fetchone()[0],
-                    db.execute("SELECT COUNT(*) FROM profiles WHERE origin='statistics' AND grain='half'").fetchone()[0])
+    def finish(store):
+        with store.transaction(write=False) as db:
+            return db.execute("SELECT COUNT(*) FROM days WHERE day<? AND bridge=0", (str(last.date()),)).fetchone()[0]
 
-    profiles, halves = await hass.async_add_executor_job(finish)
+    profiles = await hass.async_add_executor_job(finish, runtime.store)
     retention = {}
     if representative:
-        assert profiles >= days*n and halves == 0 and cycles > 10
+        assert profiles >= days*(1 + 19) and cycles > 10
         assert await hass.config_entries.async_reload(entry.entry_id)
         assert entry.runtime_data.epochs == runtime.epochs
-        assert await hass.async_add_executor_job(finish) == (profiles, halves)
+        assert await hass.async_add_executor_job(finish, entry.runtime_data.store) == profiles
         consolidation = perf_counter()-started
 
         def compact_and_read():
@@ -132,25 +151,23 @@ async def test_benchmark_recorder(setup_ha):
             before = rows()
             assert all(any(row["energy"] is not None for row in series) for series in before)
             t = perf_counter()
+            rows()
+            read_ms = 1000*(perf_counter()-t)
+            t = perf_counter()
             future = stamp(last+timedelta(days=91))
-            db.purge(future)
+            db.purge(future, era=db.era())
             purged = perf_counter()-t
-            during = rows()
-            assert any(r["pending"] for series in during for r in series)
-            without_pending = lambda result: [[{**r, "pending": False} for r in series] for series in result]
-            assert without_pending(during) == before
-            while db.pending():
-                db.maintain(future)
             assert rows() == before
-            return {"purge_s": round(purged, 3), "purge_and_republish_s": round(perf_counter()-t, 3),
-                    "bytes_before_purge": size}
+            return {"purge_s": round(purged, 3), "seven_day_read_ms": round(read_ms, 3),
+                     "bytes_before_purge": size, "bytes_after_purge": db.path.stat().st_size}
 
         retention = await hass.async_add_executor_job(compact_and_read)
     else:
-        assert (profiles, halves) == (days*n, 0)
+        assert profiles == days*n
         consolidation = perf_counter()-started
     print(json.dumps({"days": days, "sources": n, "hourly_intervals": days*n*24,
-                      "daily_profiles": days*n, "replay_including_setup_s": round(processing, 3),
-                      "remaining_consolidation_s": round(consolidation, 3),
+                      "daily_balances": profiles, "replay_including_setup_s": round(processing, 3),
+                      "post_import_reload_s": round(consolidation, 3),
                       "eleconomy_sqlite_bytes": runtime.store.path.stat().st_size,
-                      "live_cycles": cycles, "pending_peak_sampled": max_pending, **retention}))
+                      "live_cycles": cycles, "wal_peak_sampled": peak_wal,
+                      "live_api_max_ms": max(live_api_ms, default=None), **stages, **retention}))

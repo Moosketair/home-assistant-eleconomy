@@ -1,4 +1,4 @@
-"""Opt-in acceptance probe: native HA socket, disposable synthetic nucleus."""
+"""Native HA queue boundary on a disposable synthetic nucleus."""
 
 import asyncio
 import json
@@ -11,7 +11,7 @@ pytest.importorskip("homeassistant")
 
 from aiohttp import ClientSession, WSMsgType
 from aiohttp._websocket.writer import WebSocketWriter
-from homeassistant.auth.const import GROUP_ID_ADMIN
+from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_READ_ONLY
 from homeassistant.components import websocket_api as ws
 
 from custom_components.eleconomy.nucleus.store import Stale
@@ -27,19 +27,21 @@ pytestmark = [
 ]
 
 
-async def test_native_websocket_does_not_send_a_queued_response_after_cut(
+async def test_native_websocket_orders_enqueue_not_network_transmission(
         setup_ha, tmp_path, monkeypatch):
     hass, url = await setup_ha()
     access = await test_ha.token(hass, "Synthetic transport administrator", GROUP_ID_ADMIN)
+    viewer = await test_ha.token(hass, "Synthetic transport viewer", GROUP_ID_READ_ONLY)
     lab = Lab(tmp_path / "transport.sqlite")
 
     def seed():
         lab.price()
         lab.put([(0, 24, 5)])
         lab.close()
-        return lab.store.prepared_read("grid", J)
+        change = lab.change([(0, 24, 2)])
+        return lab.store.prepared_read("grid", J), change, lab.store.ticket((change,))
 
-    prepared = await hass.async_add_executor_job(seed)
+    prepared, change, ticket = await hass.async_add_executor_job(seed)
     stalled, resume, queued, rejected = (asyncio.Event() for _ in range(4))
     handoffs = []
     cut_committed = False
@@ -61,12 +63,16 @@ async def test_native_websocket_does_not_send_a_queued_response_after_cut(
     @ws.websocket_command({"type": "eleconomy/n3_transport_probe"})
     @ws.async_response
     async def probe(_hass, connection, msg):
-        ws.require_admin(connection)
+        if not connection.user.is_admin:
+            connection.send_error(msg["id"], "unauthorized", "Administrator required")
+            return
         serial = msg["id"]
         try:
             # Synchronous test fixture, not a proposed HA runtime adapter.
-            lab.store.deliver(prepared, lambda report: connection.send_result(
-                serial, {"synthetic_kwh": str(report.view.kwh)}))
+            selected = (await hass.async_add_executor_job(lab.store.prepared_read, "grid", J)
+                        if serial == 5 else prepared)
+            lab.store.deliver(selected, lambda report: connection.send_result(
+                serial, {"synthetic_kwh": str(report.view.kwh) if report.view.kwh is not None else None}))
         except Stale:
             connection.send_error(serial, "stale", "Synthetic cutoff committed")
             rejected.set()
@@ -76,6 +82,8 @@ async def test_native_websocket_does_not_send_a_queued_response_after_cut(
 
     ws.async_register_command(hass, probe)
     async with ClientSession() as session, asyncio.timeout(10):
+        forbidden = await test_ha.command(session, url, viewer, {"type": "eleconomy/n3_transport_probe"})
+        assert not forbidden["success"] and forbidden["error"]["code"] == "unauthorized"
         async with session.ws_connect(f"{url}/api/websocket") as socket:
             assert (await socket.receive_json())["type"] == "auth_required"
             await socket.send_json({"type": "auth", "access_token": access})
@@ -93,6 +101,8 @@ async def test_native_websocket_does_not_send_a_queued_response_after_cut(
                 await hass.async_add_executor_job(partial(lab.store.simulate_erase, lab.at(24), era=0))
                 cut_committed = True
                 assert (await hass.async_add_executor_job(lab.store.read, "grid", J)).view.kwh is None
+                with pytest.raises(Stale):
+                    await hass.async_add_executor_job(lab.store.apply, (change,), ticket)
                 await socket.send_json({"type": "eleconomy/n3_transport_probe", "id": 4})
                 await rejected.wait()
             finally:
@@ -100,9 +110,9 @@ async def test_native_websocket_does_not_send_a_queued_response_after_cut(
 
             assert (await socket.receive_json())["type"] == "pong"
             response = await socket.receive_json()
-            if response["id"] == 3:
-                after_cut = await socket.receive_json()
-            else:
-                after_cut = response
+            assert response["id"] == 3 and response["result"] == {"synthetic_kwh": "5"}
+            after_cut = await socket.receive_json()
             assert after_cut["id"] == 4 and after_cut["error"]["code"] == "stale"
-            assert (3, True) not in handoffs, "Core sent an old response still queued at the erase commit"
+            assert handoffs == [(1, False), (3, True)]
+            await socket.send_json({"type": "eleconomy/n3_transport_probe", "id": 5})
+            assert (await socket.receive_json())["result"] == {"synthetic_kwh": None}

@@ -32,6 +32,7 @@ export class Reads {
     this.hass = hass;
     const key = `${hass?.user?.id ?? ""}/${hass?.user?.is_admin ?? false}/${hass?.connected ?? true}`;
     if (this.userKey === key && this.connection === hass?.connection) return false;
+    if (this.connection && this.connection === hass?.connection) inflight.delete(this.connection);
     this.userKey = key;
     this.connection = hass?.connection;
     this.clear();
@@ -91,7 +92,7 @@ export class Reads {
 
 export const ui = (view: string, props: object = {}) => ({type: "eleconomy/ui", view, ...props});
 
-export type Change = {entry_id:string; kind:"live"|"days"|"plan"; days?:string[]};
+export type Change = {entry_id:string; kind:"live"|"days"|"plan"|"cut"|"import"; days?:string[]};
 type Listener = (change: Change)=>void;
 type Subscription = {listeners:Set<Listener>; stop?:()=>void};
 const signals = new WeakMap<object, Map<string,Subscription>>();
@@ -107,6 +108,7 @@ function listen(hass: Hass, user: string, listener: Listener) {
     list.set(user,group);
     state = group;
     void c.subscribeMessage<Change>(event=>{
+      if (event.kind === "cut") inflight.delete(c);
       for (const f of group.listeners) f(event);
     }, {type:"eleconomy/subscribe"}).then(stop=>{
       if (!group.listeners.size) stop();
@@ -131,7 +133,7 @@ export class Polls {
   private key?:string;
   private connection?:object;
   private listener:Listener=()=>{};
-  private dispatch:Listener = change=>{ if (!document.hidden) this.listener(change); };
+  private dispatch:Listener = change=>{ if (change.kind === "cut" || !document.hidden) this.listener(change); };
   sync(hass?:Hass) {
     const key=hass?.user?.is_admin && hass.connected!==false ? hass.user.id : undefined;
     if (this.key===key && this.connection===hass?.connection) return;

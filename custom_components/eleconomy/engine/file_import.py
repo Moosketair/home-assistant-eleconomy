@@ -164,7 +164,25 @@ class FileImport:
     def __init__(self):
         self._key = secrets.token_bytes(32)
 
-    def run(self, store, encoded, meter, configured, now, owner, receipt=None, filename=None):
+    def _plan(self, store, db, rows, kind, meter, correct):
+        if correct:
+            raise ValueError("Corrections require the nucleus")
+        return _plan(db, rows, kind)
+
+    def _commit(self, store, db, rows, kind, now, identity, accepted, token, bound, correct, decisions):
+        if not accepted:
+            return
+        if kind == "daily":
+            db.executemany("INSERT INTO file_days VALUES (?,?,?,?)", (
+                (str(d), str(rows[d]), now, identity) for d in accepted
+            ))
+            changed = [str(d) for d in accepted]
+        else:
+            changed = store_curves(store, db, (rows[d] for d in accepted), "file", now,
+                                   catalog_from(db, store.zone), file_identity=identity)
+        store._dirty(db, changed)
+
+    def run(self, store, encoded, meter, configured, now, owner, receipt=None, filename=None, correct=False):
         if store.zone != TEMPO_ZONE or not METER.fullmatch(meter) or configured not in (None, meter):
             raise ValueError("File meter or scope incompatible")
         fmt, declared, rows, duplicates, fingerprint, encoding = _decode(encoded, day_at(now, store.zone), filename)
@@ -180,9 +198,9 @@ class FileImport:
             bound = store._setting(db, "remote_meter")
             if bound is not None and (not salt or RemoteLedger._digest(salt, meter) != bound):
                 raise ValueError("History meter differs")
-            decisions, snapshot = _plan(db, rows, kind)
+            decisions, snapshot = self._plan(store, db, rows, kind, meter, correct)
             # Compare exactly what was previewed, not just the aggregate counts.
-            basis = json.dumps([fingerprint, identity, owner, meter, configured, bound, snapshot,
+            basis = json.dumps([fingerprint, identity, owner, meter, configured, bound, snapshot, correct,
                                 store._reset_state(db).get("era", 0),
                                 db.execute("SELECT count(*) FROM contract_revisions").fetchone()[0],
                                 db.execute("SELECT count(*) FROM tempo_revisions").fetchone()[0]],
@@ -214,18 +232,10 @@ class FileImport:
                 return {**result, "receipt": token}
             if not hmac.compare_digest(token, receipt):
                 return {"stale": True}
-            if accepted:
-                if bound is None:
-                    salt = salt or secrets.token_hex(32)
-                    store._set(db, "remote_salt", salt)
-                    store._set(db, "remote_meter", RemoteLedger._digest(salt, meter))
-                if kind == "daily":
-                    db.executemany("INSERT INTO file_days VALUES (?,?,?,?)", (
-                        (str(d), str(rows[d]), now, identity) for d in accepted
-                    ))
-                    changed = [str(d) for d in accepted]
-                else:
-                    changed = store_curves(store, db, (rows[d] for d in accepted), "file", now,
-                                           catalog_from(db, store.zone), file_identity=identity)
-                store._dirty(db, changed)
+            if accepted and bound is None:
+                salt = salt or secrets.token_hex(32)
+                store._set(db, "remote_salt", salt)
+                bound = RemoteLedger._digest(salt, meter)
+                store._set(db, "remote_meter", bound)
+            self._commit(store, db, rows, kind, now, identity, accepted, token, bound, correct, decisions)
             return {**result, "imported": len(accepted)}

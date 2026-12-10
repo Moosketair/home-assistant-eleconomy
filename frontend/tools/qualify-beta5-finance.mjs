@@ -31,8 +31,8 @@ try {
   await page.screenshot({path:join(captures,"paiements-formulaire-natif.png"),animations:"disabled"});
   await page.goto(`${url}/eleconomy/resume`);
   const today=panel.locator(".slot.today");
-  await today.getByText(/dernier résultat disponible|last available result/).waitFor({timeout:12_000});
-  await today.screenshot({path:join(captures,"jour-recuperation-et-recalcul.png")});
+  await today.getByText(/Relevés jusqu’à|Readings through/).first().waitFor({timeout:12_000});
+  await today.screenshot({path:join(captures,"jour-provisoire.png")});
   assert.match(await today.innerText(),/19[,.]49/);
 
   await page.evaluate(async ()=>{

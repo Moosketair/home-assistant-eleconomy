@@ -73,6 +73,8 @@ async def test_manual_schedule_can_be_explicitly_deferred_without_financial_fiel
 
 
 async def test_native_history_resumes_and_keeps_real_hourly_units(setup_ha, monkeypatch):
+    from custom_components.eleconomy import nucleus_recorder
+
     hass, _ = await setup_ha(recorder=True)
     midnight = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     first = midnight - timedelta(days=14)
@@ -92,28 +94,31 @@ async def test_native_history_resumes_and_keeps_real_hourly_units(setup_ha, monk
                                  history={"history_range": "custom", "history_start": str(first.date())})
     assert flow["step_id"].startswith("review") and entity not in flow["description_placeholders"]["history_selected"]
     assert not list(Path(hass.config.config_dir).glob(".storage/eleconomy*"))
-    read = history._read
+    read = nucleus_recorder.fetch
     calls = []
+    boundary = first.date()+timedelta(days=7)
 
-    def interrupt(*args):
-        calls.append(args[3])
-        if len(calls) == 2:
+    def interrupt(*args, **kwargs):
+        day = args[3]
+        calls.append(day)
+        if day == boundary and calls.count(day) == 1:
             raise OSError("Synthetic interruption at batch boundary")
-        return read(*args)
+        return read(*args, **kwargs)
 
-    monkeypatch.setattr(history, "_read", interrupt)
+    monkeypatch.setattr(nucleus_recorder, "fetch", interrupt)
     entry = (await mgr.async_configure(flow["flow_id"], {"next": "create"}))["result"]
     await hass.async_block_till_done()
     runtime = entry.runtime_data
     await asyncio.wait_for(asyncio.shield(runtime.history_task), 10)
-    assert runtime.history_status["status"] == "failed"
-    assert runtime.history_status["done"] == 7
+    assert runtime.history_status["status"] == "interrupted"
+    assert runtime.history_status["done"] == 8  # seven closed days and the current-day unit
+    assert runtime.history_status["covered"] == 7
     assert await hass.config_entries.async_reload(entry.entry_id)
     runtime = entry.runtime_data
     await asyncio.wait_for(asyncio.shield(runtime.history_task), 10)
-    assert calls == [first.date(), first.date()+timedelta(days=7), first.date()+timedelta(days=7)]
-    assert runtime.history_status["status"] == "complete" and runtime.history_status["done"] == 14
-    await hass.async_add_executor_job(runtime.store.maintain, runtime.now())
+    assert calls.count(first.date()) == 1 and calls.count(boundary) == 2
+    assert runtime.history_status["status"] == "partial" and runtime.history_status["done"] == 15
+    assert runtime.history_status["covered"] == 14
     day = first.date()
     row = await hass.async_add_executor_job(runtime.store.day, day, "grid_import")
     assert row["total"]["origin"] == "statistics"
@@ -121,7 +126,11 @@ async def test_native_history_resumes_and_keeps_real_hourly_units(setup_ha, monk
     second = await hass.async_add_executor_job(runtime.store.day, day+timedelta(days=1), "grid_import")
     assert Decimal(second["total"]["value"]) == 22
     detail = await hass.async_add_executor_job(runtime.store.detail, day, "grid_import")
-    assert detail["half"] == [] and detail["historical_corrections"] == []
+    assert detail["half"] == []
+    from custom_components.eleconomy.nucleus_ha import _scope
+    retained = await hass.async_add_executor_job(runtime.store.read, _scope(runtime.scope), day)
+    assert len(retained.view.native[0].cells) == 24 and all(c.resolution == HOUR for c in retained.view.native[0].cells)
+    assert retained.revision == 1
 
 
 async def test_history_preview_dates_follow_ha_local_midnight(setup_ha, monkeypatch):
@@ -149,6 +158,7 @@ async def _replay_fixture(setup_ha, *, days=1):
     entry = (await hass.config_entries.flow.async_configure(flow["flow_id"], {"next": "create"}))["result"]
     await hass.async_block_till_done()
     request = history.history_request({"history_range": "custom", "history_start": str(first.date())}, midnight.date())
+    request["correct"] = True
     # The test starts the task itself, but it must own the same saved request
     # as a task started by a normal integration reload.
     hass.config_entries.async_update_entry(entry, options={**(entry.options or entry.data), "history_request": request})
@@ -156,13 +166,16 @@ async def _replay_fixture(setup_ha, *, days=1):
 
 
 async def test_two_recorder_paths_commit_in_read_order(setup_ha, monkeypatch):
+    from custom_components.eleconomy import nucleus_recorder
+    from custom_components.eleconomy.nucleus.imports import Imports
     from custom_components.eleconomy import runtime as runtime_module
 
     hass, entry, day, request = await _replay_fixture(setup_ha)
     runtime = entry.runtime_data
     begin, stop = bounds(day, runtime.store.zone)
     def spans(value):
-        return [Span(begin, stop, Decimal(value), "recorder_unverified")]
+        return [Span(a, a+HOUR, Decimal(1 if i < value else 0), "recorder_unverified")
+                for i, a in enumerate(range(begin, stop, HOUR))]
 
     read, modern_ready = asyncio.Event(), asyncio.Event()
     class ObservedReplayLock(asyncio.Lock):
@@ -180,59 +193,68 @@ async def test_two_recorder_paths_commit_in_read_order(setup_ha, monkeypatch):
         hass.loop.call_soon_threadsafe(read.set)
         assert release.wait(5)
         return {"statistics": spans(24)}
-    def new_read(*args):
+    def new_read(*args, **kwargs):
         events.append("corrected read")
-        return {day: spans(23)}
+        return {"statistics": spans(23)}
     def ordered(*args, **kwargs):
-        events.append(f"{args[3][0].value} commit")
+        events.append(f"{sum(s.value for s in args[3])} commit")
         return apply(*args, **kwargs)
+    publish = Imports.publish
+    def observed_commit(self, *args, **kwargs):
+        result = publish(self, *args, **kwargs)
+        events.append("23 commit")
+        return result
     monkeypatch.setattr(runtime_module, "fetch", legacy_read)
-    monkeypatch.setattr(history, "_read", new_read)
+    monkeypatch.setattr(nucleus_recorder, "fetch", new_read)
+    monkeypatch.setattr(Imports, "publish", observed_commit)
     monkeypatch.setattr(runtime.store, "import_day", ordered)
-    runtime.history_days = 1
-    runtime.importer = entry.async_create_background_task(hass, runtime._import(), "legacy fixture")
+    source = next(iter(runtime.sources.values()))
+    runtime.importer = entry.async_create_background_task(
+        hass, runtime._recover_window(get_instance(hass), source, day, runtime.store.zone, False, False),
+        "automatic Recorder fixture")
     try:
         async with asyncio.timeout(5):
             await read.wait()
-            runtime.history_task = entry.async_create_background_task(hass, history.replay(runtime, request), "explicit fixture")
+            runtime.history_task = entry.async_create_background_task(hass, nucleus_recorder.replay(runtime, request), "explicit fixture")
             await modern_ready.wait()
             assert lock.locked() and events == ["old read"]
     finally:
         release.set()
     await asyncio.wait_for(asyncio.shield(runtime.history_task), 10)
     assert events == ["old read", "24 commit", "corrected read", "23 commit"]
-    await hass.async_add_executor_job(runtime.store.recalculate, str(day))
     report = await hass.async_add_executor_job(runtime.store.day_report, day, "grid_import")
-    assert report["day"]["total"]["value"] == "23"
-    assert [(r["previous"], r["updated"]) for r in report["detail"]["historical_corrections"]] == [("24", "23")]
+    assert report["total"]["value"] == "23" and report["revision"] == 2
 
 
 @pytest.mark.parametrize("committed", (False, True))
 async def test_cancel_history_during_executor_write_retains_exact_cursor(setup_ha, monkeypatch, committed):
+    from custom_components.eleconomy import nucleus_recorder
+    from custom_components.eleconomy.nucleus.imports import Imports
     hass, entry, day, request = await _replay_fixture(setup_ha)
     runtime, entered, release = entry.runtime_data, asyncio.Event(), Event()
     store = runtime.store
     begin, stop = bounds(day, store.zone)
-    monkeypatch.setattr(history, "_read", lambda *args: {
-        day: [Span(begin, stop, Decimal(24), "recorder_unverified")],
+    monkeypatch.setattr(nucleus_recorder, "fetch", lambda *args, **kwargs: {
+        "statistics": [Span(a, a+HOUR, Decimal(1), "recorder_unverified") for a in range(begin, stop, HOUR)],
     })
-    operation = store.import_history_batch
-    insert = store.import_day
+    operation = Imports.publish
     def gate():
         hass.loop.call_soon_threadsafe(entered.set)
         assert release.wait(5)
     if committed:
-        def finish(*args):
-            operation(*args)
+        def finish(*args, **kwargs):
+            value = operation(*args, **kwargs)
             gate()
-        monkeypatch.setattr(store, "import_history_batch", finish)
+            return value
+        monkeypatch.setattr(Imports, "publish", finish)
     else:
-        def rollback(*args, **kwargs):
-            assert insert(*args, **kwargs)
+        def abort():
             gate()
             raise sqlite3.OperationalError("Synthetic failure before transaction commit")
-        monkeypatch.setattr(store, "import_day", rollback)
-    runtime.history_task = entry.async_create_background_task(hass, history.replay(runtime, request), "cancel fixture")
+        def rollback(*args, **kwargs):
+            return operation(*args, **kwargs, before_commit=abort)
+        monkeypatch.setattr(Imports, "publish", rollback)
+    runtime.history_task = entry.async_create_background_task(hass, nucleus_recorder.replay(runtime, request), "cancel fixture")
     try:
         await asyncio.wait_for(entered.wait(), 5)
         runtime.history_task.cancel()
@@ -241,11 +263,9 @@ async def test_cancel_history_during_executor_write_retains_exact_cursor(setup_h
     finally:
         release.set()
     await asyncio.wait_for(asyncio.shield(runtime.history_task), 10)
-    job = await hass.async_add_executor_job(store.history_progress)
-    assert job["done"] == int(committed)
-    assert job["status"] == ("paused" if committed else "failed")
-    assert bool(job["cursors"]) is committed
-    await hass.async_add_executor_job(store.recalculate, str(day))
+    job = await hass.async_add_executor_job(Imports(store).status, request["id"])
+    assert job["cursor"] == int(committed) and job["published"] == int(committed)
+    assert job["status"] == "interrupted"
     row = await hass.async_add_executor_job(store.day, day, "grid_import")
     assert bool(row) is committed
     assert await hass.config_entries.async_reload(entry.entry_id)
@@ -253,16 +273,18 @@ async def test_cancel_history_during_executor_write_retains_exact_cursor(setup_h
 
 @pytest.mark.parametrize("stage", ("initial_read", "finish"))
 async def test_optional_history_storage_error_does_not_prevent_reload(setup_ha, monkeypatch, stage):
+    from custom_components.eleconomy.nucleus.imports import Imports
+    from custom_components.eleconomy.nucleus_recorder import replay
     hass, entry, _, request = await _replay_fixture(setup_ha)
     runtime = entry.runtime_data
-    method = "history_progress" if stage == "initial_read" else "finish_history"
-    def fail(*args):
+    method = "status" if stage == "initial_read" else "verify"
+    def fail(*args, **kwargs):
         raise sqlite3.OperationalError("Synthetic failure")
     with monkeypatch.context() as context:
-        context.setattr(runtime.store, method, fail)
-        runtime.history_task = entry.async_create_background_task(hass, history.replay(runtime, request), "storage fixture")
+        context.setattr(Imports, method, fail)
+        runtime.history_task = entry.async_create_background_task(hass, replay(runtime, request), "storage fixture")
         await asyncio.wait_for(asyncio.shield(runtime.history_task), 10)
-        assert runtime.history_status["status"] == "failed"
+        assert runtime.history_status["status"] == "interrupted"
         assert await hass.config_entries.async_reload(entry.entry_id)
         assert runtime.worker.done() and entry.state is ConfigEntryState.LOADED
 

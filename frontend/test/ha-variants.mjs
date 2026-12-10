@@ -67,16 +67,17 @@ try {
   } else if(fixture==="power-estimate") {
     await p.goto(`${url}/eleconomy-vide/equipements`);
     const cards=p.locator("eleconomy-card");
-    for (const [i,label,file] of [
-      [0,"Total TTC provisoire","26-historique-estime-ouvert.png"],
-      [1,"Total TTC estimé","27-historique-estime-clos.png"],
+    for (const [i,file] of [
+      [0,"26-historique-estime-ouvert.png"],
+      [1,"27-historique-estime-clos.png"],
     ]) {
       const card=cards.nth(i);
-      await card.getByText(label,{exact:true}).waitFor();
+      await card.getByText(/Coût énergétique connu, hors abonnement/).waitFor();
       await card.getByText("Inclut des estimations par intégration de puissance",{exact:true}).waitFor();
       assert.equal(await card.locator("eleconomy-bars").count(),0);
-      if(i===0) await card.getByText(/Cumul provisoire.*Relevés jusqu’à/).waitFor();
-      else assert.equal(await card.getByText(/Cumul provisoire/).count(),0);
+      if(i===0) await card.getByText(/Données partielles.*Relevés jusqu’à/).waitFor();
+      else assert.equal(await card.getByText(/Relevés jusqu’à/).count(),0);
+      assert.equal(await card.getByText(/^Total TTC (provisoire|estimé)$/).count(),0);
       await card.screenshot({path:resolve(captures,file),animations:"disabled"});
     }
   } else {

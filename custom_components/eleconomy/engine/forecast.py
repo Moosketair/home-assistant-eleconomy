@@ -6,7 +6,7 @@ from datetime import date
 from fractions import Fraction
 
 from .evidence import catalog_from
-from .finance import day_cost, days, observed_summary, rounded, summarize
+from .finance import days, observed_summary, rounded, summarize
 from .model import REGIMES
 from .tariffs import ONE_DAY, amount, date_value
 
@@ -266,6 +266,8 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal):
     closed_end = min(end, max(start, as_of))
     closed = finance.rows(db, catalog, scope, start, closed_end) if closed_end > start else []
     actual = summarize(closed)
+    if hasattr(finance, "include_trans_civil"):
+        actual = finance.include_trans_civil(db, catalog, scope, start, closed_end, actual)
     recent = finance.rows(db, catalog, scope, as_of - ONE_DAY * 42, as_of)
     earlier = {}
     prior_month = defaultdict(list)
@@ -320,8 +322,9 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal):
     future = (end - closed_end).days
     known_future = sum(by_method.values())
     expected_past = (closed_end - start).days
+    past_total_known = expected_past == 0 or actual["total"] is not None
     complete = (known_future == fixed_days == future
-                and actual["complete_days"] == expected_past and start < end)
+                 and past_total_known and start < end)
     return {
         "start": start.isoformat(), "end_exclusive": end.isoformat(), "as_of": as_of.isoformat(),
         "actual": actual, "future_days": future, "modeled_energy_days": known_future,
@@ -346,7 +349,7 @@ def overview(finance, scope, today, plan, *, live=None, open_at=None):
         month = predict(db, finance, catalog, scope, first, next_month, today, seasonal=False)
         annual = predict(db, finance, catalog, scope, year, year.replace(year=year.year+1), today, seasonal=True)
         current = (finance.rows(db, catalog, scope, today, today+ONE_DAY)[0] if open_at is None else
-                   day_cost(db, catalog, today, scope, source_day=finance.store.day(today, scope, db=db), open_at=open_at))
+                   finance.day_row(db, catalog, scope, today, open_at=open_at))
         cycle = None
         if "start" in plan:
             cycle = predict(db, finance, catalog, scope, date.fromisoformat(plan["start"]),
@@ -358,6 +361,10 @@ def overview(finance, scope, today, plan, *, live=None, open_at=None):
             result["observed"] = {"today": current, **{
                 key: observed_summary(period["actual"], current) for key, period in (("month", month), ("year", annual))
             }}
+            if hasattr(finance, "include_trans_civil"):
+                for key, start in (("month", first), ("year", year)):
+                    result["observed"][key] = finance.include_trans_civil(
+                        db, catalog, scope, start, today+ONE_DAY, result["observed"][key], now=open_at)
             actual = result["observed"]["month"]
         result["budget"] = budget_status(plan.get("budget"), actual, month["total"])
         if live is not None:

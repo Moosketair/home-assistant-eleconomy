@@ -330,12 +330,7 @@ if find_spec("homeassistant"):
                            "prices":{"hp":".278", "hc":".139"}, "hc":"01:00-07:00,15:00-17:00"}}})
             assert publish_price(".39")
             finance.edit_tariff("cancel", change, [change, 1], {}, True, runtime.now())
-            start = bounds(first, store.zone)[0]
             epochs = runtime.epochs
-            # Current live configuration remains identical; widen only the
-            # provenance intervals of this synthetic source creator.
-            with store.transaction() as db:
-                db.execute("UPDATE epochs SET opened=?", (start,))
             for i in range((today-first).days+1):
                 day = first+timedelta(days=i)
                 a,b = bounds(day,store.zone)
@@ -352,9 +347,10 @@ if find_spec("homeassistant"):
                         continue
                     if role=="temperature":
                         if day<today and i%5!=0:
-                            store.import_day(epochs[role],day,"recorder",[
-                                Span(a,b,Decimal(8+i%17),"estimated_temperature"),
-                            ])
+                            with store.transaction() as db:
+                                db.execute("INSERT INTO detail VALUES (?,?,?,?)", (
+                                    a, f"point:temperature:{epochs[role]}", "temperature",
+                                    json.dumps([b-a, str((b-a)*(8+i%17))])))
                         continue
                     gain = ((Decimal(".09") if day==today-timedelta(days=2) else Decimal(".017")) + Decimal(ix)/Decimal(3200)
                             if role.startswith("equipment:") else
@@ -362,8 +358,7 @@ if find_spec("homeassistant"):
                     intervals = [Span(x,y,gain * (y-x)/HOUR) for x,y in zip(edges,edges[1:])]
                     if intervals:
                         store.import_day(epochs[role],day,"recorder",intervals)
-                store.recalculate(str(day))
-            store.purge(runtime.now())
+            store.maintain(runtime.now())
 
         await hass.async_add_executor_job(seed)
         recorder = get_instance(hass)

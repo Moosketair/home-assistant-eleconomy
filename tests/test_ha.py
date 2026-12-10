@@ -408,7 +408,7 @@ async def test_history_import_acl_http_curve_and_browser(setup_ha, monkeypatch, 
 
     from custom_components.eleconomy.engine.gateways import Credentials, MyElectricalData
     from custom_components.eleconomy.engine.model import HOUR, TEMPO_ZONE, bounds
-    from custom_components.eleconomy.engine.remote_sync import RemoteLedger
+    from custom_components.eleconomy.nucleus_remote import NucleusLedger as RemoteLedger
     from custom_components.eleconomy.remote_port import HATransport
     from custom_components.eleconomy.runtime import Runtime
     from tests.test_04e import encode, fixture_curve, read_curve
@@ -482,8 +482,6 @@ async def test_history_import_acl_http_curve_and_browser(setup_ha, monkeypatch, 
         # Parse separately from the active HA event loop; no HTTP is made.
         curves,_=read_curve(payload,window.start,window.end)
         assert conso.complete(window,curves,now,METER)
-        for row in curves:
-            runtime.store.recalculate(str(row.day))
     await hass.async_add_executor_job(fixtures)
     async with ClientSession() as session:
         endpoint=f"{url}/api/eleconomy/history_import"
@@ -771,7 +769,8 @@ async def test_open_budget_matches_all_current_month_reads_after_core_restart(se
                                         (today, next_midnight, next_midnight+12*HOUR, 0 if switch_regime else 5)):
             assert runtime.store.import_day(runtime.epochs["energy"], day, "recorder",
                                             [Span(left, right, Decimal(value))])
-            assert runtime.store.recalculate(str(day))
+            assert runtime.store.day(day, runtime.scope)["total"]["value"] == str(value)
+        runtime.store.close(now, era=runtime.store.era())
 
     await hass.async_add_executor_job(seed)
     expected, remaining = ("4.00","56.00") if switch_regime else ("5.00","55.00")
@@ -1250,7 +1249,8 @@ async def test_v8_recreated_contract_ha_publication_keeps_three_euros_through_co
         scope = runtime.sources[entity].scope
         assert runtime.store.import_day(runtime.epochs["energy"], day(8), "recorder",
                                         [Span(at(8), at(9), Decimal(10))])
-        assert runtime.store.recalculate(str(day(8)))
+        assert runtime.store.day(day(8), scope)["total"]["value"] == "10"
+        runtime.store.close(at(9), era=runtime.store.era())
         return scope
 
     runtime = entry.runtime_data
@@ -1301,7 +1301,7 @@ async def test_v8_ha_refuses_old_database_without_reinitializing_it(setup_ha):
     before = await hass.async_add_executor_job(fixture)
     assert not await hass.config_entries.async_setup(entry.entry_id)
     assert entry.state is ConfigEntryState.SETUP_ERROR
-    assert "Incompatible Eleconomy development database v7" in entry.reason
+    assert "database preserved" in entry.reason and "requires N4" in entry.reason
     assert await hass.async_add_executor_job(path.read_bytes) == before
 
 
@@ -1513,7 +1513,7 @@ async def test_actual_admin_permissions_and_anonymized_diagnostics(setup_ha):
             assert set(exported["data"]) == {
                 "versions", "loaded", "operation", "storage", "history", "sources",
             }
-            assert exported["data"]["storage"]["schema"] == 10
+            assert exported["data"]["storage"]["schema"] == 3
             assert exported["data"]["storage"]["quick_check"] == "ok"
         old = entry.runtime_data
         async with session.post(form_url, headers=admin_headers,
@@ -1723,12 +1723,9 @@ async def test_real_recorder_replays_tempo_tariff_day_in_paris_not_ha_zone(setup
     entry = await complete(hass, await init(hass), {"energy": "sensor.total", "regime": "tempo"},
                            advanced={"history_days": 1}, tariffs={"blue_hp": record.entity_id})
     runtime = entry.runtime_data
-    async with asyncio.timeout(5):
-        while True:
-            result = await hass.async_add_executor_job(runtime.store.detail, day, runtime.scope)
-            if result["tariff_day"]:
-                break
-            await asyncio.sleep(.025)
+    if not runtime.history_task.done():
+        await asyncio.wait_for(asyncio.shield(runtime.history_task), 15)
+    result = await hass.async_add_executor_job(runtime.store.detail, day, runtime.scope)
     tariff, = result["tariff_day"]
     assert tariff["start"] == stamp(start) and start.hour in (4, 5)
     assert tariff["origin"] == "statistics" and Decimal(tariff["value"]) == length

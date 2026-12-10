@@ -1,7 +1,7 @@
 """SQLite publication of energy evidence; no dependency on the active store."""
 
 from collections import defaultdict
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -118,7 +118,11 @@ class Prepared:
 class Store:
     """One entry and one new, explicitly laboratory SQLite file."""
 
-    def __init__(self, path, *, zone="Europe/Paris", mode="local", sample_timing=None):
+    application_id = APP_ID
+    schema = SCHEMA
+
+    def __init__(self, path, *, zone="Europe/Paris", mode="local", sample_timing=None, reconfigure_mode=False,
+                 owner=None):
         self.path = Path(path)
         self.zone = ZoneInfo(zone)
         if mode not in ("local", "enedis", "hybrid") or (mode != "local" and zone != "Europe/Paris"):
@@ -126,18 +130,26 @@ class Store:
         self.mode = mode
         self.sample_timing = sample_timing
         if not self.path.exists():
-            self._create(zone, mode)
+            self._create(zone, mode, owner)
         with self._connection() as db:
-            if db.execute("PRAGMA application_id").fetchone()[0] != APP_ID:
+            if db.execute("PRAGMA application_id").fetchone()[0] != self.application_id:
                 raise ValueError("Not a laboratory nucleus database")
+            if owner is not None and self._get(db, "owner") != owner:
+                raise ValueError("Different entry owner")
             if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
                 db.execute("PRAGMA journal_mode=WAL")
             identity = self._get(db, "identity")
-            if not identity or identity[:2] != [zone, mode]:
+            if not identity or identity[0] != zone or (identity[1] != mode and not reconfigure_mode):
                 raise ValueError("Different entry configuration")
             self._entry = identity[2]
+        if identity[1] != mode:
+            with self._tx(True) as db:
+                self._authority(db, self._get(db, "era", 0))
+                if self._get(db, "identity") != identity:
+                    raise Stale("Configuration changed concurrently")
+                self._set(db, "identity", [zone, mode, self._entry])
 
-    def _create(self, zone, mode):
+    def _create(self, zone, mode, owner):
         # Publish only a complete file and never replace a file another
         # process has just created. The lab filesystem must support hard links.
         with NamedTemporaryFile(prefix=".nucleus-init-", dir=self.path.parent, delete=False) as tmp:
@@ -145,8 +157,10 @@ class Store:
         try:
             db = sqlite3.connect(temporary)
             try:
-                db.executescript(f"BEGIN IMMEDIATE;\n{SCHEMA}\nPRAGMA application_id={APP_ID};")
+                db.executescript(f"BEGIN IMMEDIATE;\n{self.schema}\nPRAGMA application_id={self.application_id};")
                 self._set(db, "identity", [zone, mode, token_hex(16)])
+                if owner is not None:
+                    self._set(db, "owner", owner)
                 db.commit()
             finally:
                 db.close()
@@ -166,7 +180,7 @@ class Store:
             db.close()
 
     @contextmanager
-    def _tx(self, write=False, *, before_commit=None):
+    def _tx(self, write=False, *, before_commit=None, commit_guard=None):
         with self._connection() as db:
             t = perf_counter()
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -175,7 +189,8 @@ class Store:
                 yield db
                 if before_commit:
                     before_commit()
-                db.commit()
+                with commit_guard() if commit_guard is not None else nullcontext():
+                    db.commit()
             except BaseException:
                 db.rollback()
                 raise
@@ -203,8 +218,11 @@ class Store:
 
     def ticket(self, changes=()):
         with self._tx() as db:
-            return Ticket(self._entry, self._get(db, "era", 0), tuple((key, self._dependencies(db, key))
-                          for key in sorted(self._keys(changes))))
+            return self._ticket(db, changes)
+
+    def _ticket(self, db, changes):
+        return Ticket(self._entry, self._get(db, "era", 0), tuple((key, self._dependencies(db, key))
+                      for key in sorted(self._keys(changes))))
 
     @staticmethod
     def _keys(changes):
@@ -627,13 +645,20 @@ class Store:
             return self._catalog(db).live(at, Decimal(watts)*1000 if watts else None, fresh(period),
                                           prefer_observed=prefer_observed)
 
+    def _catalog_stamp(self, db):
+        return self._get(db, "contracts"), self._get(db, "colors")
+
     def _report(self, db, scope, day, tariffs, *, open_at=None):
         key = (scope, day.isoformat(), 0)
         a, b = self._domain(key)
         revision, view, local, delta, _ = self._published(db, key, a)
         closed = key[1] < self._get(db, "closed_before", "")
-        provisional = not closed and open_at is not None and a < open_at <= b and view.support == ((a, open_at),)
-        return Report(view, value(view, tariffs, day=day, general=scope == "grid", valued=scope != "site_load",
+        provisional = (not closed and open_at is not None and a < open_at <= b
+                       and bool(view.support) and view.support == ((a, view.support[-1][1]),)
+                       and view.support[-1][1] <= open_at)
+        if open_at is not None and view.support and view.support[-1][1] > open_at:
+            view, local, delta = View(), View(), None
+        return Report(view, value(view, tariffs, day=day, general=scope in ("grid", "site_load"), valued=scope != "site_load",
                                   complete=closed and view.support == ((a, b),), provisional=provisional),
                       revision, (a, b), closed, local,
                       value(local, tariffs, valued=scope != "site_load") if local.native else None, delta)
@@ -648,7 +673,7 @@ class Store:
                             self._report(db, scope, day, Tariffs(self._catalog(db))))
 
     def deliver(self, prepared, send):
-        """Nonblocking actual handoff, serialised against an erase commit."""
+        """Nonblocking handoff to the caller's queue, ordered against erase."""
         with self._tx(True) as db:
             if prepared.entry != self._entry:
                 raise Stale("Response for a different entry")
@@ -660,41 +685,45 @@ class Store:
         if start >= end:
             raise ValueError("Empty window")
         with self._tx() as db:
-            a, b = (day_at(t, self.zone).isoformat() for t in (start, end-1))
-            rows = db.execute("SELECT day,bridge FROM days WHERE scope=? AND day BETWEEN ? AND ? ORDER BY day,bridge",
-                              (scope, a, b)).fetchall()
-            views, bridges = [], []
-            for label, bridge in rows:
-                left, right = bounds(date.fromisoformat(label), self.zone)
-                _, chosen, _, _, _ = self._published(db, (scope, label, bridge), left)
-                if bridge:
-                    bridges.append(chosen)
-                else:
-                    native = []
-                    for g in chosen.native:
-                        cells = []
-                        for c in g.cells:
-                            if start <= c.start and c.end <= end:
-                                cells.append(c)
-                            elif g.series.role == "power" and c.start < end and start < c.end:
-                                aa, bb = max(start, c.start), min(end, c.end)
-                                cells.append(cell(aa, bb, c.kwh*(bb-aa)/(c.end-c.start), quality=c.quality))
-                        if cells:
-                            native.append(Group(g.series, tuple(cells)))
-                    projected = tuple(native)
-                    views.append(View(projected, chosen.alternative if projected == chosen.native else ()))
-            used = coverage(g for v in views for g in v.native)
-            for bridge in bridges:
-                cells = tuple(Group(g.series, tuple(c for c in g.cells if start <= c.start and c.end <= end
-                                                    and not overlaps(c.support, used))) for g in bridge.native)
-                addition = View(tuple(g for g in cells if g.cells))
-                if addition.native:
-                    if addition.native == bridge.native:
-                        addition = bridge
-                    views.append(addition)
-                    used = union((*used, *addition.support))
+            civil, extra = self._window_views(db, scope, start, end)
             tariffs = Tariffs(self._catalog(db))
-            return tuple((v, value(v, tariffs, valued=scope != "site_load")) for v in views if v.native)
+            return tuple((v, value(v, tariffs, valued=scope != "site_load")) for v in (*civil, *extra))
+
+    def _window_views(self, db, scope, start, end):
+        a, b = (day_at(t, self.zone).isoformat() for t in (start, end-1))
+        rows = db.execute("SELECT day,bridge FROM days WHERE scope=? AND day BETWEEN ? AND ? ORDER BY day,bridge",
+                          (scope, a, b)).fetchall()
+        views, bridges = [], []
+        for label, bridge in rows:
+            left = self._domain((scope, label, bridge))[0]
+            _, chosen, _, _, _ = self._published(db, (scope, label, bridge), left)
+            if bridge:
+                bridges.append(chosen)
+                continue
+            native = []
+            for g in chosen.native:
+                cells = []
+                for c in g.cells:
+                    if start <= c.start and c.end <= end:
+                        cells.append(c)
+                    elif g.series.role == "power" and c.start < end and start < c.end:
+                        aa, bb = max(start, c.start), min(end, c.end)
+                        cells.append(cell(aa, bb, c.kwh*(bb-aa)/(c.end-c.start), quality=c.quality))
+                if cells:
+                    native.append(Group(g.series, tuple(cells)))
+            if native:
+                projected = tuple(native)
+                views.append(View(projected, chosen.alternative if projected == chosen.native else ()))
+        used = coverage(g for v in views for g in v.native)
+        additional = []
+        for bridge in bridges:
+            cells = tuple(Group(g.series, tuple(c for c in g.cells if start <= c.start and c.end <= end
+                                                and not overlaps(c.support, used))) for g in bridge.native)
+            addition = View(tuple(g for g in cells if g.cells))
+            if addition.native:
+                additional.append(bridge if addition.native == bridge.native else addition)
+                used = union((*used, *addition.support))
+        return views, additional
 
     def add_half_detail(self, at, key, amount, *, era):
         """Optional already-derived detail only; not a financial input."""
@@ -704,13 +733,13 @@ class Store:
                 raise ValueError("Invalid graph detail")
             db.execute("INSERT OR REPLACE INTO detail VALUES (?,?,?,?)", (at, key, "half", str(Fraction(amount))))
 
-    def purge(self, now, *, era, before_commit=None, limit=1024):
+    def purge(self, now, *, era, before_commit=None, limit=1024, raw_hours=72, half_days=90):
         """Drop bounded temporary batches; does not write days or read tariffs."""
         if not 0 < limit <= 4096:
             raise ValueError("Invalid purge bound")
         with self._tx(True, before_commit=before_commit) as db:
             self._authority(db, era)
-            candidates_before = day_at(now-90*DAY, self.zone).isoformat()
+            candidates_before = day_at(now-half_days*DAY, self.zone).isoformat()
             # A comparable corrective curve can still take over when a late
             # older withdrawal removes the journal. Keep only the admitted
             # current packet, not its versions or unbound temporary curves.
@@ -726,24 +755,27 @@ class Store:
                 else:
                     db.execute("DELETE FROM packets WHERE (scope,day,bridge,series)=(?,?,?,?)", key)
             n = len(packets)
-            for kind, days in (("raw", 3), ("half", 90)):
+            for kind, keep in (("raw", raw_hours*HOUR), ("half", half_days*DAY)):
                 n += db.execute("DELETE FROM detail WHERE (at,series,kind) IN (SELECT at,series,kind "
                                 "FROM detail WHERE at<? AND kind=? ORDER BY at LIMIT ?)",
-                                (now-days*DAY, kind, limit)).rowcount
+                                (now-keep, kind, limit)).rowcount
             return n
 
     def simulate_erase(self, cutoff, *, era, factory=False, before_commit=None):
         with self._tx(True, before_commit=before_commit) as db:
-            self._authority(db, era)
-            for table in ("days", "packets", "detail", "jobs"):
-                db.execute(f"DELETE FROM {table}")
-            db.execute("DELETE FROM state WHERE key LIKE 'point:%'")
-            db.execute("DELETE FROM state WHERE key LIKE 'cut:%'")
-            db.execute("DELETE FROM state WHERE key LIKE 'binding:%'")
+            self._erase(db, cutoff, era, factory)
+
+    def _erase(self, db, cutoff, era, factory):
+        self._authority(db, era)
+        db.execute("PRAGMA secure_delete=ON")
+        for table in ("days", "packets", "detail", "jobs"):
+            db.execute(f"DELETE FROM {table}")
+        db.execute("DELETE FROM state WHERE key LIKE 'point:%' OR key LIKE 'cut:%' OR key LIKE 'binding:%'")
+        if cutoff is not None:
             self._set(db, "cutoff", max(cutoff, self._get(db, "cutoff", cutoff)))
-            self._set(db, "era", era+1)
-            if factory:
-                self._set(db, "factory", True)
+        self._set(db, "era", era+1)
+        if factory:
+            self._set(db, "factory", True)
 
     def factory_pending(self):
         with self._tx() as db:

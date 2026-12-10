@@ -6,7 +6,7 @@ from hashlib import sha256
 
 from .engine.equipment import shares
 from .engine.evidence import catalog_from
-from .engine.finance import _allocate, day_cost, days, observed_summary, rounded, summarize
+from .engine.finance import _allocate, days, observed_summary, rounded, summarize
 from .engine.forecast import PLAN_METADATA, overview, settlement
 from .engine.model import HALF, TEMPO_ZONE, bounds, day_at, instant
 from .engine.store import decode, dump
@@ -192,6 +192,10 @@ def chart_row(row, label):
 
 
 def _half_hours(store, db, catalog, scope, day, source, now=None):
+    if hasattr(store, "half_rows"):
+        return [chart_row({**row, "kwh_status": consumption_status(row)},
+                          instant(row["at"]).astimezone(store.zone).isoformat())
+                for row in store.half_rows(db, catalog, scope, day, now)]
     start, end = bounds(day, store.zone)
     if not source or source["pending"] or not source.get("total"):
         return []
@@ -292,14 +296,24 @@ def timeline(finance, scope, start, end, resolution, now=None):
         if now is not None:
             today = day_at(now, store.zone)
             if end == today+ONE_DAY:
-                rows[-1] = day_cost(db, catalog, today, scope, source_day=store.day(today, scope, db=db), open_at=now)
+                rows[-1] = finance.day_row(db, catalog, scope, today, open_at=now)
         if resolution == "half":
             report = store.day(start, scope, db=db)
             detail = _half_hours(store, db, catalog, scope, start, report, now)
             summary = _summary(rows)
             return {"summary": summary, "bars": detail, "definition": rows[0], "resolution": "half",
-                    "curve": curve_view(db, catalog, start, report)}
-    return _timeline_rows(rows, resolution)
+                    "curve": store.curve_view(db, catalog, start, scope) if hasattr(store, "curve_view")
+                    else curve_view(db, catalog, start, report)}
+        result = _timeline_rows(rows, resolution)
+        if hasattr(finance, "include_trans_civil"):
+            result["summary"] = finance.include_trans_civil(db, catalog, scope, start, end, result["summary"], now=now)
+            if resolution == "month":
+                for i, row in enumerate(result["bars"]):
+                    first = date.fromisoformat(row["label"] + "-01")
+                    stop = (first.replace(day=28)+4*ONE_DAY).replace(day=1)
+                    result["bars"][i] = chart_row(finance.include_trans_civil(
+                        db, catalog, scope, max(first, start), min(stop, end), row, now=now), row["label"])
+        return result
 
 
 def reliability(store, scope, start, end):

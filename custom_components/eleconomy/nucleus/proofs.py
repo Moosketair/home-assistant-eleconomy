@@ -253,8 +253,10 @@ def _registers(main, choices, domain):
         return ()
     kwh = main.kwh
     difference = kwh - sum(c.kwh for g in parts for c in g.cells)
-    if difference and not (statistical and names == {"hp", "hc"}
-                           and 0 <= difference <= min(Fraction("0.5"), kwh / 10)):
+    if difference and not (
+        (not statistical and difference < 0)  # Keep a linked overclaim for the conflict check only.
+        or (statistical and names == {"hp", "hc"} and 0 <= difference <= min(Fraction("0.5"), kwh / 10))
+    ):
         return ()
     return parts
 
@@ -309,6 +311,8 @@ def select(groups, domain, mode, *, bridge=False):
         main = View((primary,))
         linked = next((g for g in curves if full(g) and measured(g) and g.series.origin == "curve"
                        and main.meter and g.series.meter == main.meter
+                       and g.series.authority == primary.series.authority
+                       and (primary.series.authority or g.series.source == primary.series.source)
                        and sum(c.kwh for c in g.cells) == main.kwh), None)
         chosen = View(main.native, (linked,) if linked else ())
     elif curve := next((g for g in curves if full(g) and measured(g) and g.series.origin == "curve"), None):

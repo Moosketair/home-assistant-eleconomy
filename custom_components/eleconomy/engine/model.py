@@ -9,6 +9,10 @@ from zoneinfo import ZoneInfo
 SECOND = 1_000_000
 HOUR = 3600 * SECOND
 HALF = HOUR // 2
+MAX_COMPARISONS = 12
+MAX_EQUIPMENT = 64
+# General/site reference and the redundant Base register occupy separate scopes.
+MAX_RECORDER_DAY_SCOPES = MAX_EQUIPMENT + MAX_COMPARISONS + 2
 EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 TEMPO_ZONE = ZoneInfo("Europe/Paris")
 ZERO = Decimal(0)

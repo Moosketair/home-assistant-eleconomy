@@ -93,11 +93,20 @@ export const definitions = (items: [string, unknown][]) =>
 export const precision = (value: Decimal, unit: string, l: string, decimals?: number) =>
   fmt(value,unit,l,decimals ?? (unit === "€" || unit === "€/h" ? 2 : 3), unit === "€" ? 2 : 0);
 
+function costEvidence(row:Row,l:string) {
+  if (row.partition_excess_kwh!=null) return html`<p class="quiet" role="status">
+    ${tr(l,"Sous-total indicatif · ventilation contradictoire","Indicative subtotal · conflicting breakdown")}
+    · ${tr(l,"Excès constaté","Demonstrated excess")} ${precision(row.partition_excess_kwh,"kWh",l)}</p>`;
+  return row.estimated_energy!=null ? html`<p class="quiet">${tr(l,"Part du coût estimée","Estimated share of cost")}
+    · ${precision(row.estimated_energy,"€",l)}</p>` : nothing;
+}
+
 export function financeRow(row: Row, l: string, fixed = true, decimals?: number) {
   const energyOnly = fixed && row.total == null && row.energy != null;
   return html`<div class="amount">${precision(fixed && !energyOnly ? row.total : row.energy,"€",l,decimals)}</div>
     ${energyOnly ? html`<p class="quiet">${tr(l,"Énergie valorisée seule · total TTC indisponible","Priced energy only · total incl. tax unavailable")}</p>` : nothing}
     <p class="secondary-value">${precision(row.kwh,"kWh",l,decimals)}</p>
+    ${costEvidence(row,l)}
     <div class="chips">${chip(labelOf(row.pending || row.pending_days ? "pending" : fixed ? row.status : row.energy_status ?? row.status,l))}
       ${row.quality ? chip(labelOf(row.quality,l)) : nothing}</div>
     <details><summary>${tr(l,"Détail TTC","Tax-inclusive details")}</summary>${splitBill(row,l,decimals,fixed)}</details>`;
@@ -116,6 +125,7 @@ export function observedBill(row: Row, l: string, zone: string, monthly = false,
         tr(l,"En cours","In progress")}` : row.status === "partial" ? html`· ${tr(l,"Données partielles","Incomplete data")}` : nothing}
       ${row.estimated || row.quality?.startsWith("estimated") ? html`· ${tr(l,"Estimé","Estimated")}` : nothing}</p>
     ${row.through ? html`<small>${tr(l,"Relevés jusqu’à","Readings through")} ${clock(row.through,l,zone,true,true)}</small>` : nothing}
+    ${costEvidence(row,l)}
     ${row.pending || row.pending_days ? html`<p class="quiet" role="status">${labelOf("pending",l)}${
       row.kwh!=null?tr(l," · dernier résultat disponible"," · last available result"):""}</p>`:nothing}
     <details><summary>${tr(l,"Détails","Details")}</summary>
@@ -237,7 +247,11 @@ export function power(live: Live, samples: Sample[], l: string, zone: string, mi
 export function graph(result: Timeline, l: string, unit: Unit, fixed: boolean, labels: Labels,
                       orientation: Orientation, decimals?: number, palette?: Record<string,string>) {
   const unavailableTotal=unit==="€"&&fixed&&result.resolution!=="half"&&result.bars.some(r=>r.total==null&&r.energy!=null);
-  return html`${unavailableTotal?html`<p class="quiet">${tr(l,"Totaux incomplets : graphique hors abonnement",
+  const crossings=result.summary.trans_civil;
+  return html`${crossings?.length?html`<p class="quiet">${tr(l,
+    "Relevés traversant minuit inclus dans le bilan de la période, sans répartition par jour.",
+    "Readings spanning midnight are included in the period report, without splitting them into days.")}</p>`:nothing}
+    ${unavailableTotal?html`<p class="quiet">${tr(l,"Totaux incomplets : graphique hors abonnement",
      "Incomplete totals: chart excludes subscription")}</p>`:nothing}
      <eleconomy-bars .rows=${result.bars} .lang=${l} .unit=${unit} .fixed=${fixed && !unavailableTotal && result.resolution !== "half"}
        .labels=${labels} .orientation=${orientation} .decimals=${decimals} .palette=${palette ?? {}}></eleconomy-bars>`;
