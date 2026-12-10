@@ -168,9 +168,11 @@ class Imports:
                         reduced += 1
                 if missing == len(expected_units):
                     return report.revision, 0, False, False, missing, reduced
-                grade = 2 if not missing and report.view.support == (report.domain,) else 1
-                has_cost = report.cost.justified is not None or report.cost.estimated is not None
-                return report.revision, grade, has_cost, bool(report.cost.unpriced_kwh), missing, reduced
+                local = p["parameters"].get("kind") == "recorder" and report.local_cost is not None
+                view, cost = (report.local, report.local_cost) if local else (report.view, report.cost)
+                grade = 2 if not missing and view.support == (report.domain,) else 1
+                has_cost = cost.justified is not None or cost.estimated is not None
+                return report.revision, grade, has_cost, bool(cost.unpriced_kwh), missing, reduced
 
             for day, scope in sorted(pairs):
                 checked[day, scope] = assess(db, day, scope)

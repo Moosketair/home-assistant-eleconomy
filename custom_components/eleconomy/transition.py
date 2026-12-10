@@ -7,6 +7,7 @@ import hmac
 import json
 from os import SEEK_END
 from pathlib import Path
+import re
 from secrets import token_hex
 from shutil import copyfile
 import sqlite3
@@ -26,6 +27,8 @@ CATALOG = {
     "tempo_revisions": "day,revision,color,origin",
 }
 REQUIRED_V10_TABLES = {*CATALOG, "settings", "epochs", "finance_commands"}
+LEGACY_DIGEST = re.compile(r"[a-f0-9]{64}")
+NATIVE_ID = re.compile(r"[a-f0-9]{32}")
 
 
 def paths(hass, entry):
@@ -110,9 +113,12 @@ def recover(path, config, meter, zone):
                 raise ValueError("Invalid manual Tempo calendar")
         for at, rev, _, _, _, _, regime, end, _, payload in rows["contract_revisions"]:
             Contract.parse(at, rev, regime, {**json.loads(payload), "end": end})
-        if (command := config.get("finance_command")) and (command.get("contract") or command.get("colors")):
-            if not old.execute("SELECT 1 FROM finance_commands WHERE id=?", (command["id"],)).fetchone():
-                raise ValueError("A catalogue edit has not committed in beta.4")
+        command = config.get("finance_command") or {}
+        command_id = command.get("id", "")
+        committed_command = bool(NATIVE_ID.fullmatch(command_id) and
+                                 old.execute("SELECT 1 FROM finance_commands WHERE id=?", (command_id,)).fetchone())
+        if not committed_command and (command.get("contract") or command.get("colors")):
+            raise ValueError("A catalogue edit has not committed in beta.4")
 
         def setting(key):
             row = old.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
@@ -123,9 +129,16 @@ def recover(path, config, meter, zone):
         if setting("zone") not in (None, zone):
             raise ValueError("The configured civil zone differs from beta.4")
 
-        epochs = {role: (epoch, json.loads(src), suspended, opened)
-                  for role, epoch, src, suspended, opened in old.execute(
-                      "SELECT role,id,source,suspended,opened FROM epochs WHERE closed IS NULL")}
+        epochs = {}
+        same_confirmation = False
+        confirmation = config.get("confirmation", "")
+        configured = {src["role"]: src for src in config["sources"]}
+        for role, epoch, raw, suspended, opened, approved in old.execute(
+                "SELECT role,id,source,suspended,opened,confirmation FROM epochs WHERE closed IS NULL"):
+            src = json.loads(raw)
+            epochs[role] = (epoch, src, suspended, opened)
+            if NATIVE_ID.fullmatch(confirmation) and approved == confirmation and configured.get(role) == src:
+                same_confirmation = True
         restrictions = {src["entity"]: until for _, src, until, _ in epochs.values() if until is not None}
         replacements = dict(config.get("history_replacements", {}))
         request = config.get("history_request") or {}
@@ -172,24 +185,35 @@ def recover(path, config, meter, zone):
                 continuity_lost = True
 
         cooldown = {}
+        same_gateway = False
+        bound = setting("remote_meter")
+        salt = setting("remote_salt")
+        if bound is not None and (not LEGACY_DIGEST.fullmatch(bound) or not salt or not LEGACY_DIGEST.fullmatch(salt)):
+            raise ValueError("Invalid legacy meter restriction")
+        digest = (hmac.digest(bytes.fromhex(salt), meter.encode(), "sha256").hex()
+                  if salt and LEGACY_DIGEST.fullmatch(salt) and meter else None)
+        if remote and bound is not None and (digest is None or not hmac.compare_digest(digest, bound)):
+            raise ValueError("Unverified gateway meter")
         for gateway in ("myelectricaldata", "conso_api"):
             state = json.loads(setting(f"remote_state:{gateway}") or "{}")
+            if remote and remote["gateway"] == gateway:
+                credential = remote.get("credential_id", "")
+                same_gateway = (bool(NATIVE_ID.fullmatch(credential)) and state.get("credential_id") == credential
+                                and digest is not None and hmac.compare_digest(state.get("identity", ""), digest))
             cooldown[gateway] = {k: state[k] for k in ("next", "error") if k in state
                                  and (k == "next" or state[k] in ("reauth", "forbidden"))}
-        bound = setting("remote_meter")
-        if remote and bound is not None:
-            salt = setting("remote_salt")
-            if not salt or not meter or not hmac.compare_digest(
-                hmac.digest(bytes.fromhex(salt), meter.encode(), "sha256").hex(), bound
-            ):
-                raise ValueError("Unverified gateway meter")
-    return rows, restrictions, replacements, graph_ok, continuity, continuity_lost, cooldown, bound is not None
+        # v10 has no owner field. A filename and a zone alone are not evidence
+        # that these dated tariffs belong to this Home Assistant entry.
+        if not (same_confirmation or committed_command or same_gateway):
+            raise ValueError("Cannot establish that this v10 catalogue belongs to this entry")
+    binding = (salt, bound) if bound is not None else None
+    return rows, restrictions, replacements, graph_ok, continuity, continuity_lost, cooldown, binding
 
 
 def initialize(store, path, config, meter, request):
     """Commit parameters and the receipt in the same initial SQLite transaction."""
     recovered = recover(path, config, meter, store.zone.key)
-    rows, restrictions, replacements, graph_ok, continuity, lost, cooldown, bound = recovered
+    rows, restrictions, replacements, graph_ok, continuity, lost, cooldown, binding = recovered
     receipt = sha256(dump([config, recovered]).encode()).hexdigest()
 
     # Store publishes a complete file by linking it before unlinking the
@@ -231,7 +255,7 @@ def initialize(store, path, config, meter, request):
                 **cooldown[remote["gateway"]], "identity": identity, "credential_id": remote["credential_id"],
             }
             store._set(db, "remote_salt", salt)
-            if bound:
+            if binding:
                 store._set(db, "remote_meter", identity)
             job = f"{request['id']}:enedis"
             end = date_value(request["end"])
@@ -244,6 +268,11 @@ def initialize(store, path, config, meter, request):
             jobs.plan(job, [(end-timedelta(days=i+1), "grid", remote["gateway"]) for i in range(depth)],
                       era=0, newest=True, _db=db)
             store._set(db, "v10_enedis_job", job)
+        elif binding:
+            # Local mode has no PRM to rekey. Retain only the equality guard
+            # proved to belong to this v10 file, never a gateway reservation.
+            store._set(db, "remote_salt", binding[0])
+            store._set(db, "remote_meter", binding[1])
         for gateway, guard in cooldown.items():
             if guard:
                 store._set(db, f"remote_state:{gateway}", dump(guard))
@@ -257,8 +286,10 @@ def initialize(store, path, config, meter, request):
         saved = store._get(db, "v10_reconstruction")
         if saved["receipt"] != receipt:
             raise ValueError("Recovered parameters differ from the pending reconstruction")
-        # Check the copied values before activating the entry. No worker runs yet.
+        # Some runtime data may have committed before HA persisted its entry
+        # marker. Keep it; the recovered catalogue rows must still all exist.
         for table, columns in CATALOG.items():
-            if rows[table] != db.execute(f"SELECT {columns} FROM {table} ORDER BY 1,2").fetchall():
+            saved_rows = set(db.execute(f"SELECT {columns} FROM {table}"))
+            if not set(rows[table]) <= saved_rows:
                 raise ValueError("Recovered catalogue differs")
     return saved["request"], replacements, graph_ok, continuity, lost

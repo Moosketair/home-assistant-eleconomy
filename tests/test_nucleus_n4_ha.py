@@ -1,6 +1,7 @@
 """Cold beta.4 package replacement with real isolated Core and Recorder."""
 
 import asyncio
+from contextlib import closing
 from datetime import date, timedelta
 from decimal import Decimal
 from functools import partial
@@ -11,10 +12,12 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
 from threading import Event
+from types import SimpleNamespace
 
 import pytest
 
@@ -147,7 +150,15 @@ async def _no_recorder(setup_ha, lab, expected):
     hass, url = await setup_ha(fixture_dir=copy, zone="Europe/Paris")
     entry = hass.config_entries.async_get_entry(expected["id"])
     assert "recorder" not in hass.config.components and entry.state is ConfigEntryState.SETUP_ERROR
-    key = await token(hass, "Transition sans Recorder", GROUP_ID_ADMIN)
+    runtime = await _approve(hass, url, entry)
+    await asyncio.wait_for(asyncio.shield(runtime.history_task), 15)
+    assert runtime.history_status["status"] == "partial" and runtime.history_status["still_published"] == 0
+    assert runtime.finance_plan == expected["plan"]
+    await hass.async_stop(force=True)
+
+
+async def _approve(hass, url, entry):
+    key = await token(hass, "Reprise synthétique", GROUP_ID_ADMIN)
     api = f"{url}/api/repairs/issues/fix"
     async with ClientSession(headers={"Authorization": f"Bearer {key}"}) as session:
         async with session.post(api, json={"handler": "eleconomy", "issue_id": f"reconstruct_v10_{entry.entry_id}"}) as res:
@@ -157,16 +168,59 @@ async def _no_recorder(setup_ha, lab, expected):
     async with asyncio.timeout(10):
         while entry.state is not ConfigEntryState.LOADED:
             await asyncio.sleep(.025)
-    runtime = entry.runtime_data
-    await asyncio.wait_for(asyncio.shield(runtime.history_task), 15)
-    assert runtime.history_status["status"] == "partial" and runtime.history_status["still_published"] == 0
-    assert runtime.finance_plan == expected["plan"]
-    await hass.async_stop(force=True)
+    return entry.runtime_data
+
+
+async def _activate_without_native_save(setup_ha, lab):
+    """Crash the disposable Core after SQLite commits but before the HA marker."""
+    hass, url = await setup_ha(fixture_dir=lab/"before-save", recorder=True, zone="Europe/Paris")
+    expected = json.loads((lab/"expected.json").read_text())
+    entry = hass.config_entries.async_get_entry(expected["id"])
+    assert not entry.data.get("v10_transition")
+    entry_storage = hass.config_entries._store
+    entry_storage._async_cleanup_delay_listener()
+    entry_storage.async_delay_save = lambda *_args, **_kwargs: None
+    runtime = await _approve(hass, url, entry)
+    await asyncio.wait_for(asyncio.shield(runtime.history_task), 30)
+    assert runtime.history_status["phase"] == "final"
+    await hass.async_add_executor_job(runtime.finance.apply, {
+        "id": "test-edit-before-native-save", "contract": {
+            "effective": bounds(date.fromisoformat(expected["day"]), runtime.store.zone)[0], "regime": "base",
+            "payload": {"supplier": "Barème après activation", "monthly": "12", "prices": {"base": ".30"}},
+        },
+    })
+    assert entry.data.get("v10_transition") is True
+    (lab/"crash-request.json").write_text(json.dumps(runtime.history_request))
+    os._exit(0)  # deliberate power-loss surrogate, only in the synthetic child process
+
+
+async def _recover_after_crash(setup_ha, lab, expected):
+    stage = lab/"before-save"
+    shutil.copytree(lab/"rollback", stage)
+    installed = stage/"custom_components"/"eleconomy"
+    installed.rename(lab/"before-save-old-package")
+    shutil.copytree(ROOT/"custom_components"/"eleconomy", installed, ignore=shutil.ignore_patterns("__pycache__"))
+    await _child(ROOT, lab, "activated")
+    entry_id = expected["id"]
+    db_path = stage/".storage"/"eleconomy"/f"{entry_id}.nucleus.sqlite"
+    request = json.loads((lab/"crash-request.json").read_text())
+    with closing(sqlite3.connect(db_path.as_uri()+"?mode=ro", uri=True)) as db:
+        before = db.execute("SELECT id,progress FROM jobs").fetchall()
+    hass, url = await setup_ha(fixture_dir=stage, recorder=True, zone="Europe/Paris")
+    entry = hass.config_entries.async_get_entry(entry_id)
+    assert entry.state is ConfigEntryState.SETUP_ERROR and not entry.data.get("v10_transition")
+    runtime = await _approve(hass, url, entry)
+    await asyncio.wait_for(asyncio.shield(runtime.history_task), 8)
+    assert runtime.history_request == request and runtime.finance_plan == expected["plan"]
+    with runtime.store.transaction(write=False) as db:
+        assert db.execute("SELECT id,progress FROM jobs").fetchall() == before
+    assert runtime.finance.revisions()["contracts"][0]["supplier"] == "Barème après activation"
 
 
 async def _child(cwd, lab, phase):
     proc = await asyncio.create_subprocess_exec(
-        sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short", str(Path("tests") / Path(__file__).name),
+        sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short",
+        f"tests/{Path(__file__).name}::test_beta4_exact_transition_and_rollback",
         cwd=cwd, env={**os.environ, HANDOFF: phase, "ELECONOMY_N4_LAB": str(lab)}, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
     )
@@ -203,7 +257,9 @@ async def _captures(hass, url, phase):
 async def test_beta4_exact_transition_and_rollback(setup_ha, tmp_path, monkeypatch):
     assert {name for _, name in socket.if_nameindex()} == {"lo"}, "Use a dedicated loopback-only namespace"
     if phase := os.environ.get(HANDOFF):
-        await {"seed": _seed, "restore": _restore}[phase](setup_ha, Path(os.environ["ELECONOMY_N4_LAB"]))
+        await {"seed": _seed, "restore": _restore, "activated": _activate_without_native_save}[phase](
+            setup_ha, Path(os.environ["ELECONOMY_N4_LAB"]),
+        )
         return
     lab = tmp_path
     package = lab / "public"
@@ -331,3 +387,55 @@ async def test_beta4_exact_transition_and_rollback(setup_ha, tmp_path, monkeypat
     await hass.async_stop(force=True)
     await _child(package, lab, "restore")
     await _no_recorder(setup_ha, lab, expected)
+    await _recover_after_crash(setup_ha, lab, expected)
+
+
+async def test_enedis_retry_verification_without_another_request(setup_ha, tmp_path, monkeypatch):
+    from custom_components.eleconomy.engine.gateways import DailyMeasurement
+    from custom_components.eleconomy.nucleus.imports import Imports
+    from custom_components.eleconomy.nucleus_ha import HAFinance
+    from custom_components.eleconomy.remote_port import RemoteSync
+    from custom_components.eleconomy.runtime import Runtime
+    from custom_components.eleconomy.transition import initialize
+    from tests.nucleus_fixture import store_at
+    from tests.test_completion import METER, TOKEN
+    from tests.test_nucleus_n4 import DAY, REFERENCE, REQUEST, local_config, old_db
+
+    hass, _ = await setup_ha(zone="Europe/Paris")
+    old = tmp_path/"entry.sqlite"
+    store = store_at(tmp_path/"entry.nucleus.sqlite", mode="hybrid")
+    store.transitioned = True
+    old_db(old, store.zone)
+    remote = {"gateway": "myelectricaldata", "history": 1, "credential_id": REFERENCE}
+    initialize(store, old, {**local_config(), "mode": "hybrid", "remote": remote}, METER, REQUEST)
+    now = bounds(DAY, store.zone)[0]
+    store.close(now, era=0)
+    runtime = SimpleNamespace(hass=hass, store=store, stopping=asyncio.Event(), now=lambda: now, notify=lambda _: None)
+    runtime.refresh_imports = partial(Runtime.refresh_imports, runtime)
+    sync = RemoteSync(runtime, {**remote, "meter": METER, "bearer": TOKEN})
+    await sync.start()
+    reads = []
+    async def transport(kind, start, end, *, historical):
+        reads.append((kind, start, end, historical))
+        return (DailyMeasurement(DAY-timedelta(days=1), Decimal(10)),)
+    monkeypatch.setattr(sync.provider, "read", transport)
+
+    original = store._catalog_stamp
+    stamps = []
+    def competing_edit(db):
+        stamp = original(db)
+        if not stamps:
+            HAFinance(store).apply({"id": "synthetic-edit", "contract": {
+                "effective": bounds(DAY-timedelta(days=2), store.zone)[0], "regime": "base",
+                "payload": {"supplier": "Fixture", "monthly": "31", "prices": {"base": ".30"}},
+            }})
+        stamps.append(stamp)
+        return stamp
+    monkeypatch.setattr(store, "_catalog_stamp", competing_edit)
+    await sync.sync()
+    job = REQUEST["id"]+":enedis"
+    assert Imports(store).status(job)["phase"] == "costs" and Imports(store).status(job)["percent"] == 99
+    await sync.sync()
+    assert len(reads) == 1 and Imports(store).status(job)["status"] == "success"
+    row, = HAFinance(store).history("grid_import", DAY-timedelta(days=1), DAY)["days"]
+    assert row["justified_energy"] == 3

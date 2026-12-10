@@ -6,7 +6,7 @@ import hmac
 import json
 
 from .engine.gateways import ConsoAPI
-from .engine.model import HOUR, bounds
+from .engine.model import HOUR, bounds, day_at
 from .engine.remote_sync import RemoteLedger, Window
 from .nucleus.imports import Imports
 from .nucleus.proofs import Series, cell, overlaps
@@ -95,15 +95,25 @@ class NucleusLedger(RemoteLedger):
         store = self.store
         with store.transaction() as db:
             state = self._read(db)
+            serial = state.get("serial")
+            pending = state.get("job") and state.get("job_serial") == serial and state.get("finished") != serial
+            recent = False
             if reconstruction := store._get(db, "v10_enedis_job"):
                 plan, status = Imports._load(db, reconstruction)
                 if status["status"] in ("active", "interrupted"):
-                    if status["parameters"]["gateway"] == self.gateway:
-                        return self._reserve_reconstruction(db, reconstruction, plan, status, state, now)
-                    Imports(store).stop(reconstruction, "cancelled", era=store._get(db, "era", 0), _db=db)
-            serial = state.get("serial")
-            if (state.get("job") and state.get("job_serial") == serial
-                    and state.get("finished") != serial):
+                    if status["parameters"]["gateway"] != self.gateway:
+                        Imports(store).stop(reconstruction, "cancelled", era=store._get(db, "era", 0), _db=db)
+                    elif not pending or state["job"] == reconstruction:
+                        recent = (self.gateway != ConsoAPI.name and not pending and state.get("v10_recent_due")
+                                  and status["cursor"] < len(plan)
+                                  and state.get("error") not in ("reauth", "forbidden")
+                                  and day_at(now, store.zone) > date.fromisoformat(plan[0][0])+timedelta(days=1))
+                        if not recent:
+                            return self._reserve_reconstruction(db, reconstruction, plan, status, state, now)
+                        # The bounded backfill keeps its own cursor. Use the
+                        # next ordinary rolling slot to catch up recent days.
+                        kind = state.get("queued") or ("curve" if state.get("v10_recent_kind") == "daily" else "daily")
+            if pending:
                 if now < state["next"]:
                     return None  # The previous attempt might have reached the provider.
                 a, b, backfill, stream = state["request"]
@@ -113,13 +123,18 @@ class NucleusLedger(RemoteLedger):
                 self._write(db, state)
                 return window
             window = super().reserve(now, kind, _db=db)
-            if not window or window.kind not in ("daily", "curve"):
+            if not window:
+                return None
+            state = self._read(db)
+            if recent:
+                state.update(v10_recent_due=False, v10_recent_kind=window.kind)
+                self._write(db, state)
+            if window.kind not in ("daily", "curve"):
                 return window
             era = store._get(db, "era", 0)
             jobs = Imports(store)
             request = self._request_id(window)
             previous = store._get(db, "import_latest:enedis")
-            state = self._read(db)
             jobs.start(request, {"kind": "enedis", "window": state["request"], "gateway": self.gateway},
                        era=era, replaces=previous, _db=db)
             store._set(db, "import_latest:enedis", request)
@@ -204,6 +219,9 @@ class NucleusLedger(RemoteLedger):
                     self._complete_reconstruction(db, state, window, (), state["identity"], now)
                 else:
                     super().fail(window, code, now, retry_after, _db=db)
+                    updated = self._read(db)
+                    updated["v10_recent_due"] = True
+                    self._write(db, updated)
                     jobs = Imports(store)
                     jobs.stop(state["job"], "interrupted", era=store._get(db, "era", 0), _db=db)
                 return
@@ -225,7 +243,7 @@ class NucleusLedger(RemoteLedger):
         Imports(store).publish(job, cursor, batch, ticket, _db=db)
         outcome = "available" if rows else "unavailable"
         state.setdefault("outcomes", {})["daily"] = outcome
-        state.update(finished=window.serial, error=None if rows else outcome, failures=0)
+        state.update(finished=window.serial, error=None if rows else outcome, failures=0, v10_recent_due=True)
         if rows:
             state.update(success=now, latest=max(state.get("latest", ""), str(max(row.day for row in rows))))
         self._write(db, state)

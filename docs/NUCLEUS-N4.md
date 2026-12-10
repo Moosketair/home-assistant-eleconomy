@@ -12,7 +12,7 @@ dans les commits des lots correspondants.
    avec le paquet beta.4 exact. Si Recorder est externe, protéger aussi sa
    sauvegarde. Voir [sauvegarde et repli](SAUVEGARDE.md).
 2. Remplacer le paquet, sans supprimer l’entrée ni renommer la base v10.
-   Dans **Paramètres → Système → Réparations**, ouvrir l’avis Eleconomy.
+   Dans **Paramètres → Système → Corrections** (*Repairs*), ouvrir l’avis Eleconomy.
    Tant que l’on n’a pas confirmé, aucune nouvelle collecte n’est active.
 3. Lire les conséquences et confirmer. La base `<entry_id>.sqlite` reste
    inactive et intacte. Une base `<entry_id>.nucleus.sqlite` liée à l’entrée
@@ -22,7 +22,7 @@ dans les commits des lots correspondants.
 4. Suivre la reconstruction dans le panneau. Une fermeture du navigateur ne
    change rien. Après une coupure, Home Assistant reprend le dernier travail
    non committé. Si la préparation de la base a réussi mais que l’entrée
-   n’a pas encore été activée, rouvrir Réparations et confirmer à nouveau.
+   n’a pas encore été activée, rouvrir Corrections et confirmer à nouveau.
    Si les paramètres ne se vérifient plus, ne pas supprimer la base en
    dépannage : conserver les copies et rétablir un point cohérent.
 5. Vérifier les dates et les coûts réellement disponibles. Des lacunes,
@@ -35,6 +35,14 @@ pour ne pas lever une restriction d’identité. Si un WAL ou journal subsiste
 après l’arrêt de beta.4, la récupération SQLite se fait sur une copie de travail
 privée, jamais sur l’original. Il n’y a ni sauvegarde automatique à chaque
 démarrage ni effacement automatique.
+
+V10 ne porte pas l’identifiant d’entrée HA. Son nom de fichier ou son fuseau
+ne suffisent pas : une confirmation de source, une commande tarifaire
+committée ou une référence de passerelle validée doit correspondre. Si ce
+rattachement manque, restaurer le couple entrée/base de la même sauvegarde ou
+vérifier à nouveau les paramètres dans beta.4 avant la transition. Le verrou
+d’égalité d’un compteur précédemment reconnu reste valable même en mode Local ;
+il ne comporte aucune donnée énergétique.
 
 | Origine | Conservé | Non repris |
 |---|---|---|
@@ -51,8 +59,8 @@ la configuration ; aucun secret ou paramètre manquant n’est inventé.
 
 Recorder applique ses limites d’identité, de série et de fenêtre sur les
 statistiques horaires et états cumulés encore présents. Pour Enedis, les
-réservations existantes imposent leur cadence ; MyElectricalData visite les
-fenêtres journalières bornées selon la profondeur configurée. Conso API ne
+réservations existantes imposent leur cadence ; MyElectricalData intercale la
+collecte récente entre les fenêtres journalières historiques bornées. Conso API ne
 garantit que sa fenêtre récente (au plus sept jours). Une fenêtre indisponible
 est comptée comme manquante ; les refus d’accès et erreurs temporaires ne
 deviennent pas des zéros. En Hybride, la référence officielle et le comparatif

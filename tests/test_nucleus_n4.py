@@ -24,14 +24,24 @@ from tests.test_completion import FixtureTransport, METER, TOKEN, fixture_measur
 DAY = date(2026, 12, 1)
 SOURCE = Source("energy", "sensor.meter", "registered-meter", "energy", "grid_import")
 REQUEST = {"id": "confirmed-rebuild", "end": str(DAY)}
+APPROVAL = "a1"*16
+REFERENCE = "b2"*16
 
 
-def old_db(path, zone, *, invalid=False):
+def local_config():
+    return {"mode": "local", "sources": [asdict(SOURCE)], "confirmation": APPROVAL}
+
+
+def old_db(path, zone, *, invalid=False, approval=APPROVAL, gateway=False):
     a = bounds(DAY-timedelta(days=70), zone)[0]
     with sqlite3.connect(path) as old:
         old.executescript(f"PRAGMA application_id={V10}; PRAGMA user_version=10; "
-                          "CREATE TABLE settings(key,value); CREATE TABLE epochs(role,id,source,suspended,opened,closed); "
+                          "CREATE TABLE settings(key,value); "
+                          "CREATE TABLE epochs(role,id,source,suspended,opened,closed,confirmation); "
                           "CREATE TABLE profiles(payload); INSERT INTO profiles VALUES('not a source');")
+        if not gateway:
+            old.execute("INSERT INTO epochs VALUES('energy',7,?,NULL,?,NULL,?)",
+                        (json.dumps(asdict(SOURCE)), a, approval))
         for ddl in CATALOG_DDL:
             old.execute(ddl)
         old.execute("INSERT INTO contracts VALUES(1,?)", (a,))
@@ -44,7 +54,7 @@ def test_v10_only_publishes_verified_catalogue_and_recovers_after_interruption(t
     old, new = (tmp_path/f"entry{suffix}.sqlite" for suffix in ("", ".nucleus"))
     store = store_at(new)
     store.transitioned = True
-    config = {"mode": "local", "sources": [asdict(SOURCE)]}
+    config = local_config()
     old_db(old, store.zone)
     before = old.read_bytes()
     with patch.object(store, "_catalog", side_effect=ValueError("injected abort before commit")):
@@ -77,13 +87,13 @@ def test_incompatible_and_invalid_catalogue_do_not_initialize(tmp_path):
     before = old.read_bytes()
     assert legacy_kind(old) == "v10"
     with pytest.raises(ValueError):
-        initialize(store, old, {"mode": "local", "sources": [asdict(SOURCE)]}, None, REQUEST)
+        initialize(store, old, local_config(), None, REQUEST)
     assert not store.pending_path.exists() and old.read_bytes() == before
     old.rename(tmp_path/"incompatible-backup")
     old.write_bytes(b"Unknown format")
     assert legacy_kind(old) == "incompatible"
     with pytest.raises(ValueError):
-        initialize(store, old, {"mode": "local", "sources": [asdict(SOURCE)]}, None, REQUEST)
+        initialize(store, old, local_config(), None, REQUEST)
     assert old.read_bytes() == b"Unknown format" and not store.pending_path.exists()
 
 
@@ -92,7 +102,7 @@ def test_reconstruction_uses_only_synthetic_gateway_and_keeps_quota_and_progress
     old, new = (tmp_path/f"entry{suffix}.sqlite" for suffix in ("", ".nucleus"))
     store = store_at(new, mode=mode)
     store.transitioned = True
-    old_db(old, store.zone)
+    old_db(old, store.zone, gateway=mode == "enedis")
     now = bounds(DAY, store.zone)[0]
     old_ledger = NucleusLedger(store, MyElectricalData.name, 35)
     digest = old_ledger._digest("ab"*32, METER)
@@ -101,14 +111,15 @@ def test_reconstruction_uses_only_synthetic_gateway_and_keeps_quota_and_progress
             ("remote_salt", "ab"*32), ("remote_meter", digest),
             ("remote_state:myelectricaldata", json.dumps({
                 "next": now+HOUR, "job": "must-not-replay", "serial": 51, "cursor": "2026-09-01",
+                "credential_id": REFERENCE, "identity": digest,
             })),
         ])
     before = old.read_bytes()
-    config = {"mode": mode, "sources": [asdict(SOURCE)] if mode == "hybrid" else [],
-              "remote": {"gateway": MyElectricalData.name, "history": 35, "credential_id": "ref"}}
+    config = {**local_config(), "mode": mode, "sources": [asdict(SOURCE)] if mode == "hybrid" else [],
+              "remote": {"gateway": MyElectricalData.name, "history": 35, "credential_id": REFERENCE}}
     initialize(store, old, config, METER, REQUEST)
     ledger = NucleusLedger(store, MyElectricalData.name, 35)
-    ledger.activate(METER, "ref")
+    ledger.activate(METER, REFERENCE)
     assert ledger.reserve(now) is None and not ledger.check_meter("00000000000002")
     day = DAY-timedelta(days=1)
     if config["sources"]:
@@ -145,3 +156,121 @@ def test_reconstruction_uses_only_synthetic_gateway_and_keeps_quota_and_progress
     if mode == "hybrid":
         assert row["local_reference"]["kwh"] == 9 and row["local_reference"]["difference_kwh"] == 1
     assert old.read_bytes() == before
+
+
+def test_v10_foreign_catalogue_under_the_expected_name_is_not_adopted(tmp_path):
+    old = tmp_path/"entry.sqlite"
+    store = store_at(tmp_path/"entry.nucleus.sqlite")
+    store.transitioned = True
+    old_db(old, store.zone, approval="c3"*16)  # same synthetic source names and civil zone, another confirmation
+    original = old.read_bytes()
+    with pytest.raises(ValueError, match="belongs to this entry"):
+        initialize(store, old, local_config(), None, REQUEST)
+    assert old.read_bytes() == original and not store.pending_path.exists()
+
+
+def test_v10_wal_catalogue_is_recovered_without_modifying_any_original(tmp_path):
+    old = tmp_path/"entry.sqlite"
+    store = store_at(tmp_path/"entry.nucleus.sqlite")
+    store.transitioned = True
+    old_db(old, store.zone)
+    writer = sqlite3.connect(old)
+    try:
+        writer.execute("PRAGMA journal_mode=WAL")
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("""UPDATE contract_revisions
+                       SET payload=json_set(payload,'$.prices.base','.45')""")
+        writer.commit()
+        files = [old, old.with_name(old.name+"-wal"), old.with_name(old.name+"-shm")]
+        before = {path: path.read_bytes() for path in files}
+        with sqlite3.connect(old.as_uri()+"?mode=ro&immutable=1", uri=True) as stale:
+            assert stale.execute("SELECT json_extract(payload,'$.prices.base') FROM contract_revisions").fetchone() == (".25",)
+        initialize(store, old, local_config(), None, REQUEST)
+        assert {path: path.read_bytes() for path in files} == before
+        assert HAFinance(store).revisions()["contracts"][0]["prices"] == {"base": ".45"}
+    finally:
+        writer.close()
+
+
+@pytest.mark.parametrize("operation", ["erase_now", "erase_rebuild"])
+@pytest.mark.parametrize("code", ["forbidden", "reauth"])
+def test_legacy_meter_guard_in_local_mode_and_permission_denial_survive_cut(tmp_path, operation, code):
+    old = tmp_path/"entry.sqlite"
+    store = store_at(tmp_path/"entry.nucleus.sqlite")
+    store.transitioned = True
+    old_db(old, store.zone)
+    salt = "ab"*32
+    meter = NucleusLedger._digest(salt, METER)
+    with sqlite3.connect(old) as db:
+        db.executemany("INSERT INTO settings VALUES(?,?)", [("remote_salt", salt), ("remote_meter", meter)])
+    initialize(store, old, local_config(), None, REQUEST)
+    ledger = NucleusLedger(store, MyElectricalData.name, 35)
+    assert ledger.check_meter(METER) and not ledger.check_meter("00000000000002")
+    ledger.activate(METER, REFERENCE)
+    now = bounds(DAY, store.zone)[0]
+    request = ledger.reserve(now, "daily")
+    ledger.fail(request, code, now)
+    store.erase_energy(now, operation)
+    ledger.activate(METER, REFERENCE)
+    assert ledger.reserve(now+48*HOUR) is None and ledger.status()["error"] == code
+    ledger.activate(METER, "b3"*16)
+    assert ledger.reserve(now+48*HOUR) is not None
+
+
+def test_reconstruction_interleaves_older_pages_with_recent_days(tmp_path):
+    old = tmp_path/"entry.sqlite"
+    store = store_at(tmp_path/"entry.nucleus.sqlite", mode="hybrid")
+    store.transitioned = True
+    old_db(old, store.zone)
+    config = {**local_config(), "mode": "hybrid",
+              "remote": {"gateway": MyElectricalData.name, "history": 110, "credential_id": REFERENCE}}
+    initialize(store, old, config, METER, REQUEST)
+    ledger = NucleusLedger(store, MyElectricalData.name, 110)
+    ledger.activate(METER, REFERENCE)
+    t = bounds(DAY, store.zone)[0]
+    first = ledger.reserve(t)
+    assert first.backfill and first.end == DAY
+    assert ledger.complete(first, (), t, METER)
+    assert ledger.reserve(t+11*HOUR) is None
+    t += 24*HOUR
+    recent = ledger.reserve(t)
+    assert not recent.backfill and recent.kind == "daily" and recent.end == DAY+timedelta(days=1)
+    assert ledger.complete(recent, (), t, METER)
+    assert Imports(store).status(REQUEST["id"]+":enedis")["cursor"] == 31
+    prior = ledger.reserve(t+12*HOUR)
+    assert prior.backfill and prior.kind == "daily" and prior.end == first.start
+    assert ledger.complete(prior, (), t+12*HOUR, METER)
+    assert Imports(store).status(REQUEST["id"]+":enedis")["cursor"] == 62
+    curve = ledger.reserve(t+24*HOUR)
+    assert not curve.backfill and curve.kind == "curve" and curve.end == DAY+timedelta(days=2)
+
+
+def test_recorder_completion_counts_local_cost_not_the_unpriced_official_reference(tmp_path):
+    store = store_at(tmp_path/"meter.sqlite", mode="hybrid")
+    store.initialize()
+    day = DAY-timedelta(days=1)
+    a, b = bounds(day, store.zone)
+    store.close(b, era=0)
+    epoch = configure(store, (SOURCE,), b)["energy"]
+    HAFinance(store).apply({"id": "fixture-tariff", "contract": {"effective": a, "regime": "hphc", "payload": {
+        "supplier": "Fixture", "monthly": "0", "prices": {"hp": ".30", "hc": ".20"}, "hc": "22:00-06:00",
+    }}})
+    ledger = NucleusLedger(store, MyElectricalData.name, 7)
+    ledger.activate(METER, REFERENCE)
+    ledger.attest_epochs(METER, [epoch])
+    window = ledger.reserve(b, "daily")
+    from custom_components.eleconomy.engine.gateways import DailyMeasurement
+
+    assert ledger.complete(window, (DailyMeasurement(day, Decimal(10)),), b, METER)
+    changes = store.recorder_changes(epoch, day, {"recorder": [
+        Span(a,a+6*HOUR,Decimal(2)), Span(a+6*HOUR,a+22*HOUR,Decimal(6)), Span(a+22*HOUR,b,Decimal(1)),
+    ]})
+    jobs = Imports(store)
+    jobs.start("replay", {"kind": "recorder"}, era=0)
+    jobs.plan("replay", [(day, "grid", "energy")], era=0)
+    jobs.publish("replay", 0, [(changes, "ok")], store.ticket(changes))
+    jobs.verify("replay", era=0)
+    result = jobs.status("replay")
+    assert (result["days_with_cost"], result["days_with_unpriced"], result["status"]) == (1, 0, "success")
+    row, = HAFinance(store).history("grid_import", day, DAY)["days"]
+    assert row["energy"] is None and row["local_reference"]["energy"] == Decimal("2.40")

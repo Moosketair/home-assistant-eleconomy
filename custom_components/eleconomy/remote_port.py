@@ -89,7 +89,12 @@ class RemoteSync:
                 if kind:
                     await execute(self.ledger.request_optional, kind)
                 window = await execute(self.ledger.reserve, rt.now())
-                if window is None or rt.stopping.is_set():
+                if window is None:
+                    # A published import may still need verification after a
+                    # competing edit. Retrying must not consume a gateway slot.
+                    await rt.refresh_imports()
+                    return
+                if rt.stopping.is_set():
                     return
                 rt.notify("import")
                 try:

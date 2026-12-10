@@ -40,6 +40,7 @@ try {
     await take("05-equipements-et-groupes");
     await go("eleconomy/contrat");
     await panel.getByText(/Barème synthétique/).first().waitFor();
+    await panel.getByText(/Présumé versé|Presumed paid/).first().scrollIntoViewIfNeeded();
     await take("06-contrat-et-paiements");
   }
 } finally {

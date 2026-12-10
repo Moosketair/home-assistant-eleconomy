@@ -420,8 +420,10 @@ class HAStore(Store):
                 state = json.loads(raw)
                 if isinstance(state, str):
                     state = json.loads(state)
-                self._set(db, key, json.dumps({**{k: state[k] for k in ("next", "identity", "credential_id")
-                                                 if k in state}, "serial": state.get("serial", 0)+1}))
+                limits = {k: state[k] for k in ("next", "identity", "credential_id") if k in state}
+                if state.get("error") in ("reauth", "forbidden"):
+                    limits["error"] = state["error"]
+                self._set(db, key, json.dumps({**limits, "serial": state.get("serial", 0)+1}))
             db.execute("DELETE FROM tempo_revisions WHERE origin IS NOT 'manual'")
             if factory:
                 for table in ("contract_revisions", "contracts", "tempo_revisions", "finance_commands"):
