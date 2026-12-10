@@ -6,7 +6,7 @@ from hashlib import sha256
 
 from .engine.equipment import shares
 from .engine.evidence import catalog_from
-from .engine.finance import _allocate, days, observed_summary, rounded, summarize
+from .engine.finance import _allocate, days, rounded
 from .engine.forecast import PLAN_METADATA, overview, settlement
 from .engine.model import HALF, TEMPO_ZONE, bounds, day_at, instant
 from .engine.store import decode, dump
@@ -264,13 +264,13 @@ def curve_view(db, catalog, day, report):
     }
 
 
-def _timeline_rows(rows, resolution):
-    summary = _summary(rows)
+def _timeline_rows(rows, resolution, summarize):
+    summary = summarize(rows)
     if resolution == "month":
         groups = {}
         for row in rows:
             groups.setdefault(row["day"][:7], []).append(row)
-        output = [chart_row({**_summary(group),
+        output = [chart_row({**summarize(group),
                              "coverage_us": sum(r["coverage_us"] for r in group),
                              "direct_coverage_us": sum(r["direct_coverage_us"] for r in group),
                               "statistical_coverage_us": sum(r["statistical_coverage_us"] for r in group),
@@ -282,10 +282,14 @@ def _timeline_rows(rows, resolution):
     return {"summary": summary, "bars": output, "resolution": resolution}
 
 
-def _summary(rows):
-    current = rows[-1] if rows and rows[-1].get("open") else None
-    cost = observed_summary(summarize(rows[:-1]), current) if current else summarize(rows)
-    return {**cost, **_consumption_summary(rows)}
+def _summary(finance, db, catalog, scope, rows, now=None):
+    cost = finance.period_summary(db, catalog, scope, rows, now=now)
+    result = {**cost, **_consumption_summary(rows)}
+    if cost.get("trans_civil"):
+        result["kwh_status"] = ("estimated" if "estimated_power" in result.get("qualities", ()) else "complete"
+                                ) if cost["period_support_complete"] else (
+                                    "provisional" if cost["status"] == "provisional" else "partial")
+    return result
 
 
 def timeline(finance, scope, start, end, resolution, now=None):
@@ -300,20 +304,11 @@ def timeline(finance, scope, start, end, resolution, now=None):
         if resolution == "half":
             report = store.day(start, scope, db=db)
             detail = _half_hours(store, db, catalog, scope, start, report, now)
-            summary = _summary(rows)
+            summary = _summary(finance, db, catalog, scope, rows, now)
             return {"summary": summary, "bars": detail, "definition": rows[0], "resolution": "half",
                     "curve": store.curve_view(db, catalog, start, scope) if hasattr(store, "curve_view")
                     else curve_view(db, catalog, start, report)}
-        result = _timeline_rows(rows, resolution)
-        if hasattr(finance, "include_trans_civil"):
-            result["summary"] = finance.include_trans_civil(db, catalog, scope, start, end, result["summary"], now=now)
-            if resolution == "month":
-                for i, row in enumerate(result["bars"]):
-                    first = date.fromisoformat(row["label"] + "-01")
-                    stop = (first.replace(day=28)+4*ONE_DAY).replace(day=1)
-                    result["bars"][i] = chart_row(finance.include_trans_civil(
-                        db, catalog, scope, max(first, start), min(stop, end), row, now=now), row["label"])
-        return result
+        return _timeline_rows(rows, resolution, lambda group: _summary(finance, db, catalog, scope, group, now))
 
 
 def reliability(store, scope, start, end):
@@ -371,6 +366,6 @@ def device_period(finance, scope, asset, roots, today, bindings):
             share = shares(site, peers, lambda r: r["epoch"] in bindings.get(r["scope"], [])).get(asset)
         else:
             share = None
-    data = _timeline_rows(rows, "day")
+        data = _timeline_rows(rows, "day", lambda group: _summary(finance, db, catalog, asset, group))
     return {"today": data["bars"][-1], "month": data["summary"], "bars": data["bars"],
             "share_percent": share}

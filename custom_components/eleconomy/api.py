@@ -12,6 +12,7 @@ from homeassistant.components.websocket_api import const
 
 from .sources import DOMAIN
 from .engine.equipment import analysis
+from .engine.curves import decimal_energy
 from .engine.finance import rounded
 from .engine.forecast import overview
 from .engine.model import day_at
@@ -61,7 +62,7 @@ async def history(hass, connection, msg):
             if not 0 < (end - start).days <= 366:
                 raise ValueError
             def read():
-                return _wire(runtime.store.history_range(scope, start, end))
+                return runtime.store.history_range(scope, start, end)
         elif not any(key in msg for key in ("day", "start", "end")):
             connection.send_result(msg["id"], {"scope": runtime.scope, "power": runtime.active_power()})
             return
@@ -78,18 +79,20 @@ async def history(hass, connection, msg):
             or runtime.history_reset is not reset):
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
         return
-    connection.send_result(msg["id"], result)
+    connection.send_result(msg["id"], _wire(result))
 
 
-def _wire(value):
+def _wire(value, quantity=False):
     if isinstance(value, Fraction):
-        return rounded(value)
+        return str(decimal_energy(value)) if quantity else rounded(value)
     if isinstance(value, Decimal):
         return str(value)
     if isinstance(value, list):
-        return [_wire(item) for item in value]
+        return [_wire(item, quantity) for item in value]
     if isinstance(value, dict):
-        return {key: _wire(item) for key, item in value.items()}
+        return {key: _wire(item, key != "percent" and (quantity or (
+                    isinstance(key, str) and (key == "kwh" or key.endswith("_kwh")))))
+                for key, item in value.items() if key not in ("_support", "_series", "_exact_energy")}
     return value
 
 

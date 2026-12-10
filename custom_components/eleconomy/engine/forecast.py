@@ -6,7 +6,7 @@ from datetime import date
 from fractions import Fraction
 
 from .evidence import catalog_from
-from .finance import days, observed_summary, rounded, summarize
+from .finance import days, rounded
 from .model import REGIMES
 from .tariffs import ONE_DAY, amount, date_value
 
@@ -260,14 +260,12 @@ def _tariff_scenario(catalog, day):
     return active[0]
 
 
-def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal):
+def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current=None, open_at=None):
     # as_of is the current (open) civil day. Model it as a whole; exclude
     # its potentially partial measured value so it cannot be counted twice.
     closed_end = min(end, max(start, as_of))
     closed = finance.rows(db, catalog, scope, start, closed_end) if closed_end > start else []
-    actual = summarize(closed)
-    if hasattr(finance, "include_trans_civil"):
-        actual = finance.include_trans_civil(db, catalog, scope, start, closed_end, actual)
+    actual = finance.period_summary(db, catalog, scope, closed)
     recent = finance.rows(db, catalog, scope, as_of - ONE_DAY * 42, as_of)
     earlier = {}
     prior_month = defaultdict(list)
@@ -325,7 +323,7 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal):
     past_total_known = expected_past == 0 or actual["total"] is not None
     complete = (known_future == fixed_days == future
                  and past_total_known and start < end)
-    return {
+    result = {
         "start": start.isoformat(), "end_exclusive": end.isoformat(), "as_of": as_of.isoformat(),
         "actual": actual, "future_days": future, "modeled_energy_days": known_future,
         "subscription_days": fixed_days, "methods": dict(by_method),
@@ -338,6 +336,11 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal):
                         "same_regime_historical_category_mix", "tempo_future_colors_not_predicted",
                         "historical_gaps_not_filled", "leap_day_prior_february_28"],
     }
+    if current is not None:
+        observed = finance.period_summary(db, catalog, scope, [*closed, current], now=open_at)
+        observed["closed_total"] = actual["total"]
+        result["observed"] = observed
+    return result
 
 
 def overview(finance, scope, today, plan, *, live=None, open_at=None):
@@ -346,10 +349,13 @@ def overview(finance, scope, today, plan, *, live=None, open_at=None):
     year = today.replace(month=1, day=1)
     with finance.store.transaction(write=False) as db:
         catalog = catalog_from(db, finance.store.zone)
-        month = predict(db, finance, catalog, scope, first, next_month, today, seasonal=False)
-        annual = predict(db, finance, catalog, scope, year, year.replace(year=year.year+1), today, seasonal=True)
         current = (finance.rows(db, catalog, scope, today, today+ONE_DAY)[0] if open_at is None else
                    finance.day_row(db, catalog, scope, today, open_at=open_at))
+        observed_day = current if open_at is not None else None
+        month = predict(db, finance, catalog, scope, first, next_month, today,
+                        seasonal=False, current=observed_day, open_at=open_at)
+        annual = predict(db, finance, catalog, scope, year, year.replace(year=year.year+1), today,
+                         seasonal=True, current=observed_day, open_at=open_at)
         cycle = None
         if "start" in plan:
             cycle = predict(db, finance, catalog, scope, date.fromisoformat(plan["start"]),
@@ -359,12 +365,8 @@ def overview(finance, scope, today, plan, *, live=None, open_at=None):
         actual = month["actual"]
         if open_at is not None:
             result["observed"] = {"today": current, **{
-                key: observed_summary(period["actual"], current) for key, period in (("month", month), ("year", annual))
+                key: period.pop("observed") for key, period in (("month", month), ("year", annual))
             }}
-            if hasattr(finance, "include_trans_civil"):
-                for key, start in (("month", first), ("year", year)):
-                    result["observed"][key] = finance.include_trans_civil(
-                        db, catalog, scope, start, today+ONE_DAY, result["observed"][key], now=open_at)
             actual = result["observed"]["month"]
         result["budget"] = budget_status(plan.get("budget"), actual, month["total"])
         if live is not None:

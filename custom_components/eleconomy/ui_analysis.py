@@ -8,6 +8,7 @@ from fractions import Fraction
 from io import StringIO
 
 from .engine.evidence import catalog_from
+from .engine.curves import decimal_energy
 from .engine.finance import days, rounded
 from .engine.model import HALF, HOUR, bounds, day_at, instant
 from .engine.remote_sync import GATEWAYS
@@ -233,15 +234,11 @@ def calendar_month(finance, scope, start, now, equipment, budget_goal=None):
         if closed_end > start:
             for asset in equipment:
                 rows = finance.rows(db, catalog, asset, start, closed_end)
-                stat = _summary(rows)
-                if hasattr(finance, "include_trans_civil"):
-                    stat = finance.include_trans_civil(db, catalog, asset, start, closed_end, stat)
+                stat = _summary(finance, db, catalog, asset, rows)
                 if stat["kwh_status"] in ("complete", "estimated"):
                     devices[asset] = stat
         ranked = sorted(devices, key=lambda a: (-devices[a]["kwh"], a))[:5]
-        summary = _summary(observed)
-        if hasattr(finance, "include_trans_civil"):
-            summary = finance.include_trans_civil(db, catalog, scope, start, observed_end, summary, now=now)
+        summary = _summary(finance, db, catalog, scope, observed, now)
         budget = Fraction(Decimal(budget_goal)) if budget_goal is not None and start <= today < end else None
         return {"start": str(start), "end": str(end), "month_closed": end <= today, "days": bars, "summary": summary,
                 "devices": {key: devices[key] for key in ranked}, "device_end": str(closed_end),
@@ -288,7 +285,7 @@ def export_csv(finance, scope, start, end, now, equipment, french):
     def value(number, unit):
         if number is None:
             return ""
-        text = str(rounded(number)) if unit == "EUR" else format(Decimal(number), "f")
+        text = str(rounded(number)) if unit == "EUR" else format(decimal_energy(Fraction(number)), "f")
         return text.replace(".", ",") if french else text
 
     with store.transaction(write=False) as db:

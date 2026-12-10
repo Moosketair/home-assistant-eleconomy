@@ -2,7 +2,6 @@
 
 from collections import defaultdict
 from datetime import date
-from decimal import Decimal
 from fractions import Fraction
 
 from .evidence import catalog_from
@@ -86,11 +85,11 @@ def residual(general, equipment):
     if not all(r["energy_status"] in ("complete", "estimated")
                and sum(r["categories_kwh"].values()) == r["kwh"] for r in rows):
         return out
-    categories = defaultdict(Decimal, general["categories_kwh"])
+    categories = defaultdict(Fraction, {cat: Fraction(qty) for cat, qty in general["categories_kwh"].items()})
     cost = defaultdict(Fraction, general["category_cost"])
     for row in equipment:
         for cat, qty in row["categories_kwh"].items():
-            categories[cat] -= qty
+            categories[cat] -= Fraction(qty)
         for cat, subtotal in row["category_cost"].items():
             cost[cat] -= subtotal
     if any(v < 0 for v in (*categories.values(), *cost.values())):
@@ -122,14 +121,13 @@ def analysis(finance, scope, start, end, graph, *, attested_epochs=None, with_sh
     with finance.store.transaction(write=False) as db:
         catalog = catalog_from(db, finance.store.zone)
         main = finance.rows(db, catalog, scope, start, end)
-        assets = {}
-        for node in graph_nodes:
-            assets[node] = finance.rows(db, catalog, node, start, end)
+        assets = {node: finance.rows(db, catalog, node, start, end) for node in graph_nodes}
+        summaries = {node: finance.period_summary(db, catalog, node, series) for node, series in assets.items()}
     eligible = [node for node, row in graph_nodes.items() if row["include"]]
     top = roots(eligible, graph_nodes)
     attestation = bool(top and graph.get("disjoint") and graph.get("reference") == scope)
     disjoint = attestation and separate_branches(top, graph_nodes)
-    output = {"devices": {node: summarize(series) for node, series in assets.items()},
+    output = {"devices": summaries,
               "disjoint_roots": top if disjoint else [], "groups": {}, "unidentified": None,
               "attribution_status": ("attested" if disjoint else "unproven_disjoint" if attestation
                                      else "unattested")}

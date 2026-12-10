@@ -34,6 +34,13 @@ try {
   await today.getByText(/Relevés jusqu’à|Readings through/).first().waitFor({timeout:12_000});
   await today.screenshot({path:join(captures,"jour-provisoire.png")});
   assert.match(await today.innerText(),/19[,.]49/);
+  assert.match(await today.locator(".amount").innerText(),/2[,.]82/);
+  const detail=today.locator("details").first();
+  await detail.locator("summary").click();
+  const spending=detail.getByText(/Dépenses calculables \(partielles\)|Calculable expenses \(partial\)/);
+  await spending.waitFor();
+  assert.match(await spending.locator("+ dd").innerText(),/3[,.]58/);
+  await today.screenshot({path:join(captures,"depenses-partielles-aujourdhui.png")});
 
   await page.evaluate(async ()=>{
     const ha=document.querySelector("home-assistant");

@@ -163,6 +163,8 @@ export function splitBill(row: Row, l: string, decimals?: number, fixed = true, 
     ...(fixed ? [[labelOf("subscription",l), `${cost(row.subscription)}${
       row.subscription_complete === false || (row.subscription_complete === undefined && row.expected_days !== undefined && row.expected_days !== row.subscription_complete_days)
          ? ` · ${labelOf("partial",l)}` : ""}`]] as [string,unknown][] : []),
+    ...(fixed && row.total==null && row.energy!=null && row.subscription!=null && row.known_spending!=null ?
+        [[tr(l,"Dépenses calculables (partielles)","Calculable expenses (partial)"),cost(row.known_spending)]] as [string,unknown][] : []),
     ...(fixed && compactUnit!=="€"?[[provisional ? tr(l,"Total TTC provisoire","Provisional total incl. tax") :
          estimated && row.total != null ? tr(l,"Total TTC estimé","Estimated total incl. tax") : labelOf("total",l), cost(row.total)]] as [string,unknown][] : []),
     [tr(l,"Consommation couverte","Covered consumption"), html`${precision(row.kwh,"",l,decimals)}${row.kwh!=null?html` <span class="nowrap">kWh</span>`:nothing}`],

@@ -5,7 +5,7 @@ from dataclasses import asdict, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
-from itertools import islice
+from itertools import chain, islice
 import json
 from os.path import lexists
 from pathlib import Path
@@ -15,7 +15,7 @@ from stat import S_ISREG
 from threading import Condition
 
 from .engine.evidence import catalog_from
-from .engine.finance import Finance, days
+from .engine.finance import Finance, days, evidence_sums, known_spending
 from .engine.model import HALF, HOUR, TEMPO_ZONE, Reading, Source, advance, bounds, day_at, instant
 from .engine.schema import CREATE_SCHEMA
 from .nucleus.proofs import Group, Series, View, cell, coverage, duration, group, local_views, overlaps, union, unpack
@@ -37,6 +37,11 @@ def _scope(scope):
 
 def _quantity(value):
     return None if value is None else Decimal(value.numerator) / Decimal(value.denominator)
+
+
+def _exact_energy(cost):
+    return (cost.justified is not None and cost.estimated is None and not cost.unpriced_kwh
+            and cost.partition_excess_kwh is None)
 
 
 def _source_scope(src):
@@ -483,13 +488,13 @@ class HAStore(Store):
             return {r["epoch"]: {**r["source"], "opened": r["opened"], "closed": r.get("closed")}
                     for r in islice(eligible, 100)}
 
-    def day(self, day, scope, *, db=None, alternatives=False):
+    def day(self, day, scope, *, db=None, alternatives=False, published=None):
         if db is None:
             with self._tx() as db:
                 return self.day(day, scope, db=db, alternatives=True)
         a, b = bounds(day, self.zone)
         key = (_scope(scope), str(day), 0)
-        rev, main, local, delta, curves = self._published(db, key, a)
+        rev, main, local, delta, curves = self._published(db, key, a) if published is None else published
         total = _asset(main)
         curve = self._curve_group(main, curves)
         if total and local.native and local.meter == main.meter:
@@ -586,60 +591,31 @@ class HAStore(Store):
 
     def history_range(self, scope, start, end):
         with self._tx() as db:
-            return {"days": {str(d): self.day(d, scope, db=db) for d in days(start, end)},
-                    "trans_civil": self.trans_civil(db, self._catalog(db), scope, start, end)}
+            a, b = bounds(start, self.zone)[0], bounds(end, self.zone)[0]
+            key = _scope(scope)
+            rows, references = {}, {}
+            for day in days(start, end):
+                label = str(day)
+                published = self._published(db, (key, label, 0), bounds(day, self.zone)[0])
+                view = published[1]
+                references[label] = view.support, {g.series for g in view.native}
+                rows[label] = self.day(day, scope, db=db, published=published)
+            return {"days": rows,
+                    "trans_civil": list(self.crossing_rows(db, self._catalog(db), scope, a, b, references))}
 
-    def trans_civil(self, db, catalog, scope, start, end, now=None):
-        return self._period_crossings(db, catalog, scope, start, end, now)[0]
-
-    def _period_crossings(self, db, catalog, scope, start, end, now):
-        # A civil line must not pretend to own either part of a crossing.
-        if (end-start).days < 2:
-            return [], None
-        key = _scope(scope)
-        if db.execute("SELECT 1 FROM days WHERE scope=? AND day>=? AND day<? AND bridge=1 LIMIT 1",
-                      (key, str(start), str(end))).fetchone() is None:
-            return [], None
-        a, end_at = bounds(start, self.zone)[0], bounds(end, self.zone)[0]
-        b = min(end_at, now) if now is not None else end_at
-        if a >= b:
-            return [], None
-        civil, bridges = self._window_views(db, key, a, b)
+    def crossing_rows(self, db, catalog, scope, start, end, references):
         tariffs = Tariffs(catalog)
-        result, costs, used = [], [], []
-        for view in bridges:
-            # A lone register can be inspected on a tariff window; it is
-            # not evidence for the general purchase quantity.
-            if any(g.series.role == "register" for g in view.native):
-                continue
+        for view in self._crossings(db, _scope(scope), start, end, references, registers=False):
             cost = value(view, tariffs, valued=scope != "site_load")
-            used.append(view)
-            costs.append(cost)
-            amounts = (cost.justified, cost.estimated)
-            result.append({
-                **_asset(view), "support": view.support, "kwh": _quantity(view.kwh),
-                "energy": sum(v for v in amounts if v is not None) if any(v is not None for v in amounts) else None,
+            yield {
+                **_asset(view), "support": view.support, "kwh": view.kwh,
+                "energy": known_spending(cost.justified, cost.estimated),
                 "justified_energy": cost.justified, "estimated_energy": cost.estimated,
-                "priced_kwh": _quantity(cost.justified_kwh+cost.estimated_kwh),
-                "unpriced_kwh": _quantity(cost.unpriced_kwh), "unallocated_kwh": _quantity(cost.unattributed_kwh),
-                "categories_kwh": {k: _quantity(v) for k, v in cost.categories.items()}, "category_cost": cost.category_cost,
-            })
-        if not result:
-            return [], None
-        support = union(span for view in (*civil, *used) for span in view.support)
-        through = support[-1][1]
-        continuous = support == ((a, through),)
-        full = continuous and through == end_at
-        open_prefix = (continuous and b < end_at
-                       and through > bounds(day_at(b, self.zone), self.zone)[0])
-        justified = None
-        if full or open_prefix:
-            costs.extend(value(view, tariffs, valued=scope != "site_load") for view in civil)
-            if all(c.justified is not None and c.estimated is None and not c.unpriced_kwh
-                   and c.partition_excess_kwh is None for c in costs):
-                justified = sum((c.justified for c in costs), Fraction())
-        quantity = _quantity(sum((view.kwh for view in (*civil, *used)), Fraction()))
-        return result, (full, open_prefix, justified, through, quantity)
+                "priced_kwh": cost.justified_kwh+cost.estimated_kwh,
+                "unpriced_kwh": cost.unpriced_kwh, "unallocated_kwh": cost.unattributed_kwh,
+                "categories_kwh": cost.categories, "category_cost": cost.category_cost or {},
+                "_exact_energy": _exact_energy(cost),
+            }
 
     def differences(self, scope, day, *, db):
         output = self._differences(db, scope, day)
@@ -730,37 +706,32 @@ class HAFinance(Finance):
         tariffs = Tariffs(catalog)
         return [self.day_row(db, catalog, scope, day, tariffs=tariffs) for day in days(start, end)]
 
-    def include_trans_civil(self, db, catalog, scope, start, end, summary, *, now=None):
-        parts, period = self.store._period_crossings(db, catalog, scope, start, end, now)
-        if not parts:
-            return summary
-        previous = summary.get("trans_civil", ())
-        added = [part for part in parts if part not in previous]
-        out = {**summary, "trans_civil": parts,
-               "status": "partial", "total": None}
-        for key in ("kwh", "energy", "priced_kwh", "unpriced_kwh", "unallocated_kwh"):
-            known = [row[key] for row in (summary, *added) if row.get(key) is not None]
-            out[key] = sum(known) if known else None
-        for key in ("categories_kwh", "category_cost"):
-            totals = dict(summary[key])
-            for part in added:
-                for category, amount in (part[key] or {}).items():
-                    totals[category] = totals.get(category, 0) + amount
-            out[key] = totals
-        if out.get("kwh_status") == "unavailable":
-            out["kwh_status"] = "partial"
-        full, open_prefix, justified, through, quantity = period
-        full = full and out["kwh"] == quantity
-        out["period_support_complete"] = full
-        if full and "kwh_status" in out:
-            out["kwh_status"] = ("estimated" if any(q.startswith("estimated")
-                                                   for q in out.get("qualities", ())) else "complete")
-        if ((full or open_prefix) and out["kwh"] == quantity and justified is not None and out["energy"] == justified
-                and summary["expected_days"] == summary["subscription_complete_days"]):
-            out.update(total=out["energy"]+(out["subscription"] or 0),
-                       status="complete" if full else "provisional")
-            if open_prefix:
-                out.update(through=through, includes_today=True)
+    def period_summary(self, db, catalog, scope, rows, *, now=None):
+        out = super().period_summary(db, catalog, scope, rows, now=now)
+        if len(rows) > 1:
+            a = bounds(date.fromisoformat(rows[0]["day"]), self.store.zone)[0]
+            left, right = bounds(date.fromisoformat(rows[-1]["day"]), self.store.zone)
+            end = min(right, now) if now is not None else right
+            references = {r["day"]: (r["_support"], r["_series"]) for r in rows}
+            parts = list(self.store.crossing_rows(db, catalog, scope, a, end, references))
+            if parts:
+                # The civil rows already carry the chosen and valued proofs.
+                # Add the indivisible blocks once; completeness is metadata.
+                out.update(evidence_sums((out, *parts)), trans_civil=parts, status="partial", total=None)
+                support = union(chain.from_iterable(chain((r["_support"] for r in rows),
+                                                          (p["support"] for p in parts))))
+                through = support[-1][1]
+                continuous = support == ((a, through),)
+                full = continuous and through == right
+                prefix = continuous and bool(rows[-1].get("open")) and left < through < right
+                out["period_support_complete"] = full
+                if ((full or prefix) and out["expected_days"] == out["subscription_complete_days"]
+                        and all(r["_exact_energy"] for r in (*rows, *parts) if r["kwh"] is not None)):
+                    out.update(total=known_spending(out["energy"], out["subscription"]),
+                               status="complete" if full else "provisional")
+                    if prefix:
+                        out.update(through=through, includes_today=True)
+        out["known_spending"] = known_spending(out["energy"], out["subscription"])
         return out
 
     def day_row(self, db, catalog, scope, day, *, open_at=None, tariffs=None):
@@ -776,16 +747,15 @@ class HAFinance(Finance):
         asset = _asset(view) or {}
         complete = view.support == (domain,)
         conflict = cost.partition_excess_kwh
-        subtotal = cost.justified if cost.estimated is None else (cost.justified or 0) + cost.estimated
+        subtotal = known_spending(cost.justified, cost.estimated)
         energy_state = ("conflict" if conflict else "unavailable" if subtotal is None
                         else "estimated" if cost.estimated is not None
                         else "complete" if complete and not cost.unpriced_kwh else "partial")
         status = ("provisional" if open_at is not None else "complete") if cost.total is not None else (
             "partial" if subtotal is not None or cost.subscription is not None else "unavailable")
-        local_reference = ({"kwh": _quantity(local.kwh), "energy": local_cost.justified,
-                            "priced_kwh": _quantity(local_cost.justified_kwh),
-                            "categories_kwh": {k: _quantity(v) for k, v in local_cost.categories.items()},
-                            "difference_kwh": _quantity(view.kwh-local.kwh) if complete and view.meter
+        local_reference = ({"kwh": local.kwh, "energy": local_cost.justified,
+                             "priced_kwh": local_cost.justified_kwh, "categories_kwh": local_cost.categories,
+                             "difference_kwh": view.kwh-local.kwh if complete and view.meter
                             and view.meter == local.meter and local.support == (domain,) else None}
                            if local_cost is not None else None)
         regimes = {rate.contract.regime if rate.contract else None for _, _, rate in tariffs.slices(a, b)}
@@ -793,26 +763,28 @@ class HAFinance(Finance):
         index_difference = (view.kwh - sum(c.kwh for g in register_groups for c in g.cells)
                             if register_groups and view.kwh is not None else None)
         return {
-            "day": str(day), "scope": scope, "equipment": equipment, "kwh": _quantity(view.kwh),
+            "day": str(day), "scope": scope, "equipment": equipment, "kwh": view.kwh,
+            "_support": view.support, "_series": {g.series for g in view.native}, "_exact_energy": _exact_energy(cost),
             "coverage_us": asset.get("coverage", 0), "day_us": b-a,
             "direct_coverage_us": asset.get("direct_coverage", 0),
             "statistical_coverage_us": asset.get("statistical_coverage", 0),
             "power_coverage_us": asset.get("coverage", 0) if asset.get("kind") == "power" else 0,
             "origin": asset.get("origin"), "quality": asset.get("quality"), "epoch": asset.get("epoch"),
             "energy": subtotal, "energy_status": energy_state, "status": status, "total": cost.total,
+            "known_spending": known_spending(subtotal, cost.subscription),
             "justified_energy": cost.justified, "estimated_energy": cost.estimated,
-            "estimated_kwh": _quantity(cost.estimated_kwh), "estimation_reasons": list(cost.estimation_reasons),
-            "priced_kwh": _quantity(cost.justified_kwh + cost.estimated_kwh) if view.native else None,
-            "unpriced_kwh": _quantity(cost.unpriced_kwh), "unallocated_kwh": _quantity(cost.unattributed_kwh),
+            "estimated_kwh": cost.estimated_kwh, "estimation_reasons": list(cost.estimation_reasons),
+            "priced_kwh": cost.justified_kwh + cost.estimated_kwh if view.native else None,
+            "unpriced_kwh": cost.unpriced_kwh, "unallocated_kwh": cost.unattributed_kwh,
             "subscription": cost.subscription, "subscription_complete": equipment or cost.subscription_complete,
-            "categories_kwh": {k: _quantity(v) for k, v in cost.categories.items()},
+            "categories_kwh": cost.categories,
             "category_cost": cost.category_cost or {},
             "tariff_status": "conflict" if conflict else "unknown" if subtotal is None else
                              "known" if not cost.unpriced_kwh and cost.estimated is None else "partial",
-            "tariff_conflict": {"excess_kwh": _quantity(conflict)} if conflict is not None else None,
-            "partition_excess_kwh": _quantity(conflict), "missing": list(cost.missing),
+            "tariff_conflict": {"excess_kwh": conflict} if conflict is not None else None,
+            "partition_excess_kwh": conflict, "missing": list(cost.missing),
             "index_status": ("residual" if index_difference else "matched") if index_difference is not None else None,
-            "index_difference_kwh": _quantity(index_difference), "pending": False, "local_reference": local_reference,
+            "index_difference_kwh": index_difference, "pending": False, "local_reference": local_reference,
             "valuation": "site_load_not_grid_import" if scope == "site_load" else
                          "equipment_at_contract_price" if equipment else "purchase",
             "regime": regimes.pop() if len(regimes) == 1 else None,

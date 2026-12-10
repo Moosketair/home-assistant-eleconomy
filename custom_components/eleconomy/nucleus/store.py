@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 from ..engine.model import HALF, HOUR, REGIMES, SECOND, Reading, Source, advance, bounds, day_at, measure
 from ..engine.tariffs import Catalog, Contract
 from .proofs import (
-    PACKED_AUTHORITY, Cell, Group, Series, View, cell, coverage, duration, gaps, group, overlaps, pack, select,
+    LOCAL, PACKED_AUTHORITY, Cell, Group, Series, View, cell, coverage, duration, gaps, group, overlaps, pack, select,
     union, unpack,
 )
 from .valuation import Cost, Tariffs, value
@@ -691,15 +691,13 @@ class Store:
 
     def _window_views(self, db, scope, start, end):
         a, b = (day_at(t, self.zone).isoformat() for t in (start, end-1))
-        rows = db.execute("SELECT day,bridge FROM days WHERE scope=? AND day BETWEEN ? AND ? ORDER BY day,bridge",
-                          (scope, a, b)).fetchall()
-        views, bridges = [], []
-        for label, bridge in rows:
-            left = self._domain((scope, label, bridge))[0]
-            _, chosen, _, _, _ = self._published(db, (scope, label, bridge), left)
-            if bridge:
-                bridges.append(chosen)
-                continue
+        rows = db.execute("SELECT day FROM days WHERE scope=? AND day BETWEEN ? AND ? AND bridge=0 ORDER BY day",
+                          (scope, a, b))
+        views, references = [], {}
+        for label, in rows:
+            left = self._domain((scope, label, 0))[0]
+            _, chosen, _, _, _ = self._published(db, (scope, label, 0), left)
+            references[label] = chosen.support, {g.series for g in chosen.native}
             native = []
             for g in chosen.native:
                 cells = []
@@ -714,16 +712,51 @@ class Store:
             if native:
                 projected = tuple(native)
                 views.append(View(projected, chosen.alternative if projected == chosen.native else ()))
-        used = coverage(g for v in views for g in v.native)
-        additional = []
-        for bridge in bridges:
-            cells = tuple(Group(g.series, tuple(c for c in g.cells if start <= c.start and c.end <= end
-                                                and not overlaps(c.support, used))) for g in bridge.native)
-            addition = View(tuple(g for g in cells if g.cells))
-            if addition.native:
-                additional.append(bridge if addition.native == bridge.native else addition)
-                used = union((*used, *addition.support))
-        return views, additional
+        return views, tuple(self._crossings(db, scope, start, end, references))
+
+    @staticmethod
+    def _same_counting(left, right):
+        if (left.role, left.category, left.meter) != (right.role, right.category, right.meter):
+            return False
+        if left.origin in LOCAL and right.origin in LOCAL:
+            return ((left.source, left.epoch) == (right.source, right.epoch)
+                    or bool(left.meter and left.relay and left.relay == right.relay))
+        # A gateway and a local epoch can only share the attested meter,
+        # never the generic Local placeholder or two missing identities.
+        return bool(left.meter and left.meter != "local")
+
+    def _crossings(self, db, scope, start, end, references, *, registers=True):
+        """Admit whole, disjoint cells against the references of the days they touch."""
+        if start >= end:
+            return
+        a, b = (day_at(t, self.zone).isoformat() for t in (start, end-1))
+        references = dict(references)
+        for label, in db.execute("SELECT day FROM days WHERE scope=? AND day BETWEEN ? AND ? AND bridge=1 ORDER BY day",
+                                 (scope, a, b)):
+            _, bridge, _, _, _ = self._published(db, (scope, label, 1), self._domain((scope, label, 1))[0])
+            parts = []
+            for g in bridge.native:
+                if not registers and g.series.role == "register":
+                    continue
+                cells = []
+                for c in g.cells:
+                    if not start <= c.start < c.end <= end:
+                        continue
+                    labels = set()
+                    for left, right in c.support:
+                        first, last = day_at(left, self.zone), day_at(right-1, self.zone)
+                        labels.update((first+timedelta(days=i)).isoformat() for i in range((last-first).days+1))
+                    if any(overlaps(c.support, used) or any(not self._same_counting(g.series, s) for s in series)
+                           for used, series in (references.get(day, ((), set())) for day in labels)):
+                        continue
+                    cells.append(c)
+                    for day in labels:
+                        used, series = references.get(day, ((), set()))
+                        references[day] = union((*used, *c.support)), series | {g.series}
+                if cells:
+                    parts.append(Group(g.series, tuple(cells)))
+            if parts:
+                yield bridge if tuple(parts) == bridge.native else View(tuple(parts))
 
     def add_half_detail(self, at, key, amount, *, era):
         """Optional already-derived detail only; not a financial input."""

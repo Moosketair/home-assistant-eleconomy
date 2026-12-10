@@ -454,11 +454,27 @@ def day_cost(db, catalog, day, scope, *, equipment=False, source_day=None, open_
     return result
 
 
-def summarize(rows):
+def evidence_sums(rows):
     sums = {}
     for key in ("kwh", "priced_kwh", "unpriced_kwh", "unallocated_kwh", "energy", "subscription"):
-        known = [row[key] for row in rows if row[key] is not None]
+        known = [row[key] for row in rows if row.get(key) is not None]
         sums[key] = sum(known) if known else None
+    for key in ("categories_kwh", "category_cost"):
+        acc = defaultdict(int)
+        for r in rows:
+            for cat, val in r[key].items():
+                acc[cat] += val
+        sums[key] = dict(acc)
+    return sums
+
+
+def known_spending(energy, subscription):
+    known = [amount for amount in (energy, subscription) if amount is not None]
+    return sum(known) if known else None
+
+
+def summarize(rows):
+    sums = evidence_sums(rows)
     good = sum(r["status"] in ("complete", "estimated") for r in rows)
     complete = bool(rows) and good == len(rows)
     sums["total"] = sum(r["total"] for r in rows) if complete else None
@@ -473,12 +489,6 @@ def summarize(rows):
     sums["tariff_conflict_days"] = sum(r["tariff_conflict"] is not None for r in rows)
     sums["origins"] = sorted({r["origin"] for r in rows if r.get("origin") and r["kwh"] is not None})
     sums["qualities"] = sorted({r["quality"] for r in rows if r.get("quality") and r["kwh"] is not None})
-    for key in ("categories_kwh", "category_cost"):
-        acc = defaultdict(int)
-        for r in rows:
-            for cat, val in r[key].items():
-                acc[cat] += val
-        sums[key] = dict(acc)
     return sums
 
 
@@ -495,20 +505,15 @@ def observed_summary(closed, current):
     for plural, key in (("origins", "origin"), ("qualities", "quality")):
         data[plural] = sorted(set(closed[plural]) | ({current[key]} if current[key] else set()))
     data["estimated"] = any(q.startswith("estimated") for q in data["qualities"])
-    for key in ("kwh", "energy", "subscription", "priced_kwh", "unpriced_kwh", "unallocated_kwh"):
-        known = [r[key] for r in (closed, current) if r[key] is not None]
-        data[key] = sum(known) if known else None
+    data.update(evidence_sums((closed, current)))
     data["subscription_complete"] = (closed["expected_days"] == closed["subscription_complete_days"]
                                      and current["subscription_complete"])
     data["pending_days"] += int(current["pending"])
     data["subscription_complete_days"] += int(current["subscription_complete"])
     data["tariff_conflict_days"] += int(current["tariff_conflict"] is not None)
     data["expected_days"] += 1
-    if data["energy"] is None and data["kwh"] is None:
+    if data["energy"] is None and data["kwh"] is None and data["subscription"] is None:
         data["status"] = "unavailable"
-    for key in ("categories_kwh", "category_cost"):
-        data[key] = {cat: closed[key].get(cat, 0) + current[key].get(cat, 0)
-                     for cat in closed[key].keys() | current[key].keys()}
     if current["status"] == "provisional" and (closed["total"] is not None or data["expected_days"] == 1):
         data.update(total=(closed["total"] or Fraction()) + current["total"],
                     status="provisional", includes_today=True)
@@ -518,6 +523,10 @@ def observed_summary(closed, current):
 class Finance:
     def __init__(self, store):
         self.store = store
+
+    def period_summary(self, db, catalog, scope, rows, *, now=None):
+        return (observed_summary(summarize(rows[:-1]), rows[-1])
+                if rows and rows[-1].get("open") else summarize(rows))
 
     def day_row(self, db, catalog, scope, day, *, open_at=None):
         return day_cost(db, catalog, day, scope, equipment=scope.startswith("equipment:"),
@@ -796,13 +805,9 @@ class Finance:
                 iso = day.isocalendar()
                 for key in (f"{iso.year}-W{iso.week:02d}", row["day"][:7], str(day.year)):
                     groups[key].append(row)
-            def projected(group, first, stop):
-                summary = summarize(group)
-                return (self.include_trans_civil(db, catalog, scope, first, stop, summary)
-                        if hasattr(self, "include_trans_civil") else summary)
             return {"days": rows, "periods": {
-                key: projected(group, date.fromisoformat(group[0]["day"]), date.fromisoformat(group[-1]["day"])+ONE_DAY)
-                for key, group in groups.items()}, "summary": projected(rows, start, end)}
+                key: self.period_summary(db, catalog, scope, group) for key, group in groups.items()},
+                "summary": self.period_summary(db, catalog, scope, rows)}
 
     def live(self, at, watts, observed=None):
         with self.store.transaction(write=False) as db:

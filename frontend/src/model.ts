@@ -5,6 +5,7 @@ export type Metric = "kwh" | "total" | "energy";
 export type Decimal = string | number | null | undefined;
 export type Segment = { key: string; ratio: number; value: Decimal };
 export interface Row {
+  known_spending?: Decimal;
   trans_civil?: {kwh: Decimal; energy: Decimal}[];
   label?: string; day?: string; at?: number; kwh?: Decimal; total?: Decimal; energy?: Decimal;
   subscription?: Decimal; status?: string; energy_status?: string; kwh_status?: string; quality?: string;

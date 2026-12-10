@@ -386,6 +386,12 @@ async def test_beta5_financial_witness_browser(setup_ha, monkeypatch):
         assert row["index_difference_kwh"] == Decimal(".279")
         assert row["justified_energy"] == Fraction("4.037754276")
         assert row["total"] is None and row["unpriced_kwh"] == Decimal(".279")
+        # Unlike N1's 06:00 tariff boundary, 06:30 falls inside an
+        # indivisible statistical hour; that hour is known but not priced.
+        with store.transaction(write=False) as db:
+            row = runtime.finance.day_row(db, store._catalog(db), runtime.scope, today, open_at=fixture_now)
+        assert row["kwh"] == Fraction("19.49") and row["unpriced_kwh"] == Fraction("1.446")
+        assert row["justified_energy"] == Fraction("2.824213968") and row["total"] is None
 
     await hass.async_add_executor_job(populate)
     admin = await browser_tokens(hass,url,"Finance synthétique",GROUP_ID_ADMIN)

@@ -66,6 +66,53 @@ async def test_native_ranges_keep_crossing_once_and_out_of_days(setup_ha):
             assert result["summary"]["total"] is None
 
 
+async def test_equipment_period_and_tariff_residual_over_native_ws(setup_ha, monkeypatch):
+    month = date(2026, 2, 1)
+    closed, today = month+timedelta(days=12), month+timedelta(days=14)
+    tomorrow = today+timedelta(days=1)
+    hass, url = await setup_ha(zone="Europe/Paris")
+    total, heater = "sensor.synthetic_total", "sensor.synthetic_heater"
+    for entity in (total, heater):
+        hass.states.async_set(entity, "100", test_ha.ENERGY)
+    sources = {"energy": total, "equipment": [heater], "regime": "hphc"}
+    entry = await _install(hass, sources, prices={
+        "supplier": "Synthétique", "effective": str(month), "eur_hp": ".30", "eur_hc": ".20",
+        "hc": [{"start": "22:00", "end": "06:00"}], "confirm_ttc": True,
+    })
+    opts, ident = await test_ha.finance_options(hass, entry, sources)
+    assert (await opts.async_configure(ident, {"confirm_graph": True, "equipment_graph": {
+        "disjoint": True, "devices": [{"entity": heater}],
+    }}))["type"] == "create_entry"
+    await hass.async_block_till_done()
+    runtime = entry.runtime_data
+    store = runtime.store
+    a, b = bounds(closed, store.zone)
+    midnight = bounds(today, store.zone)[0]
+    monkeypatch.setattr(type(runtime), "now", staticmethod(lambda: midnight+12*HOUR))
+    main, grid = store.series(runtime.epochs["energy"])
+    asset, device = store.series(runtime.epochs[runtime.sources[heater].role])
+    changes = (
+        Change(main, closed, grid, (cell(a, a+7*HOUR, 0), cell(a+7*HOUR, a+8*HOUR, 1), cell(a+8*HOUR, b, 0))),
+        Change(asset, closed, device, (cell(a, a+4*HOUR, ".5"), cell(a+4*HOUR, b, 0))),
+        Change(asset, today-timedelta(days=1), device,
+               (cell(midnight-HOUR//12, midnight+HOUR//12, 1, index=True),), bridge=True),
+    )
+    await hass.async_add_executor_job(lambda: store.apply(changes, store.ticket(changes)))
+    admin = await test_ha.token(hass, "Synthetic equipment administrator", GROUP_ID_ADMIN)
+    async with ClientSession() as session:
+        async def read(view, **fields):
+            message = {"type": "eleconomy/ui", "entry_id": entry.entry_id, "view": view, **fields}
+            response = await test_ha.command(session, url, admin, message)
+            assert response["success"], response
+            return response["result"]
+
+        listing = await read("equipment", start=str(month), end=str(tomorrow))
+        assert listing["unidentified"][str(closed)]["status"] == "inconsistent_tariff"
+        detail = await read("device", asset=asset)
+        for row in (listing["devices"][asset], detail["month"]):
+            assert (row["kwh"], row["energy"], row["total"], row["status"]) == ("1.5", "0.30", None, "partial")
+
+
 async def test_exact_crossing_completes_history_calendar_and_closed_cycle(setup_ha):
     hass, url = await setup_ha()
     meter = "sensor.synthetic_complete_period"
