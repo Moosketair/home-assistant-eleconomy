@@ -717,7 +717,8 @@ var mt=globalThis,ft=mt.ShadowRoot&&(mt.ShadyCSS===void 0||mt.ShadyCSS.nativeSha
           ${s?.queued==="contract"?o`<p role="status">${this.t("Lecture pr\xE9vue au prochain cr\xE9neau autoris\xE9.","Read queued for the next eligible request slot.")}</p>`:p}
           <p class="quiet">${n?.calendar==="confirm"?this.t("\xC0 confirmer : v\xE9rifiez les saisons et la date d\u2019effet, puis utilisez la configuration manuelle.","Confirmation required: verify seasons and the effective date, then use manual configuration."):this.t("Calendrier distant indisponible ou non qualifi\xE9 ; configuration manuelle.","Remote schedule unavailable or unqualified; use manual configuration.")}</p>
           <p class="quiet">${this.t("Aucune modification automatique des prix ou horaires manuels.","No automatic changes to prices or manually configured hours.")}</p>`}))}importProgress(e){let i={recorder:this.t("Home Assistant","Home Assistant"),enedis:this.t("Enedis","Enedis"),file:this.t("Fichier","File")},s={verify:this.t("V\xE9rification des sources","Checking sources"),recover:this.t("R\xE9cup\xE9ration","Retrieving data"),validate:this.t("Validation","Validating"),publish:this.t("Publication","Publishing"),costs:this.t("V\xE9rification des bilans et co\xFBts","Checking balances and costs"),final:this.t("V\xE9rification finale","Final checks")},n={success:this.t("Termin\xE9","Finished"),partial:this.t("Termin\xE9 avec des donn\xE9es partielles","Finished with partial data"),interrupted:this.t("Interrompu \xB7 reprise possible","Interrupted \xB7 can resume"),cancelled:this.t("Annul\xE9","Cancelled"),failed:this.t("\xC9chec","Failed")};return(e.imports??[]).map(a=>o`<section class="callout" role="status">
-      <strong>${this.t("Import","Import")} · ${i[a.kind]}</strong>
+      <strong>${a.reconstruction?this.t("Reconstruction","Rebuilding history"):this.t("Import","Import")}
+        · ${i[a.kind]}</strong>
       · ${n[a.status]??s[a.phase]}
       ${a.status==="active"||a.status==="interrupted"?o`·
         ${a.total==null?o`<progress aria-label=${s[a.phase]}></progress>`:o`<progress max="100" value=${a.percent??0} aria-label=${s[a.phase]}></progress>
@@ -727,6 +728,9 @@ var mt=globalThis,ft=mt.ShadowRoot&&(mt.ShadyCSS===void 0||mt.ShadyCSS.nativeSha
       ${a.complete_days==null?p:o`· ${a.complete_days} ${this.t("complets","complete")},
         ${a.partial_days} ${this.t("partiels","partial")}, ${a.missing_days} ${this.t("absents","missing")}
         · ${a.source_count} ${this.t("sources","sources")}`}
+      ${a.reconstruction?o`· ${a.days_published??a.published} ${this.t("bilans publi\xE9s","published balances")}
+        ${a.days_with_cost==null?p:o`· ${a.days_with_cost} ${this.t("avec co\xFBt calculable","with a calculable cost")}
+          · ${a.days_with_unpriced} ${this.t("avec \xE9nergie non valoris\xE9e","with unpriced energy")}`}`:p}
       ${a.issues?o`· ${a.issues} ${this.t("unit\xE9s \xE0 v\xE9rifier","units to review")}`:p}
       ${this.active==="fiabilite"?p:o`· <a href=${ve("fiabilite")} @click=${l=>this.goto(l,"fiabilite")}>
         ${this.t("Fiabilit\xE9","Reliability")}</a>`}

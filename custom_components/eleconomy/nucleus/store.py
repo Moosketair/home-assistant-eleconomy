@@ -161,6 +161,7 @@ class Store:
                 self._set(db, "identity", [zone, mode, token_hex(16)])
                 if owner is not None:
                     self._set(db, "owner", owner)
+                self._seed(db)
                 db.commit()
             finally:
                 db.close()
@@ -171,10 +172,14 @@ class Store:
         finally:
             temporary.unlink()
 
+    def _seed(self, db):
+        """Optional initial settings, committed before the file is published."""
+
     @contextmanager
     def _connection(self):
         db = sqlite3.connect(self.path, isolation_level=None, timeout=10)
         try:
+            db.execute("PRAGMA foreign_keys=ON")
             yield db
         finally:
             db.close()

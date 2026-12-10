@@ -1,6 +1,5 @@
 """Eleconomy integration lifecycle; HA imports are lazy for pure engine tests."""
 
-from pathlib import Path
 import logging
 import sqlite3
 
@@ -40,11 +39,15 @@ async def async_setup_entry(hass, entry):
     from homeassistant.exceptions import ConfigEntryError, ConfigEntryNotReady
 
     from .nucleus_ha import TransitionRequired
+    from .repairs import clear, report
     from .runtime import FactoryResetPending, Runtime
+    from .transition import legacy_kind, paths
 
+    old, path = paths(hass, entry)
     if entry.data.get("nucleus") != 3:
-        raise ConfigEntryError("Eleconomy v10 history is preserved; reconstruction requires N4")
-    path = Path(hass.config.path(".storage", "eleconomy", f"{entry.entry_id}.nucleus.sqlite"))
+        kind = await hass.async_add_executor_job(legacy_kind, old)
+        report(hass, entry, kind)
+        raise ConfigEntryError("Eleconomy must reconstruct beta.4 history; see Home Assistant Repairs")
     try:
         runtime = Runtime(hass, entry, path)
         await runtime.start()
@@ -58,6 +61,7 @@ async def async_setup_entry(hass, entry):
     except (KeyError, OSError, sqlite3.Error, ValueError):
         raise ConfigEntryNotReady("Eleconomy storage or settings unavailable; history not reset") from None
     entry.runtime_data = runtime
+    clear(hass, entry)
     runtime.notify("plan")
     try:
         await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
@@ -111,8 +115,12 @@ async def async_remove_entry(hass, entry):
     from .frontend import unregister
     from .gateway_secrets import remove_gateway
     from .incarnations import incarnations
+    from .repairs import clear, issue_id
+    from homeassistant.helpers import issue_registry as ir
 
     unregister(hass)
+    clear(hass, entry)
+    ir.async_delete_issue(hass, "eleconomy", f"{issue_id(entry)}_review")
     tracker = incarnations(hass)
     tracker.configured.clear()
     tracker.submitted.clear()

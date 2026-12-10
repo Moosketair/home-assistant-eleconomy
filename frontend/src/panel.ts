@@ -1252,7 +1252,8 @@ export class Panel extends LitElement {
       cancelled:this.t("Annulé","Cancelled"), failed:this.t("Échec","Failed"),
     };
     return (c.imports??[]).map(job=>html`<section class="callout" role="status">
-      <strong>${this.t("Import","Import")} · ${kinds[job.kind]}</strong>
+      <strong>${job.reconstruction ? this.t("Reconstruction","Rebuilding history") : this.t("Import","Import")}
+        · ${kinds[job.kind]}</strong>
       · ${status[job.status]??phases[job.phase]}
       ${job.status==="active" || job.status==="interrupted" ? html`·
         ${job.total==null ? html`<progress aria-label=${phases[job.phase]}></progress>` :
@@ -1263,6 +1264,9 @@ export class Panel extends LitElement {
       ${job.complete_days==null ? nothing : html`· ${job.complete_days} ${this.t("complets","complete")},
         ${job.partial_days} ${this.t("partiels","partial")}, ${job.missing_days} ${this.t("absents","missing")}
         · ${job.source_count} ${this.t("sources","sources")}`}
+      ${job.reconstruction ? html`· ${job.days_published??job.published} ${this.t("bilans publiés","published balances")}
+        ${job.days_with_cost==null ? nothing : html`· ${job.days_with_cost} ${this.t("avec coût calculable","with a calculable cost")}
+          · ${job.days_with_unpriced} ${this.t("avec énergie non valorisée","with unpriced energy")}`}` : nothing}
       ${job.issues ? html`· ${job.issues} ${this.t("unités à vérifier","units to review")}` : nothing}
       ${this.active==="fiabilite"?nothing:html`· <a href=${tabPath("fiabilite")} @click=${(e:MouseEvent)=>this.goto(e,"fiabilite")}>
         ${this.t("Fiabilité","Reliability")}</a>`}

@@ -1,6 +1,6 @@
 """Pure data contracts, measure validation and civil-time arithmetic."""
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Literal
@@ -19,6 +19,23 @@ ZERO = Decimal(0)
 TOLERANCE = Decimal("0.001")  # kWh, solely for counter jitter, not reconciliation
 MAX_VALUE = Decimal("1000000000000")
 Kind = Literal["energy", "power", "period", "temperature"]
+
+
+@dataclass(frozen=True)
+class Policy:
+    raw_hours: int = 72
+    half_days: int = 90
+    energy_gap: int = HALF
+    power_gap: int = HOUR // 12
+    max_kw: Decimal = Decimal("100")
+
+    def __post_init__(self):
+        if (not 1 <= self.raw_hours <= 8760 or not 1 <= self.half_days <= 3650
+                or not 0 < self.energy_gap <= 24 * HOUR
+                or not 0 < self.power_gap <= HOUR or not self.max_kw.is_finite()
+                or not 0 < self.max_kw <= 10000
+                or max(self.energy_gap, self.power_gap) > self.raw_hours * HOUR):
+            raise ValueError("Invalid collection policy")
 
 
 @dataclass(frozen=True)
@@ -163,68 +180,6 @@ def advance(source: Source, previous: Reading | None, current: Reading,
     return current, Span(previous.at, current.at, old, "estimated_temperature"), None
 
 
-@dataclass
-class Profile:
-    """An aggregate, not a series of raw states. Coverage is a union of UTC ranges."""
-
-    value: Decimal = ZERO
-    ranges: list[tuple[int, int]] = field(default_factory=list)
-    quality: str = "measured"
-
-    def add(self, span: Span) -> None:
-        if span.end <= span.start:
-            raise ValueError("Invalid interval")
-        if self.ranges and span.start < self.ranges[-1][1]:
-            raise ValueError("Overlapping or unordered intervals in one profile")
-        if span.quality == "estimated_temperature":
-            self.value += span.value * (span.end - span.start)  # °C × microseconds
-        else:
-            self.value += span.value
-        self.quality = span.quality
-        if self.ranges and span.start == self.ranges[-1][1]:
-            self.ranges[-1] = (self.ranges[-1][0], span.end)
-        else:
-            self.ranges.append((span.start, span.end))
-
-    @property
-    def covered(self) -> int:
-        if self.quality == "recorder_unverified":
-            return 0  # an hourly row is not coverage evidence
-        return sum(b - a for a, b in self.ranges)
-
-    @property
-    def amount(self) -> Decimal:
-        if self.quality == "estimated_temperature":
-            return self.value / self.covered
-        return self.value
-
-
-def fragments(span: Span, zone: ZoneInfo, *, half: bool = False, hour: int = 0):
-    """Never split a measured delta or place a coarse stat in a finer bucket."""
-    if half and span.quality == "recorder_unverified":
-        return
-    cursor = span.start
-    used = ZERO
-    while cursor < span.end:
-        day = day_at(cursor, zone, hour)
-        start, end = bounds(day, zone, hour)
-        if half:
-            start += ((cursor - start) // HALF) * HALF
-            end = min(start + HALF, end)
-        end_part = min(end, span.end)
-        zero_delta = span.quality == "measured" and span.value == ZERO
-        if end_part != span.end and not (span.quality.startswith("estimated_") or zero_delta):
-            return  # the energy crossing the boundary cannot be attributed
-        if span.quality == "estimated_power":
-            value = (span.value - used if end_part == span.end else
-                     span.value * (end_part - cursor) / (span.end - span.start))
-        else:
-            value = span.value
-        yield day.isoformat(), start, Span(cursor, end_part, value, span.quality)
-        cursor = end_part
-        used += value
-
-
 @dataclass(frozen=True)
 class Thresholds:
     absolute: Decimal = Decimal("0.5")
@@ -237,20 +192,3 @@ class Thresholds:
                 or min(self.absolute, self.relative) < 0 or self.minimum <= 0
                 or not 1 <= self.consecutive <= 30):
             raise ValueError("Invalid reliability thresholds")
-
-
-def compare(reference: Decimal, other: Decimal, thresholds: Thresholds) -> dict:
-    signed = other - reference
-    percent = 100 * signed / reference if reference >= thresholds.minimum else None
-    divergent = abs(signed) > thresholds.absolute and (
-        percent is None or abs(percent) > thresholds.relative
-    )
-    return {
-        "signed_kwh": str(signed), "absolute_kwh": str(abs(signed)),
-        "relative_percent": None if percent is None else str(percent),
-        "concordance": "divergent" if divergent else "concordant",
-        "thresholds": {
-            "absolute_kwh": str(thresholds.absolute), "relative_percent": str(thresholds.relative),
-            "minimum_kwh": str(thresholds.minimum), "consecutive": thresholds.consecutive,
-        },
-    }

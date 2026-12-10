@@ -7,10 +7,10 @@ from fractions import Fraction
 
 import pytest
 
-from custom_components.eleconomy.engine.file_import import FileImport
+from custom_components.eleconomy.nucleus_file import NucleusFile as FileImport
 from custom_components.eleconomy.engine.forecast import plan_settings
 from custom_components.eleconomy.engine.model import HOUR, TEMPO_ZONE, Source, Span, bounds
-from custom_components.eleconomy.engine.store import Store
+from tests.nucleus_fixture import configure, store_at
 from custom_components.eleconomy.engine.tariffs import Catalog, Contract, effective_at
 
 
@@ -41,31 +41,31 @@ def test_season_cutover_is_explicit_not_assumed(cutover, expected):
 
 
 @pytest.mark.parametrize("label,hours", [("2026-03-29", 23), ("2026-10-25", 25)])
-def test_statistics_are_daily_only_and_preserve_unverified_provenance(tmp_path, label, hours):
+def test_statistics_keep_hourly_proof_without_inventing_half_hours(tmp_path, label, hours):
     day = date.fromisoformat(label)
     start, end = bounds(day, TEMPO_ZONE)
     assert end-start == hours*HOUR
-    store = Store(tmp_path/"data.sqlite", TEMPO_ZONE.key)
+    store = store_at(tmp_path/"data.sqlite", TEMPO_ZONE.key)
     store.initialize()
     src = Source("energy", "sensor.meter", "registered-meter", "energy", "grid_import", "base", "total_increasing")
-    epoch = store.configure([src], end, end)["energy"]
+    epoch = configure(store, [src], end)["energy"]
     values = tuple(Span(at, at+HOUR, Decimal(1), "recorder_unverified") for at in range(start, end, HOUR))
     assert store.import_day(epoch, day, "statistics", values, bootstrap_since=start)
     assert not store.import_day(epoch, day, "statistics", values, bootstrap_since=start)
     assert not store.import_day(epoch, day, "statistics", values[:-1], bootstrap_since=start)
     store.maintain(end)
     selected = store.day(day, "grid_import")["total"]
-    assert (Decimal(selected["value"]), selected["coverage"], selected["ranges"]) == (hours, 0, [[start, end]])
+    assert (Decimal(selected["value"]), selected["coverage"], selected["ranges"]) == (hours, 0, ((start, end),))
     assert not store.detail(day, "grid_import")["half"]
     # A later reassignment may not use statistics to claim the earlier scope.
     other = Source("energy", "sensor.other", "different", "energy", "grid_import", "base", "total_increasing")
-    epoch2 = store.configure([other], end, end)["energy"]
-    assert not store.import_day(epoch2, day, "statistics", values, bootstrap_since=start)
+    epoch2 = configure(store, [other], end)["energy"]
+    assert store.history_fence(epoch2, start) == end
 
 
 def test_conso_downloader_original_filename_and_no_production(tmp_path):
     now = effective_at("2026-12-01", TEMPO_ZONE)
-    store = Store(tmp_path/"file.sqlite", TEMPO_ZONE.key)
+    store = store_at(tmp_path/"file.sqlite", TEMPO_ZONE.key)
     store.initialize()
     meter = "00000000000001"
     original = f"historique_conso_{meter}_2026-11-30.csv"

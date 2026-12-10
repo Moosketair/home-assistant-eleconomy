@@ -8,8 +8,7 @@ import shutil
 import pytest
 
 from custom_components.eleconomy.engine.curves import Interval, normalize
-from custom_components.eleconomy.engine.model import HOUR, MAX_RECORDER_DAY_SCOPES, TEMPO_ZONE, Thresholds, bounds
-from custom_components.eleconomy.engine.store import Policy
+from custom_components.eleconomy.engine.model import HOUR, MAX_RECORDER_DAY_SCOPES, TEMPO_ZONE, Policy, Thresholds, bounds
 from custom_components.eleconomy.nucleus.imports import Imports
 from custom_components.eleconomy.nucleus.proofs import Series, cell
 from custom_components.eleconomy.nucleus.store import Change

@@ -6,7 +6,7 @@
 |---|---|
 | Programme et ressources installés | `/config/custom_components/eleconomy/`, remplaçable lors d’une mise à jour. Conserver la version et l’empreinte du paquet qui accompagne la sauvegarde. |
 | Entrée de configuration, registres, tableaux de bord | Stockage natif de Home Assistant (`/config/.storage/` pour les éléments gérés en stockage natif). Ne pas recréer une entrée pour restaurer son identité. |
-| Tarifs, historiques, agrégats, provenance | `/config/.storage/eleconomy/<entry_id>.sqlite` v10 et éventuels `-wal`, `-shm`, `-journal`. |
+| Tarifs, historiques et provenance | Dans `/config/.storage/eleconomy/`, `<entry_id>.sqlite` pour beta.4 et `<entry_id>.nucleus.sqlite` dès beta.5 ; conserver leurs éventuels `-wal`, `-shm`, `-journal` avec la base correspondante. |
 | Identifiants de passerelle expérimentale | `/config/.storage/eleconomy.gateway.<référence>` ; Store séparé, pas une preuve de chiffrement au repos. |
 
 Les préférences du panneau qui résident dans le navigateur ne suivent pas la sauvegarde Home Assistant. Sauvegarder les données de Recorder externe séparément : elles ne sont pas dans la copie de `/config`.
@@ -26,13 +26,28 @@ Ne pas remplacer un fichier SQLite isolé pendant le fonctionnement. Le remplace
 
 Une sauvegarde peut inclure des secrets HA, des identifiants de passerelle, l’historique Recorder et des tableaux de bord privés. Ne la publiez pas et ne la joignez pas à un diagnostic. Une sauvegarde ancienne ne contient ni le nouvel historique ni les réglages acquis après sa date. Un **retour du code seul** vers la bêta 3 ne restaure pas un point cohérent et n’est pas qualifié après utilisation des nouveaux réglages de la bêta 4.
 
+## Retour à beta.4 après une reconstruction beta.5
+
+Arrêter Home Assistant. Conserver séparément et au froid le volume beta.5
+récent. Dans un volume de remplacement, restaurer le point **antérieur** à la
+transition : paquet beta.4 exact, entrée HA, coffres privés, registres,
+tableaux de bord et stockage v10 cohérent. Restaurer aussi le point Recorder
+externe correspondant si le retour vise l’ensemble de l’installation. Vérifier
+les options, les tarifs et la collecte dans un laboratoire isolé avant toute
+décision de mise en service.
+
+Un changement de version HACS seul ne restaure pas cette cohérence. Beta.4 ne
+lit pas la nouvelle base, et un retour au point antérieur ne transporte pas
+l’énergie ou les réglages acquis sous beta.5. Garder les deux sauvegardes ;
+ne pas fusionner à la main. Voir la [transition beta.4 → beta.5](NUCLEUS-N4.md).
+
 ## Repli manuel
 
 Après sauvegardes, vérifier [la compatibilité](HA-COMPATIBILITY.md) et utiliser le paquet complet d’un tag autorisé, avec le bundle déjà construit. Depuis ses fichiers, copier `custom_components/eleconomy/` dans la configuration Home Assistant, sans copier les sources de développement, archives ou tests et sans écraser un dossier actif. Redémarrer Home Assistant, ajouter **Eleconomy** et configurer le [mode Local](UTILISATION.md#choisir-ses-sources-locales). L’intégration n’écrit pas les préférences Énergie de Home Assistant. Ne pas mélanger le gestionnaire Marketplace et le repli manuel pour une même installation.
 
 ## Désactiver, désinstaller et revenir en arrière
 
-- **Mise à jour :** sauvegarder, vérifier la version et remplacer le code sans supprimer l’entrée ni SQLite. Les historiques réels doivent être intégralement préservés lors des futures mises à jour.
+- **Mise à jour :** sauvegarder, vérifier la version et remplacer le code sans supprimer l’entrée ni SQLite. Pour beta.4 → beta.5, l’historique Eleconomy n’est pas converti : l’ancienne base reste intacte, et le nouveau moteur reconstruit uniquement les preuves disponibles.
 - **Incident :** désactiver l’entrée est réversible. Avant un retour arrière, faire une copie à froid séparée de l’état récent, puis restaurer le point vérifié sur un volume de remplacement avec le paquet et la version Home Assistant correspondants. Un point ancien ne contient pas les données acquises depuis ; conserver le volume récent. Pas de fusion manuelle ni de suppression SQLite pour dépanner.
 - **Retrait volontaire :** sauvegarder, supprimer l’entrée et retirer les cartes configurées. Désinstaller via le gestionnaire utilisé, ou mettre les fichiers manuels en quarantaine hors de `custom_components` pendant la maintenance, puis redémarrer. La base dédiée est conservée ; une nouvelle entrée ne l’adopte pas automatiquement. Pour une passerelle, révoquer séparément le consentement chez l’opérateur.
 

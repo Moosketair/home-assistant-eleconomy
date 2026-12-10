@@ -666,29 +666,27 @@ async def test_large_payment_plan_can_be_reopened_after_native_save(setup_ha):
 
 
 async def test_statistics_rejected_by_storage_are_not_counted_as_retained(tmp_path):
-    from custom_components.eleconomy.engine.store import Store
+    from custom_components.eleconomy.nucleus.imports import Imports
+    from tests.nucleus_fixture import configure, store_at
 
-    store = Store(tmp_path/"history.sqlite", "UTC")
+    store = store_at(tmp_path/"history.sqlite", "UTC")
     store.initialize()
     day = date(2026, 6, 5)
     start, end = bounds(day, store.zone)
     source = Source("energy", "sensor.fixture_meter", "registered-meter", "energy", "grid_import")
-    epoch = store.configure([source], end, start)["energy"]
-    key = f"{epoch}:0"
-    full = [Span(start, end, Decimal(24), "recorder_unverified")]
-    partial = [Span(start, end-HOUR, Decimal(23), "recorder_unverified")]
-    job = {"id": "test-history", "sources": {key: {"reason": "imported", "kwh": "24"}}}
-    applied = store.import_history_batch(epoch, {day: full}, False, start, job)
-    assert applied["sources"][key]["written_days"] == 1
-    same = store.import_history_batch(epoch, {day: full}, False, start, job)
-    assert same["sources"][key]["unchanged_days"] == 1 and same["sources"][key]["retained_kwh"] == "24"
-    rejected = {**job, "sources": {key: {"reason": "partial", "kwh": "23"}}}
-    result = store.import_history_batch(epoch, {day: partial}, False, start, rejected)
-    assert result == store.history_progress()
-    detail = result["sources"][key]
-    assert detail["reason"] == "rejected_snapshot" and detail["kwh"] == "23"
-    assert detail["rejected_days"] == 1 and "retained_kwh" not in detail
-    store.recalculate(str(day))
+    epoch = configure(store, [source], start)["energy"]
+    store.close(end, era=0)
+    full = [Span(at, at+HOUR, Decimal(1), "recorder_unverified") for at in range(start, end, HOUR)]
+    jobs = Imports(store)
+    for label, inputs in (("initial", full), ("replay", full[:-1])):
+        jobs.start(label, {"kind": "recorder"}, era=0)
+        jobs.plan(label, [(day, "grid", "energy")], era=0)
+        changes = store.recorder_changes(epoch, day, {"statistics": inputs})
+        jobs.publish(label, 0, [(changes, "ok")], store.ticket(changes))
+        jobs.verify(label, era=0)
+        stats = jobs.status(label)["report_by_source"]["energy"]
+        assert stats["complete_days"] == 1
+        assert stats["written_days" if label == "initial" else "unchanged_days"] == 1
     assert store.day(day, "grid_import")["total"]["value"] == "24"
 
 

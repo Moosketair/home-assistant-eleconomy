@@ -9,13 +9,14 @@ from fractions import Fraction
 
 import pytest
 
+from custom_components.eleconomy.nucleus_ha import HAFinance as Finance
 from custom_components.eleconomy.engine.curves import STEPS
-from custom_components.eleconomy.engine.file_import import FileImport
-from custom_components.eleconomy.engine.finance import Finance, rounded
+from custom_components.eleconomy.nucleus_file import NucleusFile as FileImport
+from custom_components.eleconomy.engine.finance import rounded
 from custom_components.eleconomy.engine.gateways import ConsoAPI, Credentials, DailyMeasurement, GatewayError, MyElectricalData
 from custom_components.eleconomy.engine.model import HALF, HOUR, TEMPO_ZONE, bounds, instant
-from custom_components.eleconomy.engine.remote_sync import RemoteLedger
-from custom_components.eleconomy.engine.store import IncompatibleSchema, Store
+from custom_components.eleconomy.nucleus_remote import NucleusLedger as RemoteLedger
+from tests.nucleus_fixture import configure, replace_day, store_at
 from custom_components.eleconomy.ui_analysis import background, comparison, export_csv
 from custom_components.eleconomy.ui_data import timeline
 from tests.test_completion import FixtureTransport, METER, TOKEN
@@ -100,7 +101,7 @@ def test_curve_irregular_gap_duplicate_overlap_and_rational_amount():
 @pytest.mark.parametrize("day,hours", [(date(2026,3,29),23),(DAY,24),(date(2026,10,25),25)])
 def test_load_curve_projection_keeps_elapsed_intervals_and_proven_prices(tmp_path, day, hours):
     a,b=bounds(day,TEMPO_ZONE)
-    store=Store(tmp_path/"load.sqlite","Europe/Paris","enedis",managed=True)
+    store=store_at(tmp_path/"load.sqlite","Europe/Paris","enedis")
     store.initialize()
     fin=Finance(store)
     fin.apply({"id":"fixture-tariff","contract":{"effective":a-HOUR,"regime":"hphc","payload":{
@@ -137,8 +138,9 @@ def test_reject_unsafe_wire_contract(field,value):
 
 
 def setup(tmp_path, regime="hphc", hc="22:00-06:00", mode="enedis", base_price=".25"):
-    store=Store(tmp_path/"history.sqlite","Europe/Paris",mode,managed=True)
+    store=store_at(tmp_path/"history.sqlite","Europe/Paris",mode)
     store.initialize(str(DAY))
+    store.close(NOW, era=store.era())
     finance=Finance(store)
     a,_=bounds(DAY,TEMPO_ZONE)
     prices={"base":{"base":base_price},"hphc":{"hp":".30","hc":".15"},
@@ -150,6 +152,7 @@ def setup(tmp_path, regime="hphc", hc="22:00-06:00", mode="enedis", base_price="
 
 
 def add_curve(store, now=NOW, watts=500, *, gateway="conso_api", day=DAY, step="PT30M", partial=False):
+    store.close(now, era=store.era())
     ledger=RemoteLedger(store,gateway,90)
     ledger.activate(METER,"fixture")
     window=ledger.reserve(now, "curve")
@@ -158,7 +161,6 @@ def add_curve(store, now=NOW, watts=500, *, gateway="conso_api", day=DAY, step="
         payload["grandeur"][0]["points"].pop()
     rows,_=read_curve(payload,window.start,window.end)
     assert ledger.complete(window,rows,now,METER)
-    store.recalculate(str(day))
     return ledger
 
 
@@ -173,25 +175,19 @@ def test_consolidation_duplicate_revision_switch_divergence_and_purge(tmp_path):
     assert row["origin"]=="conso_api_curve" and row["energy"]==3
     assert row["categories_kwh"]=={"hp":8,"hc":4} and row["total"]==4
     add_curve(store,NOW+24*HOUR)  # same proof after restart
-    med=RemoteLedger(store,"myelectricaldata",7)
-    med.activate(METER,"med")
-    w=med.reserve(NOW+24*HOUR,"daily")
-    med.complete(w,(DailyMeasurement(DAY,Decimal(12)),),NOW+24*HOUR,METER)
-    store.recalculate(str(DAY))
-    assert report(finance)["origin"]=="myelectricaldata" and report(finance)["energy"]==3
-    w=med.reserve(NOW+48*HOUR,"daily")
-    med.complete(w,(DailyMeasurement(DAY,Decimal(13)),),NOW+48*HOUR,METER)
-    store.recalculate(str(DAY))
+    w=conso.reserve(NOW+48*HOUR,"daily")
+    conso.complete(w,(DailyMeasurement(DAY,Decimal(12)),),NOW+48*HOUR,METER)
+    assert report(finance)["origin"]=="conso_api" and report(finance)["energy"]==3
+    w=conso.reserve(NOW+72*HOUR,"daily")
+    conso.complete(w,(DailyMeasurement(DAY,Decimal(13)),),NOW+72*HOUR,METER)
     row=report(finance)
-    assert row["kwh"]==13 and row["curve_difference_kwh"]=="1"
+    assert row["kwh"]==13 and store.day(DAY,SCOPE)["curve_difference_kwh"]==1
     assert row["energy"] is None and not row["categories_kwh"]
     historical=NOW+200*24*HOUR
-    assert store.purge(historical)==1
+    store.maintain(historical)
     curve=timeline(finance,SCOPE,DAY,NEXT,"half")["curve"]
-    assert curve["value"]=="12" and curve["intervals"]==[] and not curve["detail_retained"]
-    with store.transaction(write=False) as db:
-        assert db.execute("SELECT count(*) FROM curve_days").fetchone()==(1,)
-        assert db.execute("SELECT count(*) FROM revisions").fetchone()==(2,)
+    assert curve["value"]==12 and curve["intervals"]==[] and not curve["detail_retained"]
+    assert report(finance)["kwh"] == 13 and report(finance)["energy"] is None
     assert conso.check_meter(METER) and not conso.check_meter("00000000000009")
 
 
@@ -202,84 +198,12 @@ def test_irregular_boundary_remains_unpriced_and_fine_detail_expires(tmp_path):
     assert row["kwh"]==Decimal("24.024") and row["energy_status"]=="partial"
     assert row["total"] is None and row["priced_kwh"]<row["kwh"]
     before=row["energy"]
-    store.purge(NOW+4*24*HOUR)
+    store.maintain(NOW+4*24*HOUR)
     curve=timeline(finance,SCOPE,DAY,NEXT,"half")["curve"]
-    assert curve["compacted"] and len(curve["intervals"])==48 and report(finance)["energy"]==before
-    store.purge(NOW+100*24*HOUR)
+    assert not curve["compacted"] and len(curve["intervals"])==288 and report(finance)["energy"]==before
+    store.maintain(NOW+100*24*HOUR)
     assert timeline(finance,SCOPE,DAY,NEXT,"half")["curve"]["intervals"]==[]
     assert report(finance)["energy"]==before
-
-
-def test_finance_keeps_later_tariff_on_expiry_of_already_compacted_curve(tmp_path):
-    store=Store(tmp_path/"history.sqlite","Europe/Paris","enedis",managed=True)
-    store.initialize(str(DAY))
-    add_curve(store,watts=1000,step="PT5M")
-    store.purge(NOW+4*24*HOUR)
-    finance=Finance(store)
-    assert report(finance)["energy"] is None
-    a,_=bounds(DAY,TEMPO_ZONE)
-    finance.apply({"id":"late-hc","contract":{"effective":a,"regime":"hphc","payload":{
-        "supplier":"Fixture","monthly":"31","hc":"22:00-06:00","prices":{"hp":".30","hc":".15"},
-    }}})
-    assert report(finance)["energy"]==6
-    store.purge(NOW+100*24*HOUR)
-    reopened=Store(store.path,"Europe/Paris","enedis",managed=True)
-    reopened.initialize(str(DAY))
-    row=report(Finance(reopened))
-    assert row["energy"]==6 and row["categories_kwh"]=={"hp":16,"hc":8}
-    assert not timeline(Finance(reopened),SCOPE,DAY,NEXT,"half")["curve"]["detail_retained"]
-
-
-@pytest.mark.parametrize("change_before_raw_expiry", [False, True])
-def test_purge_keeps_earlier_native_and_new_half_hour_proofs_separate(tmp_path, change_before_raw_expiry):
-    store,finance=setup(tmp_path,hc="22:05-06:05")
-    add_curve(store,watts=1000,step="PT5M")
-    a,_=bounds(DAY,TEMPO_ZONE)
-    original=report(finance)["categories_kwh"]
-    assert original=={"hp":16,"hc":8}
-    def correct(command, hc):
-        finance.apply({"id":command,"contract":{"effective":a-HOUR*24,"regime":"hphc","correct":True,
-                       "payload":{"supplier":"Fixture","monthly":"31","hc":hc,"prices":{"hp":".30","hc":".15"}}}})
-    if change_before_raw_expiry:
-        correct("aligned","22:00-06:00")
-    store.purge(NOW+4*24*HOUR)
-    if not change_before_raw_expiry:
-        correct("aligned","22:00-06:00")
-    assert report(finance)["energy"]==6
-    store.purge(NOW+100*24*HOUR)
-    assert report(finance)["energy"]==6
-    correct("shifted","22:05-06:05")
-    assert report(finance)["categories_kwh"]==original and report(finance)["energy"]==6
-
-
-@pytest.mark.parametrize("with_half_evidence", [False, True])
-@pytest.mark.parametrize("current_marker", [False, True])
-def test_incompatible_populated_preclosure_v9_refused_before_any_mutation(tmp_path, with_half_evidence, current_marker):
-    from custom_components.eleconomy.engine.schema import APPLICATION_ID, CREATE_SCHEMA
-
-    path=tmp_path/"preclosure-v9.sqlite"
-    # Exact shape of the two pre-closure DDL stages: their only structural
-    # difference was adding half_evidence without yet changing user_version.
-    with sqlite3.connect(path) as old:
-        for statement in CREATE_SCHEMA:
-            if statement.startswith("CREATE TABLE curve_days"):
-                statement=statement.replace(" native_expiry_evidence TEXT NOT NULL DEFAULT '[]',", "")
-                if not with_half_evidence:
-                    statement=statement.replace(" half_evidence TEXT NOT NULL DEFAULT '[]',", "")
-            old.execute(statement)
-        old.execute(f"PRAGMA application_id={APPLICATION_ID}")
-        # A current version marker alone must not bypass the curve shape check.
-        old.execute(f"PRAGMA user_version={10 if current_marker else 9}")
-        key=(str(DAY),"conso_api",1)
-        old.execute("""INSERT INTO curve_days(day,origin,revision,digest,quality,kwh,exact_kwh,
-            coverage,complete,resolution_min,resolution_max,points,received,evidence)
-            VALUES (?,?,?,'synthetic','measured','24','24',86400000000,1,300000000,300000000,288,?, '[]')""",
-            (*key,NOW))
-        old.execute("INSERT INTO curve_detail VALUES (?,?,?,'[]',1)",key)
-    before=path.read_bytes()
-    with pytest.raises(IncompatibleSchema,match="Unrecognized" if current_marker else "development database v9"):
-        Store(path,"Europe/Paris").initialize()
-    assert path.read_bytes()==before and list(tmp_path.iterdir())==[path]
 
 
 def test_exact_base_curve_rounds_half_cent_correctly_through_purge(tmp_path):
@@ -291,9 +215,8 @@ def test_exact_base_curve_rounds_half_cent_correctly_through_purge(tmp_path):
     payload["grandeur"][0]["points"][0]["v"]="1000"
     rows,_=read_curve(payload,slot.start,slot.end)
     ledger.complete(slot,rows,NOW,METER)
-    store.recalculate(str(DAY))
     for now in (NOW,NOW+100*24*HOUR):
-        store.purge(now)
+        store.maintain(now)
         row=timeline(finance,SCOPE,DAY,NEXT,"day")["bars"][0]
         assert row["energy_status"]=="complete" and rounded(row["energy"])=="0.03"
         csv=export_csv(finance,SCOPE,DAY,NEXT,now,{},False)["csv"]
@@ -314,10 +237,11 @@ def test_tempo_previous_day_color_unavailable_then_available_through_restart(tmp
     finance.observe_color(DAY,"red","ha")
     add_curve(store,watts=1000)
     row=report(finance)
-    assert row["categories_kwh"]=={"red_hp":16,"red_hc":2} and row["energy_status"]=="partial"
+    assert row["categories_kwh"]=={"red_hp":16,"red_hc":2} and row["energy_status"]=="complete"
+    assert row["energy"] == Fraction("5.60") and row["unallocated_kwh"] == 6  # equal HC prices
     finance.observe_color(DAY-timedelta(days=1),"blue","ha")
-    store.purge(NOW+100*24*HOUR)
-    reopened=Store(store.path,"Europe/Paris","enedis",managed=True)
+    store.maintain(NOW+100*24*HOUR)
+    reopened=store_at(store.path,"Europe/Paris","enedis")
     reopened.initialize(str(DAY))
     row=report(Finance(reopened))
     assert row["categories_kwh"]=={"blue_hc":6,"red_hp":16,"red_hc":2}
@@ -334,9 +258,9 @@ def test_partial_does_not_displace_complete_and_quota_reboot(tmp_path):
     fallback=reopened.reserve(NOW+48*HOUR)
     assert fallback.kind=="daily" and (fallback.end-fallback.start).days==7
     assert ledger.reserve(NOW+48*HOUR,"index") is None
+    assert reopened.complete(fallback, (), NOW+48*HOUR, METER)
     add_curve(store,NOW+72*HOUR)
-    with store.transaction(write=False) as db:
-        assert db.execute("SELECT count(*) FROM curve_days").fetchone()==(2,)
+    assert report(finance)["kwh"] == 12
 
 
 def test_med_bounded_history_independent_cursors_and_interrupted_reservation(tmp_path):
@@ -353,10 +277,11 @@ def test_med_bounded_history_independent_cursors_and_interrupted_reservation(tmp
     retry=restart.reserve(NOW+24*HOUR)
     assert (retry.start,retry.end)==(old.start,old.end) and retry.serial!=old.serial
     assert not restart.complete(old,(),NOW,METER)
-    restart.complete(retry,(),NOW+24*HOUR,METER)
+    restart.complete(retry,(DailyMeasurement(old.start,Decimal(7)),),NOW+24*HOUR,METER)
     recent=restart.reserve(NOW+36*HOUR)
     assert recent.kind=="curve" and not recent.backfill
-    restart.complete(recent,(),NOW+36*HOUR,METER)
+    rows,_ = read_curve(fixture_curve(begin=recent.start,end=recent.end),recent.start,recent.end)
+    restart.complete(recent,rows,NOW+36*HOUR,METER)
     detail=restart.reserve(NOW+48*HOUR)
     assert detail.kind=="curve" and detail.backfill and (detail.end-detail.start).days==7
     restart.fail(detail,"limited",NOW+48*HOUR,24*3600)
@@ -369,7 +294,8 @@ def test_optional_request_waits_for_same_quota_and_survives_restart(tmp_path):
     store,_=setup(tmp_path)
     ledger=RemoteLedger(store,"conso_api",7)
     ledger.activate(METER,"fixture")
-    assert ledger.reserve(NOW).kind=="curve"
+    initial = ledger.reserve(NOW)
+    assert initial.kind=="curve" and ledger.complete(initial, (), NOW, METER)
     ledger.request_optional("index")
     ledger.request_optional("index")
     restarted=RemoteLedger(store,"conso_api",7)
@@ -389,10 +315,10 @@ def test_preview_stale_after_gateway_commit_and_old_file_never_restores_detail(t
     store,finance=setup(tmp_path,"base")
     importer=FileImport()
     now=NOW+200*24*HOUR
+    store.close(now, era=store.era())
     csv=encode("Début;Fin;Valeur (en kW)\n01/12/2026 00:00:00;01/12/2026 00:30:00;1")
     p=importer.run(store,csv,METER,None,now,"admin")
     assert importer.run(store,csv,METER,None,now,"admin",p["receipt"])["imported"]==1
-    store.recalculate(str(DAY))
     assert not timeline(finance,SCOPE,DAY,NEXT,"half")["curve"]["detail_retained"]
     second=encode("Date;Valeur (en kWh)\n02/12/2026;8")
     p=importer.run(store,second,METER,None,now,"admin")
@@ -417,7 +343,6 @@ def test_file_preview_conflict_duplicate_stale_and_historic_price(tmp_path,mode)
     assert store.day(DAY,SCOPE) is None
     assert importer.run(store,encoded,METER,None,NOW,"other",p["receipt"])=={"stale":True}
     assert importer.run(store,encoded,METER,None,NOW,"admin",p["receipt"])["imported"]==1
-    store.recalculate(str(DAY))
     assert report(finance)["kwh"]==Decimal("10.2") and report(finance)["energy"]==Fraction("2.55")
     assert importer.run(store,encoded,METER,None,NOW,"admin",p["receipt"])=={"stale":True}
     repeat=importer.run(store,encoded,METER,None,NOW,"admin")
@@ -436,15 +361,16 @@ def test_partial_curve_file_cp1252_quote_and_atomic_rollback(tmp_path,monkeypatc
     csv=encode('Début,Fin,Valeur (en kW)\n01/12/2026 00:00:00,01/12/2026 00:30:00,"0,8"\n',"cp1252")
     p=importer.run(store,csv,METER,None,NOW,"admin")
     assert p["partial_days"]==1 and p["intervals"]==1 and p["kwh"]==Decimal("0.4")
+    apply = store._apply
     def interrupt(*args):
+        apply(*args)
         raise OSError("synthetic transaction interruption")
     with monkeypatch.context() as monkey:
-        monkey.setattr(store,"_dirty",interrupt)
+        monkey.setattr(store,"_apply",interrupt)
         with pytest.raises(OSError):
             importer.run(store,csv,METER,None,NOW,"admin",p["receipt"])
-    assert store.day(DAY,SCOPE) is None and not store.pending()
+    assert store.day(DAY,SCOPE) is None
     assert importer.run(store,csv,METER,None,NOW,"admin",p["receipt"])["imported"]==1
-    assert store.recalculate(str(DAY))
     assert report(finance)["energy_status"]=="partial"
 
 
@@ -462,7 +388,7 @@ def test_file_rejects_bad_input_without_activity(tmp_path,text):
     store,_=setup(tmp_path)
     with pytest.raises(ValueError):
         FileImport().run(store,encode(text),METER,None,NOW,"admin")
-    assert not store.pending()
+    assert store.day(DAY,SCOPE) is None
 
 
 def test_metadata_only_does_not_enrol_new_meter_or_derive_deltas(tmp_path):
@@ -483,7 +409,7 @@ def test_metadata_only_does_not_enrol_new_meter_or_derive_deltas(tmp_path):
     c=med.status()["contract"]
     assert c["calendar"]=="confirm" and c["hc"]==["22:00-06:00"] and c["effective"] is None
     assert c["contract_started"]=="2026-10-25" and c["distribution"]=="two_season_hphc"
-    assert "PRIVATE" not in repr(c) and not store.pending() and med.check_meter("00000000000002")
+    assert "PRIVATE" not in repr(c) and store.day(DAY,SCOPE) is None and med.check_meter("00000000000002")
 
     conso=RemoteLedger(store,"conso_api",7)
     conso.activate(METER,"fixture")
@@ -512,6 +438,5 @@ def test_background_uses_complete_nights_not_live_power(tmp_path):
         payload=fixture_curve(day,begin=w.start,end=w.end)
         rows,_=read_curve(payload,w.start,w.end)
         ledger.complete(w,rows,now,METER)
-        store.recalculate(str(day))
     result=background(finance,SCOPE,NOW+7*24*HOUR)
     assert result["watts"]==500 and result["remote_nights"]==8

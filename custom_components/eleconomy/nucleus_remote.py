@@ -65,10 +65,42 @@ class NucleusLedger(RemoteLedger):
     def _request_id(self, window):
         return f"gateway:{self.gateway}:{window.serial}"
 
+    def _reserve_reconstruction(self, db, job, plan, progress, state, now):
+        store = self.store
+        era = store._get(db, "era", 0)
+        jobs = Imports(store)
+        if state.get("error") in ("reauth", "forbidden"):
+            if progress["status"] == "active":
+                jobs.stop(job, "interrupted", era=era, _db=db)
+            return None
+        if now < state.get("next", 0) or not state.get("credential_id"):
+            return None
+        cursor = progress["cursor"]
+        if cursor == len(plan):
+            return None  # The last commit is still being verified.
+        if progress["status"] == "interrupted":
+            jobs.stop(job, "active", era=era, _db=db)
+        count = self._max_daily()
+        start = date.fromisoformat(plan[min(cursor+count, len(plan))-1][0])
+        end = date.fromisoformat(plan[cursor][0])+timedelta(days=1)
+        serial = state.get("serial", 0)+1
+        interval = (24 if self.gateway == ConsoAPI.name else 12)*HOUR
+        state.update(serial=serial, next=now+interval, interval=interval, attempted=now,
+                     request=[str(start), str(end), True, "daily"], operation="daily",
+                     job=job, job_serial=serial)
+        self._write(db, state)
+        return Window(serial, start, end, True, "daily")
+
     def reserve(self, now, kind=None):
         store = self.store
         with store.transaction() as db:
             state = self._read(db)
+            if reconstruction := store._get(db, "v10_enedis_job"):
+                plan, status = Imports._load(db, reconstruction)
+                if status["status"] in ("active", "interrupted"):
+                    if status["parameters"]["gateway"] == self.gateway:
+                        return self._reserve_reconstruction(db, reconstruction, plan, status, state, now)
+                    Imports(store).stop(reconstruction, "cancelled", era=store._get(db, "era", 0), _db=db)
             serial = state.get("serial")
             if (state.get("job") and state.get("job_serial") == serial
                     and state.get("finished") != serial):
@@ -111,6 +143,8 @@ class NucleusLedger(RemoteLedger):
                     raise ValueError("Remote response outside its reservation")
                 floor = store._automatic_floor(db)
                 rows = [row for row in rows if bounds(row.day, store.zone)[0] >= floor]
+                if state["job"] == store._get(db, "v10_enedis_job"):
+                    return self._complete_reconstruction(db, state, window, rows, fingerprint, now)
                 if not rows:
                     # Preserve existing evidence and the backfill cursor.
                     state.update(finished=window.serial, error="unavailable", history_next=False)
@@ -165,11 +199,43 @@ class NucleusLedger(RemoteLedger):
             state = self._read(db)
             if not self._active(state, window):
                 return
+            if state.get("job") == store._get(db, "v10_enedis_job") and state.get("job"):
+                if code == "unavailable":
+                    self._complete_reconstruction(db, state, window, (), state["identity"], now)
+                else:
+                    super().fail(window, code, now, retry_after, _db=db)
+                    jobs = Imports(store)
+                    jobs.stop(state["job"], "interrupted", era=store._get(db, "era", 0), _db=db)
+                return
             super().fail(window, code, now, retry_after, _db=db)
             if window.kind in ("daily", "curve"):
                 Imports(store).stop(state["job"], "failed", era=store._get(db, "era", 0), _db=db)
 
+    def _complete_reconstruction(self, db, state, window, rows, fingerprint, now):
+        store = self.store
+        job = state["job"]
+        plan, progress = Imports._load(db, job)
+        cursor = progress["cursor"]
+        units = self._units(db, window, rows, fingerprint)
+        batch = [units[date.fromisoformat(label)]
+                 for label, _, _ in plan[cursor:cursor+len(units)]]
+        if rows and store._get(db, "remote_meter") is None:
+            store._set(db, "remote_meter", fingerprint)
+        ticket = store._ticket(db, [change for changes, _ in batch for change in changes])
+        Imports(store).publish(job, cursor, batch, ticket, _db=db)
+        outcome = "available" if rows else "unavailable"
+        state.setdefault("outcomes", {})["daily"] = outcome
+        state.update(finished=window.serial, error=None if rows else outcome, failures=0)
+        if rows:
+            state.update(success=now, latest=max(state.get("latest", ""), str(max(row.day for row in rows))))
+        self._write(db, state)
+        return True
+
     def _publish(self, db, window, rows, fingerprint, request):
+        units = self._units(db, window, rows, fingerprint)
+        publish_units(self.store, db, request, "enedis", self.gateway, units, started=True)
+
+    def _units(self, db, window, rows, fingerprint):
         store = self.store
         curve = window.kind == "curve"
         by_day = {row.day: row if curve else row.kwh for row in rows}
@@ -212,4 +278,4 @@ class NucleusLedger(RemoteLedger):
             else:
                 proofs = ()
             units[day] = proofs, "partial" if curve and not sample.complete else "ok"
-        publish_units(store, db, request, "enedis", self.gateway, units, started=True)
+        return units

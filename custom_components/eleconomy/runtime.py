@@ -16,9 +16,8 @@ from homeassistant.helpers.event import async_track_state_change_event, async_tr
 from homeassistant.util import dt as dt_util
 
 from .automatic_rates import read_publication
-from .engine.model import HOUR, TEMPO_ZONE, Reading, Source, Thresholds, bounds, day_at, instant, stamp
+from .engine.model import HOUR, TEMPO_ZONE, Policy, Reading, Source, Thresholds, bounds, day_at, instant, stamp
 from .engine.periods import RECENT_REPORT, valid_until
-from .engine.store import Policy
 from .finance_flow import graph_source_terms, saved_payment_plan
 from .gateway_secrets import load_gateway, remove_gateway
 from .history import history_request
@@ -77,7 +76,7 @@ class Runtime:
             ), thresholds=Thresholds(
                 Decimal(str(config["absolute"])), Decimal(str(config["relative"])),
                 Decimal(str(config["minimum"])), config["consecutive"],
-            ),
+            ), transitioned=entry.data.get("v10_transition") is True,
         )
         self.remote_config = config.get("remote") if self.store.mode != "local" else None
         self.retired_gateway = config.get("retired_gateway")
@@ -156,7 +155,7 @@ class Runtime:
             raise FactoryResetPending
         await self.hass.async_add_executor_job(partial(self.store.close, now,
                                                        era=self.history_reset.get("era", 0)))
-        if self.history_days and not self.history_reset and self.store.mode != "enedis":
+        if self.history_days and not self.history_reset and not self.history_request and self.store.mode != "enedis":
             self.initial_history = await self.hass.async_add_executor_job(
                 self.store.initial_history, day_at(now, self.store.zone), self.history_days)
         self.history_request = self.configured_history_request

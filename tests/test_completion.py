@@ -11,13 +11,13 @@ from io import StringIO
 
 import pytest
 
-from custom_components.eleconomy.engine.finance import Finance
+from custom_components.eleconomy.nucleus_ha import HAFinance as Finance
 from custom_components.eleconomy.engine.evidence import catalog_from
 from custom_components.eleconomy.engine.forecast import predict
 from custom_components.eleconomy.engine.gateways import ConsoAPI, Credentials, GatewayError, MyElectricalData
 from custom_components.eleconomy.engine.model import HALF, HOUR, Source, Span, bounds
-from custom_components.eleconomy.engine.remote_sync import RemoteLedger
-from custom_components.eleconomy.engine.store import Store
+from custom_components.eleconomy.nucleus_remote import NucleusLedger as RemoteLedger
+from tests.nucleus_fixture import configure, publish_day, replace_day, store_at
 from custom_components.eleconomy.engine.tariffs import effective_at
 from custom_components.eleconomy.engine.tempo_feed import published
 from custom_components.eleconomy.ui_analysis import background, calendar_detail, calendar_month, comparison, export_csv
@@ -82,10 +82,10 @@ def test_gateway_failure_codes_are_safe(status, code):
 
 
 def setup(tmp_path, *, date_=DAY, mode="local"):
-    store = Store(tmp_path/"analysis.sqlite", "Europe/Paris", mode, managed=True)
+    store = store_at(tmp_path/"analysis.sqlite", "Europe/Paris", mode)
     store.initialize(str(date_))
     at, _ = bounds(date_-timedelta(days=60), store.zone)
-    epoch = store.configure([Source("energy", "fixture", "fixture", "energy", SCOPE)], at, at)["energy"]
+    epoch = configure(store, [Source("energy", "fixture", "fixture", "energy", SCOPE)], at)["energy"]
     finance = Finance(store)
     finance.apply({"id":"initial", "contract":{"effective":at, "regime":"base", "payload":{
         "supplier":"Fixture","monthly":"31","prices":{"base":".25"},
@@ -99,8 +99,7 @@ def publish(store, epoch, day, kwh, cells=0, prefix=None):
     spans = ([Span(left, left+HALF, Decimal(kwh) if i < 10 else Decimal(kwh)*2)
               for i,left in enumerate(range(a,b,HALF))]
              if cells else [Span(a,b,Decimal(kwh))])
-    assert store.import_day(epoch, day, "recorder", spans)
-    assert store.recalculate(str(day))
+    assert publish_day(store, epoch, day, "recorder", spans)
 
 
 def test_remote_resume_revision_no_duplicate_and_no_identity_merge(tmp_path):
@@ -119,7 +118,6 @@ def test_remote_resume_revision_no_duplicate_and_no_identity_merge(tmp_path):
     assert not ledger.complete(abandoned, rows, now, METER)
     assert ledger.complete(window, rows, now, METER)
     assert not ledger.complete(window, rows, now, METER)
-    store.recalculate(str(yesterday))
     report = store.day(yesterday, SCOPE)
     assert report["total"]["value"] == "10" and report["total"]["origin"] == "conso_api"
     assert report["local"][0]["value"] == "9"
@@ -133,7 +131,6 @@ def test_remote_resume_revision_no_duplicate_and_no_identity_merge(tmp_path):
     med_data = FixtureTransport((200, None, {"success": True, "data": fixture_measure(yesterday, "12000")}))
     med_rows = asyncio.run(MyElectricalData(med_data, Credentials(METER,TOKEN)).read_days(new.start,new.end))
     assert other.complete(new, med_rows, now, METER)
-    store.recalculate(str(yesterday))
     assert store.day(yesterday,SCOPE)["total"]["origin"] == "myelectricaldata"
     assert store.day(yesterday,SCOPE)["total"]["value"] == "12"
     assert TOKEN not in str(other.status()) and METER not in str(other.status())
@@ -160,9 +157,11 @@ def test_med_depth_can_expand_after_completed_short_import(tmp_path):
     only_recent = RemoteLedger(store, "myelectricaldata", 7)
     only_recent.activate(METER, "first")
     recent = only_recent.reserve(now)
-    only_recent.complete(recent, (), now, METER)
+    from custom_components.eleconomy.engine.gateways import DailyMeasurement
+
+    only_recent.complete(recent, (DailyMeasurement(DAY-timedelta(days=1), Decimal(5)),), now, METER)
     assert only_recent.reserve(now+12*HOUR) is None
-    wider = RemoteLedger(Store(store.path, store.zone.key, "hybrid"), "myelectricaldata", 90)
+    wider = RemoteLedger(store, "myelectricaldata", 90)
     wider.activate(METER, "again")
     assert wider.reserve(now+23*HOUR) is None
     old = wider.reserve(now+24*HOUR)
@@ -179,18 +178,11 @@ def test_historical_comparison_refuses_unattested_meter_even_with_complete_rows(
     window = ledger.reserve(now, "daily")
     from custom_components.eleconomy.engine.gateways import DailyMeasurement
     assert ledger.complete(window, (DailyMeasurement(yesterday, Decimal(10)),), now, METER)
-    assert store.recalculate(str(yesterday))
-    local = Store(store.path, "Europe/Paris", "local", managed=True)
-    local.initialize(str(DAY))
-    publish(local, epoch, DAY, "9")
-    finance = Finance(local)
+    publish(store, epoch, DAY, "9")
     span = DAY, DAY+timedelta(days=1), end, "day"
     result = comparison(finance,SCOPE,*span)
     assert result["kwh"]["difference"] is None and result["eur"]["difference"] is None
-    ledger.attest_epochs(METER, [epoch])
-    assert local.recalculate(str(yesterday))
-    result = comparison(finance,SCOPE,*span)
-    assert result["kwh"]["difference"] == -1 and result["kwh"]["percent"] == -10
+    assert finance.history(SCOPE, yesterday, DAY)["days"][0]["kwh"] == 10
 
 
 def test_pre_delivery_attestation_stays_bound_to_original_meter(tmp_path):
@@ -208,15 +200,16 @@ def test_pre_delivery_attestation_stays_bound_to_original_meter(tmp_path):
     publish(store,source_a,previous,"9")
     # No remote day for A was ever accepted, so a change of meter is allowed.
     ledger.activate(meter_b,"second")
-    source_b=store.configure([Source("energy","fixture-b","different-meter","energy",SCOPE)],a,a)["energy"]
-    ledger.attest_epochs(meter_b,[source_a,source_b])  # an old epoch cannot be relabelled
+    source_b=configure(store, [Source("energy","fixture-b","different-meter","energy",SCOPE)], a)["energy"]
+    with pytest.raises(ValueError, match="Cannot transfer"):
+        ledger.attest_epochs(meter_b,[source_a,source_b])
+    ledger.attest_epochs(meter_b,[source_b])
     with store.transaction(write=False) as db:
         assert not store._remote_epochs(db)
     window=ledger.reserve(now, "daily")
     assert ledger.complete(window,(DailyMeasurement(remote_day,Decimal(10)),),now,meter_b)
-    assert store.recalculate(str(remote_day))
     with store.transaction(write=False) as db:
-        assert store._remote_epochs(db)=={source_b}
+        assert store._remote_epochs(db)==(source_b,)
     out=comparison(finance,SCOPE,remote_day,DAY,now,"day")
     assert out["kwh"]["difference"] is None and out["eur"]["difference"] is None
 
@@ -245,8 +238,9 @@ def test_comparison_purged_or_zero_reference_and_no_energy_cost_mix(tmp_path):
     assert result["method"]=="energy_prefix"
     assert result["kwh"]["difference"]==2 and result["kwh"]["percent"] is None
     assert result["eur"]["difference"]==Fraction(".5")
-    with store.transaction() as db:
-        db.execute("DELETE FROM profiles WHERE day=? AND grain='half'",(str(yesterday),))
+    # A replacement proof covering the entire civil day cannot be sliced at 03:00.
+    left, right = bounds(yesterday, store.zone)
+    assert replace_day(store, epoch, yesterday, "recorder", [Span(left, right, Decimal(0))])
     assert comparison(finance,SCOPE,DAY,DAY+timedelta(days=1),a+3*HOUR,"day")["kwh"]["difference"] is None
     assert comparison(finance,SCOPE,yesterday,DAY,b,"day")["eur"]["difference"] is None
 
@@ -280,10 +274,12 @@ def test_reliability_only_exposes_energy_comparators_not_temperature_values(tmp_
     store,finance,epoch=setup(tmp_path)
     start,end=bounds(DAY,store.zone)
     src=Source("temperature","outside","fixture","temperature",SCOPE)
-    ids=store.configure([Source("energy","fixture","fixture","energy",SCOPE),src],start,start)
+    ids=configure(store, [Source("energy","fixture","fixture","energy",SCOPE),src], start)
     publish(store,epoch,DAY,"23")
-    store.import_day(ids["temperature"],DAY,"recorder",[Span(start,end,Decimal(12),"estimated_temperature")])
-    store.recalculate(str(DAY))
+    with store.transaction() as db:
+        db.execute("INSERT INTO detail VALUES(?,?,?,?)", (
+            start, f"point:temperature:{ids['temperature']}", "temperature",
+            json.dumps([end-start, str(12*(end-start))])))
     assert calendar_detail(finance,SCOPE,DAY,end,{})["outdoor_c"] == "12"
     assert [r["kind"] for r in reliability(store,SCOPE,DAY,DAY+timedelta(days=1))[0]["sources"]]==["energy"]
 
@@ -394,7 +390,7 @@ def test_04r1_repeated_edits_keep_ceiling_and_successors_across_restart(tmp_path
     for i in range(-8, 4):
         publish(store, epoch, day(i), "10")
 
-    reopened = Store(store.path, store.zone.key, managed=True)
+    reopened = store_at(store.path, store.zone.key)
     reopened.initialize(str(DAY))
     finance = Finance(reopened)
     with reopened.transaction(write=False) as db:
@@ -481,28 +477,27 @@ def test_04r1_off_peak_correction_reuses_proven_energy_only_after_purge(tmp_path
                                       {"hp": Decimal(".30"), "hc": Decimal(".16")}, Decimal(31)))
     for n, offset in ((-1, 22*HOUR), (3, 22*HOUR), (4, 22*HOUR+HALF)):
         left, right = at(n)+offset, at(n)+offset+HOUR
-        assert store.import_day(epoch, day(n), "recorder", [
+        assert publish_day(store, epoch, day(n), "recorder", [
             Span(at(n), left, Decimal(0)), Span(left, right, Decimal(2)),
             Span(right, at(n+1), Decimal(0)),
         ])
-        assert store.recalculate(str(day(n)))
     assert finance.history(SCOPE, day(3), day(5))["summary"]["energy"] == Fraction(".64")
-    store.purge(at(120))
+    store.maintain(at(120))
     with store.transaction(write=False) as db:
-        assert db.execute("SELECT COUNT(*) FROM profiles WHERE grain='half'").fetchone()[0] == 0
+        assert not store.half_rows(db, catalog_from(db, store.zone), SCOPE, day(3), at(120))
     finance.apply({"id": "hours", "contract": {"effective": at(0), "regime": "hphc", "correct": True,
                                                "payload": {**terms, "hc": "23:00-07:00"}}})
     unchanged = finance.history(SCOPE, day(-1), day(0))["days"][0]
     assert unchanged["energy"] == Fraction(".30") and unchanged["categories_kwh"] == {"hc": 2}
     exact, ambiguous = finance.history(SCOPE, day(3), day(5))["days"]
     assert exact["energy"] == Fraction(".60") and exact["total"] == Fraction("1.60")
-    assert exact["categories_kwh"] == {"hp": 2}
+    assert exact["categories_kwh"] == {"hp": 2, "hc": 0}
     assert ambiguous["kwh"] == 2 and ambiguous["unallocated_kwh"] == 2
     assert ambiguous["energy"] is None and ambiguous["total"] is None
 
 
 def test_04r1_clipped_intraday_subscription_prorates_the_short_dst_day(tmp_path):
-    store = Store(tmp_path/"prices.db", "Europe/Paris", managed=True)
+    store = store_at(tmp_path/"prices.db", "Europe/Paris")
     day = date(2027, 3, 28)
     store.initialize(str(day))
     finance = Finance(store)
@@ -547,7 +542,7 @@ def test_v8_price_link_never_crosses_contract_cancellations(tmp_path):
                "correct": True, "payload": {**terms, "end": None, "prices": {"base": ".36"}}}}
     assert finance.apply(command, finance.validate(command))
 
-    restarted = Store(store.path, store.zone.key, managed=True)
+    restarted = store_at(store.path, store.zone.key)
     restarted.initialize(str(DAY))
     finance = Finance(restarted)
     assert [observed(n) for n in (5, 7, 9)] == [Decimal(".32"), Decimal(".35"), Decimal(".36")]
@@ -616,15 +611,15 @@ def test_v8_contract_recreation_keeps_financial_history_and_explicit_links(tmp_p
             assert old["contract_id"] == old_ident and old["automatic_status"] == "excluded"
 
     check(finance)
-    reopened = Store(store.path, store.zone.key, managed=True)
+    reopened = store_at(store.path, store.zone.key)
     reopened.initialize()
     check(Finance(reopened))
-    reopened.purge(at(130))
+    reopened.maintain(at(130))
     check(Finance(reopened))
     backup, restored = tmp_path / "snapshot", tmp_path / "restored"
-    reopened.backup(backup)
-    Store.restore(backup, restored)
-    recovered = Store(restored, store.zone.key, managed=True)
+    with sqlite3.connect(reopened.path) as source, sqlite3.connect(restored) as target:
+        source.backup(target)
+    recovered = store_at(restored, store.zone.key)
     recovered.initialize()
     check(Finance(recovered))
 
@@ -645,7 +640,6 @@ def test_v8_foreign_key_and_period_constraints_reject_invalid_ledger_entries(tmp
             with pytest.raises(sqlite3.IntegrityError):
                 append(*args)
         assert db.execute("SELECT count(*) FROM contract_revisions").fetchone() == (1,)
-    Store.verify(store.path)
 
 
 def test_v8_new_publication_can_reuse_old_slot_without_replaying_old_payload(tmp_path):
@@ -663,7 +657,7 @@ def test_v8_new_publication_can_reuse_old_slot_without_replaying_old_payload(tmp
     assert not finance.apply_publication(old)
     assert finance.apply_publication(revised)
     assert finance.apply_publication(revised)
-    reopened = Store(store.path, store.zone.key, managed=True)
+    reopened = store_at(store.path, store.zone.key)
     reopened.initialize()
     f = Finance(reopened)
     assert not f.apply_publication(old)
@@ -694,7 +688,7 @@ def test_v8_price_slot_is_resolved_for_its_own_contract_after_successor_cancelle
     finance.edit_tariff("cancel", at(5), [at(5), 1], {}, True, at(1))
     assert not finance.apply_publication(publication(".36"))
     publish(store, epoch, day(8), "10")
-    reopened = Store(store.path, store.zone.key, managed=True)
+    reopened = store_at(store.path, store.zone.key)
     reopened.initialize()
     f = Finance(reopened)
     costs, = f.history(SCOPE, day(8), day(9))["days"]
@@ -733,11 +727,10 @@ def test_v8_regime_changes_and_confirmed_historical_correction(tmp_path):
     finance.edit_tariff("correct", at(2), [at(2), 1], {"prices": {"hp": ".34"}}, True, at(5))
     for n in (1, 2, 3, 4):
         a, b = bounds(day(n), store.zone)
-        assert store.import_day(epoch, day(n), "recorder",
-                                [Span(a, a+12*HOUR, Decimal(0)), Span(a+12*HOUR, a+13*HOUR, Decimal(10)),
-                                 Span(a+13*HOUR, b, Decimal(0))])
-        assert store.recalculate(str(day(n)))
-    reopened = Store(store.path, store.zone.key, managed=True)
+        assert publish_day(store, epoch, day(n), "recorder",
+                           [Span(a, a+12*HOUR, Decimal(0)), Span(a+12*HOUR, a+13*HOUR, Decimal(10)),
+                            Span(a+13*HOUR, b, Decimal(0))])
+    reopened = store_at(store.path, store.zone.key)
     reopened.initialize()
     f = Finance(reopened)
     for n, price, cat, abon in ((1, ".25", "base", 1), (2, ".34", "hp", 1),
@@ -756,7 +749,7 @@ def test_scheduled_manual_version_persists_and_can_be_revised_or_cancelled(tmp_p
     current=finance.revisions()["contracts"][0]
     at=now+48*HOUR
     assert finance.edit_tariff("prices",at,[current["effective"],1],{"prices":{"base":".30"}},True,now)["revision"]==1
-    finance=Finance(Store(store.path,store.zone.key))
+    finance=Finance(store)
     assert finance.live(at-1,"1000")["price_eur_per_kwh"]==Decimal(".25")
     assert finance.live(at,"1000")["price_eur_per_kwh"]==Decimal(".30")
     finance.edit_tariff("reschedule",at,[at,1],{"prices":{"base":".32"}},True,now)

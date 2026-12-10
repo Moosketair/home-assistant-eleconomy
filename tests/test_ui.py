@@ -14,9 +14,9 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from custom_components.eleconomy.engine.finance import Finance
+from custom_components.eleconomy.nucleus_ha import HAFinance as Finance
 from custom_components.eleconomy.engine.model import HALF, HOUR, Source, Span, bounds
-from custom_components.eleconomy.engine.store import Store
+from tests.nucleus_fixture import configure, replace_day, store_at
 from custom_components.eleconomy.engine.tariffs import Catalog, Contract, effective_at
 from custom_components.eleconomy.ui_data import chart_row, current_terms, device_period, timeline
 
@@ -47,37 +47,34 @@ def test_tariff_boundaries_never_guess_unknown_or_inconsistent_tempo():
 
 
 def test_half_hours_follow_selected_origin_and_are_not_rebuilt_after_purge(tmp_path):
-    store = Store(tmp_path/"timeline.sqlite", "Europe/Paris")
+    store = store_at(tmp_path/"timeline.sqlite", "Europe/Paris")
     store.initialize()
     day = date(2026, 10, 25)  # 25 hours, with two distinct 02:00 readings
     a, b = bounds(day,store.zone)
-    epoch = store.configure([Source("energy","test","test","energy","grid_import")],a,a)["energy"]
+    epoch = configure(store, [Source("energy","test","test","energy","grid_import")], a)["energy"]
     finance = Finance(store)
     finance.apply({"id":"terms","contract":{"effective":a,"regime":"base","payload":{
         "supplier":"Fixture","monthly":"31","prices":{"base":".25"},
     }}})
     store.import_day(epoch,day,"recorder",[Span(a,b,Decimal("23"))])
-    store.recalculate(day.isoformat())
     assert not timeline(finance,"grid_import",day,day+timedelta(days=1),"half")["bars"]
-    store.import_day(epoch,day,"recorder",[Span(x,x+HALF,Decimal(".5")) for x in range(a,b,HALF)])
-    store.recalculate(day.isoformat())
+    replace_day(store,epoch,day,"recorder",[Span(x,x+HALF,Decimal(".5")) for x in range(a,b,HALF)])
     view = timeline(finance,"grid_import",day,day+timedelta(days=1),"half")
     assert len(view["bars"]) == 50 and view["summary"]["kwh"] == Decimal("25")
     assert [r["label"][-6:] for r in view["bars"] if "T02:00" in r["label"]] == ["+02:00","+01:00"]
     assert all(r["subscription"] is None for r in view["bars"])
-    store.purge(b + 95 * 24 * HOUR)
-    view = timeline(finance,"grid_import",day,day+timedelta(days=1),"half")
+    store.maintain(b + 95 * 24 * HOUR)
+    view = timeline(finance,"grid_import",day,day+timedelta(days=1),"half", b + 95 * 24 * HOUR)
     assert view["bars"] == [] and view["summary"]["subscription"] == Fraction(1)
 
 
 def test_timeline_consumption_status_is_independent_of_unavailable_tariffs(tmp_path):
-    store = Store(tmp_path/"quality.sqlite", "UTC")
+    store = store_at(tmp_path/"quality.sqlite", "UTC")
     store.initialize()
     day = date(2026, 11, 1)
     a,b = bounds(day,store.zone)
-    epoch = store.configure([Source("energy","test","test","energy","grid_import")],a,a)["energy"]
+    epoch = configure(store, [Source("energy","test","test","energy","grid_import")], a)["energy"]
     store.import_day(epoch,day,"recorder",[Span(a,b,Decimal("10"))])
-    store.recalculate(day.isoformat())
     for resolution in ("day","month"):
         row = timeline(Finance(store),"grid_import",day,day+timedelta(days=1),resolution)["bars"][0]
         assert row["status"] == "unavailable" and row["total"] is None
@@ -87,18 +84,17 @@ def test_timeline_consumption_status_is_independent_of_unavailable_tariffs(tmp_p
 
 
 def test_device_history_and_share_are_one_snapshot(tmp_path, monkeypatch):
-    store = Store(tmp_path/"device-snapshot.sqlite", "UTC")
+    store = store_at(tmp_path/"device-snapshot.sqlite", "UTC")
     store.initialize()
     day, today = date(2026, 12, 1), date(2026, 12, 2)
     a,b = bounds(day,store.zone)
     asset = "equipment:solar_outlet"
-    ids = store.configure([
+    ids = configure(store, [
         Source("energy","test","test","energy","grid_import"),
         Source(asset,"sub","sub","energy",asset),
-    ],a,a)
+    ],a)
     store.import_day(ids["energy"],day,"recorder",[Span(a,b,Decimal("10"))])
     store.import_day(ids[asset],day,"recorder",[Span(a,b,Decimal("2"))])
-    store.recalculate(day.isoformat())
     finance = Finance(store)
     bindings = {"grid_import":[ids["energy"]], asset:[ids[asset]]}
     original_rows = finance.rows
@@ -109,8 +105,7 @@ def test_device_history_and_share_are_one_snapshot(tmp_path, monkeypatch):
         out = original_rows(db, catalog, scope, start, end)
         if scope == asset and not corrected:
             corrected = True
-            assert store.import_day(ids[asset],day,"recorder",[Span(a,b,Decimal("8"))])
-            assert store.recalculate(day.isoformat())
+            assert replace_day(store,ids[asset],day,"recorder",[Span(a,b,Decimal("8"))])
         return out
 
     monkeypatch.setattr(finance,"rows",correct_after_read)

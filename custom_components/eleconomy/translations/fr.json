@@ -1,4 +1,31 @@
 {
+  "issues": {
+    "reconstruct_v10": {
+      "title": "Reconstruire l’historique Eleconomy après beta.4",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Confirmer la reconstruction de l’historique",
+            "description": "Eleconomy ne convertira pas ses anciennes consommations ni ses anciens coûts. Les paramètres et barèmes datés compatibles seront conservés. Recorder, les réglages Énergie de Home Assistant et vos tableaux de bord ne seront pas modifiés. Le nouvel historique se limitera aux données admissibles encore disponibles dans Recorder ou Enedis et pourra comporter des lacunes. Les données uniquement présentes dans l’ancienne base seront perdues si vous la supprimez ensuite. Cette réparation laisse cette base intacte.\n\n**Avant de confirmer**, sauvegardez de façon cohérente Home Assistant et le stockage Eleconomy, Home Assistant arrêté. Gardez cette sauvegarde privée : elle peut contenir des secrets de passerelle. Fermez ce formulaire ou laissez la case décochée pour annuler sans modification. Après confirmation, suivez l’import dans le panneau Eleconomy.",
+            "data": {"confirm": "J’ai compris : conserver les réglages et reconstruire l’historique"}
+          }
+        },
+        "error": {"parameters_unavailable": "Impossible de vérifier l’ancien catalogue, les réglages, les accès ou la nouvelle base. Rien n’a été modifié dans beta.4. Vérifiez la sauvegarde et la configuration avant de réessayer."},
+        "abort": {
+          "cancelled": "Reconstruction annulée. Aucune modification.",
+          "unavailable": "Cette entrée est indisponible ou désactivée."
+        }
+      }
+    },
+    "unrecognized_v10": {
+      "title": "Eleconomy ne reconnaît pas sa base beta.4",
+      "description": "La collecte n’a pas démarré. La base beta.4 est absente, incompatible ou liée à un autre fichier. Restaurez le stockage beta.4 et la configuration correspondante depuis une sauvegarde cohérente avant de réessayer ; aucun fichier ne sera effacé."
+    },
+    "reconstruct_v10_review": {
+      "title": "Des attestations Eleconomy sont à vérifier",
+      "description": "Vos réglages sont conservés, mais certaines attestations de continuité Recorder ou de groupes n’ont pas pu être vérifiées. Vérifiez les sources concernées ou reconfirmez les groupes dans les options Eleconomy. Une preuve absente ne sera pas assimilée à une consommation connue."
+    }
+  },
   "config": {
     "step": {
       "user": {

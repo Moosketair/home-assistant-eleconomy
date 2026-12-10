@@ -6,11 +6,11 @@ from hashlib import sha256
 
 from .engine.equipment import shares
 from .engine.evidence import catalog_from
-from .engine.finance import _allocate, days, rounded
+from .engine.finance import days, rounded
 from .engine.forecast import PLAN_METADATA, overview, settlement
-from .engine.model import HALF, TEMPO_ZONE, bounds, day_at, instant
-from .engine.store import decode, dump
+from .engine.model import TEMPO_ZONE, day_at, instant
 from .engine.tariffs import ONE_DAY, amount
+from .nucleus.store import dump
 
 
 def consumption_status(row):
@@ -191,77 +191,10 @@ def chart_row(row, label):
                                                "total": segments(total_stack)}}
 
 
-def _half_hours(store, db, catalog, scope, day, source, now=None):
-    if hasattr(store, "half_rows"):
-        return [chart_row({**row, "kwh_status": consumption_status(row)},
-                          instant(row["at"]).astimezone(store.zone).isoformat())
-                for row in store.half_rows(db, catalog, scope, day, now)]
-    start, end = bounds(day, store.zone)
-    if not source or source["pending"] or not source.get("total"):
-        return []
-    primary = source["total"]
-    if "epoch" not in primary or primary.get("origin") in ("statistics", "mixed"):
-        return []  # no local profile may be passed off as the consolidated series
-    slices = catalog.slices(day)
-    rows = {at: decode(payload) for at, payload in db.execute(
-        """SELECT bucket,payload FROM profiles WHERE day=? AND epoch=? AND origin=?
-           AND grain='half' ORDER BY bucket""",
-        (day.isoformat(), primary["epoch"], primary["origin"]),
-    )}
-    result = []
-    for at in range(start, end, HALF):
-        until = min(end, at + HALF)
-        row = rows.get(at)
-        if row and now is not None and row.ranges and row.ranges[-1][1] > now:
-            row = None
-        kwh = row.amount if row and row.covered else None
-        energy, _, cats, costs = (_allocate(slices, [(row.ranges[0][0], row.ranges[-1][1], kwh)])
-                                  if row and row.covered and scope != "site_load"
-                                  else (None, None, {}, {}))
-        estimated = row and row.quality.startswith("estimated")
-        status = ("unavailable" if kwh is None else "partial" if row.covered != until-at
-                  else "estimated" if estimated else "complete")
-        result.append(chart_row({
-            "at": at, "kwh": kwh, "energy": energy, "total": None, "subscription": None, "kwh_status": status,
-            "categories_kwh": cats, "category_cost": costs, "status": status,
-            "energy_status": status if energy is not None else "unavailable",
-            "coverage_us": row.covered if row else 0, "day_us": until-at,
-            "power_coverage_us": row.covered if row and row.quality == "estimated_power" else 0,
-            "origin": primary["origin"] if row else None, "quality": row.quality if row else None,
-        }, instant(at).astimezone(store.zone).isoformat()))
-    return result if any(r["kwh"] is not None for r in result) else []
-
-
-def curve_view(db, catalog, day, report):
-    """Keep the original interval duration; a chart is not a new measure."""
-    from fractions import Fraction
-
-    from .engine.finance import part
-    from .engine.curves import decimal_energy
-    from .engine.model import HOUR
-    from .engine.remote_curves import curve_detail
-
-    if not report or report["pending"] or not (curve := report.get("curve")):
-        return None
-    points, detailed, compacted = curve_detail(db, day, curve)
-    slices = catalog.slices(day)
-    intervals = []
-    if detailed:
-        for p in points:
-            rate = part(slices, p.start, p.end)
-            category, price = rate or (None, None)
-            intervals.append({
-                "start": p.start, "end": p.end, "kwh": decimal_energy(p.kwh), "quality": p.quality, "category": category,
-                "watts": Fraction(p.kwh) * (1000 * HOUR) / (p.end - p.start),
-                "price": price,
-                "energy": None if price is None else Fraction(price)*Fraction(p.kwh),
-            })
-    return {
-        **curve, "start": report["start"], "end": report["end"],
-        "difference_kwh": report.get("curve_difference_kwh"),
-        "used_for_tariff": report.get("curve_proof") == curve,
-        "intervals": intervals, "detail_retained": detailed, "compacted": compacted,
-    }
+def _half_hours(store, db, catalog, scope, day, now=None):
+    return [chart_row({**row, "kwh_status": consumption_status(row)},
+                      instant(row["at"]).astimezone(store.zone).isoformat())
+            for row in store.half_rows(db, catalog, scope, day, now)]
 
 
 def _timeline_rows(rows, resolution, summarize):
@@ -302,12 +235,10 @@ def timeline(finance, scope, start, end, resolution, now=None):
             if end == today+ONE_DAY:
                 rows[-1] = finance.day_row(db, catalog, scope, today, open_at=now)
         if resolution == "half":
-            report = store.day(start, scope, db=db)
-            detail = _half_hours(store, db, catalog, scope, start, report, now)
+            detail = _half_hours(store, db, catalog, scope, start, now)
             summary = _summary(finance, db, catalog, scope, rows, now)
             return {"summary": summary, "bars": detail, "definition": rows[0], "resolution": "half",
-                    "curve": store.curve_view(db, catalog, start, scope) if hasattr(store, "curve_view")
-                    else curve_view(db, catalog, start, report)}
+                    "curve": store.curve_view(db, catalog, start, scope)}
         return _timeline_rows(rows, resolution, lambda group: _summary(finance, db, catalog, scope, group, now))
 
 

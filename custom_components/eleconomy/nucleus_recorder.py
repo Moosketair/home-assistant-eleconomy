@@ -26,7 +26,15 @@ async def replay(runtime, request):
     era = await run(store.era)
     sources = {s.role: s for s in runtime.sources.values() if s.kind == "energy" and
                ("roles" not in request or s.role in request["roles"])}
+    proofs = request.get("continuity", {})
+    if "v10_continuity" in request:
+        # The old binding and series were checked in v10; they must still
+        # match Recorder now. Only the epoch allocated by this store is used.
+        proofs = {role: {**proof, "epoch": runtime.epochs[role]}
+                  for role, proof in request["v10_continuity"].items() if role in sources}
     params = {"kind": "recorder", "request": request, "epochs": {role: runtime.epochs[role] for role in sources}}
+    if "v10_continuity" in request:
+        params["reconstruction"] = True
     reports = {}
 
     def valid():
@@ -78,13 +86,16 @@ async def replay(runtime, request):
                 continue
             reason, signature, latest = recorded.get(source.entity, ("no_history", None, None))
             epoch = runtime.epochs[role]
-            attested = _continuity(request, source, epoch, binding, signature)
-            if role in request.get("continuity", {}) and attested is None:
+            attested = _continuity({"continuity": proofs}, source, epoch, binding, signature)
+            if role in proofs and attested is None and "v10_continuity" not in request:
                 reports[role] = {"role": role, "reason": "identity_changed"}
                 continue
+            if attested is None and role in proofs:
+                reports[role] = {"role": role, "reason": "identity_changed"}
             replacement = runtime.replacement_since(source)
             fence = fences[role] = await run(store.history_fence, epoch, max(attested or binding[2], replacement))
-            reports[role] = {"role": role, "reason": "identity_limit" if latest is not None and latest < fence else reason,
+            reports[role] = {"role": role, "reason": reports.get(role, {}).get("reason") or
+                             ("identity_limit" if latest is not None and latest < fence else reason),
                              "identity_since": fence, "earlier_excluded": fence > binding[1],
                              "identity_proof": "declared_replacement" if replacement and fence == replacement
                              else "administrator" if attested else "registry_boundary"}
@@ -121,7 +132,7 @@ async def replay(runtime, request):
             raw = not instance.auto_purge or (now-day_start) <= (instance.keep_days+1)*86_400_000_000
             result = await instance.async_add_executor_job(
                 partial(fetch, hass, source, store.policy, day, store.zone, raw, fences[role], until=min(day_end, now)))
-            if role in request.get("continuity", {}) and valid():
+            if role in proofs and valid():
                 refreshed = await instance.async_add_executor_job(_series, hass, (source.entity,))
                 if refreshed[source.entity][1] != recorded[source.entity][1]:
                     return {}, "excluded", generation
@@ -146,7 +157,7 @@ async def replay(runtime, request):
             # Today's results should surface immediately. Batch closed days
             # only for long work lists, to keep writes and cursor churn bounded.
             size = 24 if (len(remaining) >= 128 and label < request["end"]
-                          and not request.get("continuity")) else 1
+                           and not proofs) else 1
             portion = remaining[offset:offset+size]
             async with runtime.recorder_replay_lock:
                 if not valid():

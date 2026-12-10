@@ -52,10 +52,11 @@ class Imports:
                     self._save(db, replaces, old)
             db.execute("INSERT INTO jobs VALUES (?,NULL,?)", (request, dump(initial)))
 
-    def plan(self, request, units, *, era, today=None, reports=None, _db=None):
+    def plan(self, request, units, *, era, today=None, reports=None, newest=False, _db=None):
         """Plan tuples are (civil date, scope, source id); today's units first."""
         rows = [[d.isoformat(), scope, source] for d, scope, source in
-                sorted(set(units), key=lambda x: (x[0] != today, *x))]
+                sorted(set(units), key=lambda x: (x[0] != today, -x[0].toordinal() if newest else x[0].toordinal(),
+                                                 x[1], x[2]))]
         with (self.store._tx(True) if _db is None else nullcontext(_db)) as db:
             self.store._authority(db, era)
             old, progress = self._load(db, request)

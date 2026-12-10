@@ -21,7 +21,14 @@ The optional HA dark-theme brand PNG uses the same silhouette and alpha channel 
 
 Use separate virtual environments for Python 3.13.5 with `tests/requirements-engine.txt` and Python 3.14.10 with `tests/requirements-ha.txt`. Run the commands in [CI](../.github/workflows/ci.yml). The Core suite uses Home Assistant 2026.11.1, the pinned frontend, compatible SQLite, Recorder and thirteen required Chromium witnesses, including French desktop and English mobile setup. The R1 financial witness also exercises Chromium when `CHROMIUM` is set. Set `ELECONOMY_ONBOARDING_CAPTURES` to an external directory to capture the new forms. Download the requirements and browser first, then run in a loopback-only network namespace with a disposable configuration. Never point the tests at a running personal Home Assistant or Enedis account.
 
-## Beta 1 to beta 2 package replacement
+## Historical tests through beta.4
+
+The following recipes describe earlier release branches. Use their tagged
+source or the corresponding historical commit, not the current beta.5
+package. Beta.5 accepts a cold reconstruction from beta.4, not a series
+of v10 energy migrations.
+
+### Beta 1 to beta 2 package replacement
 
 Download the exact `0.1.0-beta.1` source ZIP from its GitHub tag before isolation. In the same loopback-only environment, run `python tests/qualify_upgrade.py /path/to/0.1.0-beta.1.zip /path/to/new-test-directory` with the Core virtual environment. The script starts separate Core processes before and after the file replacement for Local Base, Local peak/off-peak, Tempo, simulated Enedis and simulated Hybrid. It retains each disposable configuration and SQLite v10 database to check continuity. This does not test the Marketplace update mechanism.
 
@@ -37,8 +44,9 @@ The separate Container qualification of manual installation and backup recovery 
 
 See the [architecture notes](ARCHITECTURE.md), [compatibility](HA-COMPATIBILITY.md), and [licenses and notices](../THIRD-PARTY-NOTICES.md).
 
-## Beta.5 local qualification
+## Beta.5 N4 local qualification
 
-- `tests/test_beta5_local.py`: exact Decimal/Fraction fixtures, disjoint fusion, expiry, generation races, maintenance and payment association. `ELECONOMY_BETA5_LOAD=1 python -m pytest -q -s tests/benchmark_recorder.py` runs the 302-day, 22-energy-source Recorder workload with live reports in parallel; the default three-year workload is unchanged.
+- `ELECONOMY_BETA5_LOAD=1 python -m pytest -q -s tests/benchmark_recorder.py` runs the 302-day, 22-energy-source Recorder workload with live reports in parallel. `python -m tests.benchmark_nucleus_n2` also exercises 1,096 days × 33 sources on the proof store, without Core.
 - In the isolated Core browser test set `ELECONOMY_BETA5_CAPTURES` to an external directory. Set `ELECONOMY_TRACEARR_EDITOR` to a read-only export of `custom_components/tracearr_ha/frontend/tracearr-card.js` at `bed667915d60ce2427e5056d37d953b8ada65e73` to also render the comparison. The reference is not required in CI or at runtime. `ELECONOMY_BETA5_FINANCE_CAPTURES` runs the separate fixed-date browser witness with the synthetic December quantities and instalments.
-- For beta.4 → beta.5 use `git archive` of `96f61e2749015afca1fc9154e83fc4b16a0140b9`. Copy in `tests/test_beta5_ha.py` only. In each phase run `tests/test_beta5_ha.py::test_beta5_exact_package_upgrade` with `ELECONOMY_BETA5_UPGRADE_LAB` pointing to the same external test directory. First run from the exact export with `ELECONOMY_BETA5_UPGRADE_PHASE=before`, then replace only `ha/custom_components/eleconomy` under the fixture and run against the candidate with `ELECONOMY_BETA5_UPGRADE_PHASE=after`.
+- `python -m pytest tests/test_nucleus_n4.py tests/test_nucleus_n4_ha.py` exercises reconstruction and rollback. Run in the loopback-only Core environment described above. Keep the public commit `96f61e2749015afca1fc9154e83fc4b16a0140b9` available locally: the witness exports it and seeds the laboratory in a separate Python/Core process. Set `ELECONOMY_N4_CAPTURES` to an external directory to include the Repairs and reconstruction Chromium witness.
+- The former v10 tests for `work` generations, frozen allocations, `finance_evidence`, v8/v9 initialization and destructive consolidation remain runnable at `2cf0e85`. The current suite tests their product effects on the nucleus: stable evidence on replay and purge, applying dated edits immediately, atomic replacement and publication, no resurrection after a cut, no display before a durable outcome, and intact beta.4 storage on a cancelled or invalid transition. The tariff, forecast, payment, gateway, CSV, view and ACL tests exercise the installed store, not a second valuation implementation. Historic P1 witnesses still assert the admissible results on both retained horizons in `test_nucleus_n2_comparison.py`; use the historical commit for the two-engine comparison.

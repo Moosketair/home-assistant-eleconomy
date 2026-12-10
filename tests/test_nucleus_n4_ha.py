@@ -1,0 +1,333 @@
+"""Cold beta.4 package replacement with real isolated Core and Recorder."""
+
+import asyncio
+from datetime import date, timedelta
+from decimal import Decimal
+from functools import partial
+from hashlib import sha256
+import io
+import json
+import os
+from pathlib import Path
+import shutil
+import socket
+import subprocess
+import sys
+import tarfile
+from threading import Event
+
+import pytest
+
+pytest.importorskip("homeassistant")
+
+from aiohttp import ClientSession
+from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_USER
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.statistics import StatisticMeanType, async_import_statistics
+from homeassistant.config_entries import ConfigEntryState
+from homeassistant.helpers import entity_registry as er
+from homeassistant.loader import async_get_integration
+from homeassistant.util import dt as dt_util
+
+from custom_components.eleconomy.engine.model import HOUR, Span, bounds, day_at
+from tests.test_beta4_ha import _fixture_cards
+from tests.test_ha import ENERGY, POWER, finance_options, init, prepare_initial, setup_ha, token
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.ha]
+ROOT = Path(__file__).resolve().parents[1]
+BETA4 = "96f61e2749015afca1fc9154e83fc4b16a0140b9"
+CARDS = [{"type": "custom:eleconomy-card", "preset": "history", "title": "Historique synthétique",
+          "compact": True, "padding": 10, "gap": 6, "third_party_extension": {"marker": "retained"}}]
+HANDOFF = "ELECONOMY_N4_CHILD"
+
+
+async def _seed(setup_ha, lab):
+    hass, url = await setup_ha(fixture_dir=lab / "ha", recorder=True, browser=True, zone="Europe/Paris")
+    assert str((await async_get_integration(hass, "eleconomy")).version) == "0.1.0-beta.4"
+    first = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=95)
+    stats = get_instance(hass)
+    registry = er.async_get(hass)
+    names = []
+    for i in range(22):
+        record = registry.async_get_or_create("sensor", "fixture", f"transition_energy_{i}")
+        for field in ("created_at", "modified_at"):
+            object.__setattr__(record, field, first-timedelta(days=1))
+        names.append(record.entity_id)
+        hass.states.async_set(record.entity_id, "1000", ENERGY)
+        if i == 21:
+            continue  # configured, but no admissible historical proof
+        meta = {"has_sum": True, "mean_type": StatisticMeanType.NONE, "name": None, "source": "recorder",
+                "statistic_id": record.entity_id, "unit_of_measurement": "kWh", "unit_class": "energy"}
+        rows = []
+        for h in range(94*24+1):
+            days, tail = divmod(h, 24)
+            peak = 16*days + max(0, min(16, tail-6))
+            absolute = (peak if i == 1 else h-peak if i == 2 else h)/4
+            rows.append({"start": first + timedelta(hours=h-1), "sum": absolute, "state": 1+absolute})
+        async_import_statistics(hass, meta, rows)
+        await stats.async_block_till_done()
+    power, period, outside = [registry.async_get_or_create("sensor", "fixture", f"transition_{name}").entity_id
+                              for name in ("power", "period", "outdoor")]
+    hass.states.async_set(power, "1200", POWER)
+    hass.states.async_set(period, "HP")
+    hass.states.async_set(outside, "4", {"unit_of_measurement": "°C", "device_class": "temperature",
+                                         "state_class": "measurement"})
+    settings = {"energy": names[0], "power": power, "regime": "hphc", "equipment": names[3:],
+                "temperature": outside}
+    tariffs = {"hp": names[1], "hc": names[2], "period": period, "state_hp": "HP", "state_hc": "HC"}
+    prices = {"effective": str(first.date()+timedelta(days=2)), "supplier": "Barème synthétique",
+              "confirm_ttc": True, "monthly_subscription": "23.39", "eur_hp": "0.20", "eur_hc": "0.10",
+              "hc": [{"start": "22:00", "end": "06:00"}]}
+    mgr = hass.config_entries.flow
+    flow = await prepare_initial(hass, await init(hass), settings, tariffs=tariffs, prices=prices)
+    entry = (await mgr.async_configure(flow["flow_id"], {"next": "create"}))["result"]
+    await hass.async_block_till_done()
+    options, ident = await finance_options(hass, entry, settings, tariffs)
+    assert (await options.async_configure(ident, {
+        "budget": "123", "confirm_graph": True,
+        "equipment_graph": {"disjoint": True, "devices": [
+            {"entity": name, "room": "Atelier de test", "category": "Équipement synthétique"}
+            for name in names[3:6]
+        ]},
+    }))["type"] == "create_entry"
+    await hass.async_block_till_done()
+    options = hass.config_entries.options
+    ident = (await options.async_init(entry.entry_id))["flow_id"]
+    await options.async_configure(ident, {"next_step_id": "payments_only"})
+    assert (await options.async_configure(ident, {
+        "billing_start": "2026-03-01", "billing_last_day": "2027-02-28",
+        "schedule": {"first": "2026-03-05", "day": 5, "count": 11, "amount": "150"},
+        "payments": [{"date": "2026-04-05", "status": "skipped"}],
+        "confirm_billing_link": True,
+    }))["type"] == "create_entry"
+    await hass.async_block_till_done()
+    await _fixture_cards(hass, url, CARDS, create=True)
+    runtime = entry.runtime_data
+    local_day = first.date() + timedelta(days=4)
+    a, _ = bounds(local_day, runtime.store.zone)
+    assert await hass.async_add_executor_job(partial(
+        runtime.store.import_day, runtime.epochs["energy"], local_day, "statistics",
+        [Span(a, a+HOUR, Decimal(99), "recorder_unverified")], bootstrap_since=a))
+    await hass.async_add_executor_job(runtime.store.maintain, runtime.now())
+    assert runtime.finance_plan["billing_binding"]
+    (lab / "expected.json").write_text(json.dumps({
+        "id": entry.entry_id, "options": dict(entry.options), "day": str(local_day),
+        "unpriced": str(first.date()+timedelta(days=1)), "plan": runtime.finance_plan,
+        "catalogue": runtime.finance.revisions()["contracts"],
+    }))
+
+
+async def _restore(setup_ha, lab):
+    hass, url = await setup_ha(fixture_dir=lab / "rollback", recorder=True, browser=True, zone="Europe/Paris")
+    expected = json.loads((lab/"expected.json").read_text())
+    entry = hass.config_entries.async_get_entry(expected["id"])
+    assert str((await async_get_integration(hass, "eleconomy")).version) == "0.1.0-beta.4"
+    assert entry.state is ConfigEntryState.LOADED and dict(entry.options) == expected["options"]
+    runtime = entry.runtime_data
+    old = await hass.async_add_executor_job(runtime.store.day, date.fromisoformat(expected["day"]), runtime.scope)
+    assert Decimal(old["total"]["value"]) == 99
+    await _fixture_cards(hass, url, CARDS)
+    meter = next(source.entity for source in runtime.sources.values() if source.role == "energy")
+    hass.states.async_set(meter, "1110", ENERGY)
+    await asyncio.sleep(.035)
+    hass.states.async_set(meter, "1110.000001", ENERGY)
+    await hass.async_block_till_done()
+    assert await runtime.stop()  # flush live samples before the fixture finishes
+    today = day_at(runtime.now(), runtime.store.zone)
+    live = await hass.async_add_executor_job(runtime.store.day, today, runtime.scope)
+    assert Decimal(live["total"]["value"]) == Decimal(".000001")
+
+
+async def _no_recorder(setup_ha, lab, expected):
+    copy = lab/"no-recorder"
+    shutil.copytree(lab/"rollback", copy)
+    installed = copy/"custom_components"/"eleconomy"
+    installed.rename(lab/"no-recorder-old-package")
+    shutil.copytree(ROOT/"custom_components"/"eleconomy", installed, ignore=shutil.ignore_patterns("__pycache__"))
+    hass, url = await setup_ha(fixture_dir=copy, zone="Europe/Paris")
+    entry = hass.config_entries.async_get_entry(expected["id"])
+    assert "recorder" not in hass.config.components and entry.state is ConfigEntryState.SETUP_ERROR
+    key = await token(hass, "Transition sans Recorder", GROUP_ID_ADMIN)
+    api = f"{url}/api/repairs/issues/fix"
+    async with ClientSession(headers={"Authorization": f"Bearer {key}"}) as session:
+        async with session.post(api, json={"handler": "eleconomy", "issue_id": f"reconstruct_v10_{entry.entry_id}"}) as res:
+            form = await res.json()
+        async with session.post(f"{api}/{form['flow_id']}", json={"confirm": True}) as res:
+            assert (await res.json())["type"] == "create_entry"
+    async with asyncio.timeout(10):
+        while entry.state is not ConfigEntryState.LOADED:
+            await asyncio.sleep(.025)
+    runtime = entry.runtime_data
+    await asyncio.wait_for(asyncio.shield(runtime.history_task), 15)
+    assert runtime.history_status["status"] == "partial" and runtime.history_status["still_published"] == 0
+    assert runtime.finance_plan == expected["plan"]
+    await hass.async_stop(force=True)
+
+
+async def _child(cwd, lab, phase):
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--tb=short", str(Path("tests") / Path(__file__).name),
+        cwd=cwd, env={**os.environ, HANDOFF: phase, "ELECONOMY_N4_LAB": str(lab)}, stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+    )
+    try:
+        output, _ = await asyncio.wait_for(proc.communicate(), 90)
+        assert proc.returncode == 0, output.decode()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+async def _captures(hass, url, phase):
+    if not (captures := os.environ.get("ELECONOMY_N4_CAPTURES")):
+        return
+    from tests.test_ui import browser_tokens
+
+    tokens = await browser_tokens(hass, url, "Transition synthétique", GROUP_ID_ADMIN)
+    proc = await asyncio.create_subprocess_exec(
+        "node", str(ROOT/"frontend/tools/qualify-n4.mjs"), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+    )
+    try:
+        output, _ = await asyncio.wait_for(proc.communicate(json.dumps({
+            "url": url, "tokens": tokens, "captures": captures, "phase": phase,
+        }).encode()), 60)
+        assert proc.returncode == 0, output.decode()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+
+
+async def test_beta4_exact_transition_and_rollback(setup_ha, tmp_path, monkeypatch):
+    assert {name for _, name in socket.if_nameindex()} == {"lo"}, "Use a dedicated loopback-only namespace"
+    if phase := os.environ.get(HANDOFF):
+        await {"seed": _seed, "restore": _restore}[phase](setup_ha, Path(os.environ["ELECONOMY_N4_LAB"]))
+        return
+    lab = tmp_path
+    package = lab / "public"
+    package.mkdir()
+    archive = subprocess.check_output(["git", "-c", f"safe.directory={ROOT}", "archive", BETA4], cwd=ROOT)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(package, filter="data")
+    shutil.copyfile(__file__, package / "tests" / Path(__file__).name)
+    await _child(package, lab, "seed")
+    shutil.copytree(lab/"ha", lab/"rollback")
+    component = lab/"ha"/"custom_components"/"eleconomy"
+    component.rename(lab/"retired-package")
+    shutil.copytree(ROOT/"custom_components"/"eleconomy", component, ignore=shutil.ignore_patterns("__pycache__"))
+
+    expected = json.loads((lab/"expected.json").read_text())
+    entry_id = expected["id"]
+    old = lab/"ha"/".storage"/"eleconomy"/f"{entry_id}.sqlite"
+    before = sha256(old.read_bytes()).digest()
+    new = old.with_suffix(".nucleus.sqlite")
+    hass, url = await setup_ha(fixture_dir=lab/"ha", recorder=True, browser=True, zone="Europe/Paris")
+    entry = hass.config_entries.async_get_entry(entry_id)
+    assert entry.state is ConfigEntryState.SETUP_ERROR and not new.exists()
+    assert str((await async_get_integration(hass, "eleconomy")).version) == "0.1.0-beta.5"
+    await _captures(hass, url, "before")
+
+    from custom_components.eleconomy import nucleus_recorder
+    from custom_components.eleconomy.nucleus.imports import Imports
+
+    fetches, paused, release = 0, asyncio.Event(), Event()
+    fetch = nucleus_recorder.fetch
+
+    def pause_mid_import(*args, **kwargs):
+        nonlocal fetches
+        fetches += 1
+        if fetches == 55:
+            hass.loop.call_soon_threadsafe(paused.set)
+            assert release.wait(50)
+        return fetch(*args, **kwargs)
+
+    monkeypatch.setattr(nucleus_recorder, "fetch", pause_mid_import)
+
+    admin = await token(hass, "Transition administrator", GROUP_ID_ADMIN)
+    member = await token(hass, "Transition member", GROUP_ID_USER)
+    api = f"{url}/api/repairs/issues/fix"
+    issue = {"handler": "eleconomy", "issue_id": f"reconstruct_v10_{entry_id}"}
+    async with ClientSession() as session:
+        async def open_form(key):
+            return await session.post(api, headers={"Authorization": f"Bearer {key}"}, json=issue)
+
+        async def submit(form, answer):
+            async with session.post(f"{api}/{form['flow_id']}", headers={"Authorization": f"Bearer {admin}"},
+                                    json={"confirm": answer}) as response:
+                assert response.status == 200, await response.text()
+                return await response.json()
+
+        async with await open_form(member) as denied:
+            assert denied.status in (401, 403)
+        async with await open_form(admin) as response:
+            assert response.status == 200, await response.text()
+            form = await response.json()
+        assert form["step_id"] == "confirm"
+        assert (await submit(form, False))["reason"] == "cancelled"
+        assert not new.exists() and dict(entry.options) == expected["options"]
+        async with await open_form(admin) as response:
+            form = await response.json()
+        update = hass.config_entries.async_update_entry
+
+        def fail_before_activation(target, **changes):
+            if target is entry and (changes.get("data") or {}).get("v10_transition"):
+                raise OSError("injected interruption before saving the native marker")
+            return update(target, **changes)
+
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(hass.config_entries, "async_update_entry", fail_before_activation)
+            pending = await submit(form, True)
+            assert pending["errors"]["base"] == "parameters_unavailable"
+            assert new.exists() and entry.state is ConfigEntryState.SETUP_ERROR
+            assert not entry.data.get("v10_transition") and sha256(old.read_bytes()).digest() == before
+        confirmed = await submit(form, True)
+        assert confirmed["type"] == "create_entry", confirmed
+
+    async with asyncio.timeout(30):
+        while entry.state is not ConfigEntryState.LOADED:
+            await asyncio.sleep(.025)
+    runtime = entry.runtime_data
+    try:
+        await asyncio.wait_for(paused.wait(), 12)
+        request = runtime.history_request
+        progress = await hass.async_add_executor_job(Imports(runtime.store).status, request["id"])
+        assert 0 < progress["cursor"] < progress["total"] and progress["percent"] < 100
+        await _captures(hass, url, "during")
+        # Stop while Recorder is preparing the next batch; the captured result
+        # cannot commit under the stopped runtime.
+        interrupted = asyncio.create_task(setup_ha(restart_from=hass, recorder=True, browser=True, zone="Europe/Paris"))
+        await asyncio.wait_for(runtime.stopping.wait(), 8)
+    finally:
+        release.set()
+    hass, url = await interrupted
+    runtime = hass.config_entries.async_get_entry(entry_id).runtime_data
+    assert runtime.history_request == request
+    await asyncio.wait_for(asyncio.shield(runtime.history_task), 45)
+    assert runtime.history_status["status"] == "partial" and runtime.history_status["percent"] == 100
+    assert runtime.history_status["source_count"] == 22 and runtime.history_status["days_with_cost"] > 0
+    assert runtime.finance_plan == expected["plan"] and runtime.finance_plan["schedule"]["count"] == 11
+    assert runtime.finance.revisions()["contracts"] == expected["catalogue"]
+    for key in ("sources", "equipment", "equipment_graph", "period", "period_map", "temperature", "scope"):
+        assert entry.options[key] == expected["options"][key]
+    assert runtime.graph_epochs
+    rebuilt = date.fromisoformat(expected["day"])
+    row, = runtime.finance.history(runtime.scope, rebuilt, rebuilt+timedelta(days=1))["days"]
+    assert row["kwh"] == 6 and row["justified_energy"] is not None
+    unpriced = date.fromisoformat(expected["unpriced"])
+    row, = runtime.finance.history(runtime.scope, unpriced, unpriced+timedelta(days=1))["days"]
+    assert row["kwh"] == 6 and row["energy"] is None
+    assert old.is_file() and sha256(old.read_bytes()).digest() == before and new.is_file()
+    await _fixture_cards(hass, url, CARDS)
+    await _captures(hass, url, "after")
+    request = runtime.history_request
+    hass, _ = await setup_ha(restart_from=hass, recorder=True, browser=True, zone="Europe/Paris")
+    runtime = hass.config_entries.async_get_entry(entry_id).runtime_data
+    await asyncio.wait_for(asyncio.shield(runtime.history_task), 8)
+    assert runtime.history_request == request and runtime.history_status["status"] == "partial"
+    assert runtime.finance_plan == expected["plan"]
+    assert sha256(old.read_bytes()).digest() == before
+    await hass.async_stop(force=True)
+    await _child(package, lab, "restore")
+    await _no_recorder(setup_ha, lab, expected)

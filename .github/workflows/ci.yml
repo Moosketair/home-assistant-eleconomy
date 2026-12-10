@@ -57,7 +57,7 @@ jobs:
         with:
           python-version: '3.13.5'
       - run: python -m pip install -r tests/requirements-engine.txt
-      - run: python -m pytest --strict-config --strict-markers -q tests/test_engine.py tests/test_finance.py tests/test_ui.py tests/test_ui_r1.py tests/test_completion.py tests/test_04e.py tests/test_beta3_engine.py tests/test_beta5_local.py tests/test_beta5_r1.py
+      - run: python -m pytest --strict-config --strict-markers -q tests/test_engine.py tests/test_finance.py tests/test_ui.py tests/test_ui_r1.py tests/test_completion.py tests/test_04e.py tests/test_beta3_engine.py tests/test_nucleus_payments.py
       - run: python -m pytest --strict-config --strict-markers -q tests/test_nucleus_n2.py tests/test_nucleus_n2_comparison.py tests/test_nucleus_n2_r1.py
       - run: python tests/reference/nucleus_n1/check_arithmetic.py
       - run: python tests/check_integration.py
@@ -91,6 +91,8 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
+          # Exact public beta.4 package used by the cold replacement witness.
+          fetch-depth: 0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.14.10'
@@ -135,7 +137,7 @@ jobs:
               exec setpriv --reuid "$uid" --regid "$gid" --init-groups --no-new-privs -- \
                 env HOME="$home" PATH="$path" CHROMIUM="$chromium" ELECONOMY_CAPTURE_DIR="$captures" \
                  ELECONOMY_ONBOARDING_CAPTURES="$onboarding" ELECONOMY_BETA5_CAPTURES="$beta5" \
-                 ELECONOMY_N3_CAPTURES="$captures/n3" ELECONOMY_N3_TRANSPORT=1 "$@"
+                 ELECONOMY_N3_CAPTURES="$captures/n3" ELECONOMY_N3_TRANSPORT=1 ELECONOMY_N4_CAPTURES="$captures/n4" "$@"
           ' sh "$(id -u)" "$(id -g)" "$HOME" "$PATH" "$CHROMIUM" "$ELECONOMY_CAPTURE_DIR" "$ELECONOMY_ONBOARDING_CAPTURES" "$ELECONOMY_BETA5_CAPTURES" \
             timeout --kill-after=10s 300s "$(command -v python)" -m pytest \
             --strict-config --strict-markers -vv --durations=12 \
@@ -156,5 +158,6 @@ jobs:
                 "The additional beta.5 event-driven Chromium witness must pass"
           n3 = {case.get("name") for case in ElementTree.parse(sys.argv[1]).iter("testcase") if not len(case)}
           assert {"test_nucleus_native_publication_reconnect_and_cut",
-                  "test_native_websocket_orders_enqueue_not_network_transmission"} <= n3
+                  "test_native_websocket_orders_enqueue_not_network_transmission",
+                  "test_beta4_exact_transition_and_rollback"} <= n3
           PY

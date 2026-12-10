@@ -1,5 +1,6 @@
 """Read-only, bounded adapter for the Recorder interfaces in Core 2026.11.1."""
 
+from datetime import UTC
 from decimal import Decimal
 
 from .engine.model import HOUR, Span, advance, bounds, instant, number, stamp
@@ -134,8 +135,11 @@ def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False, *, unt
         # use intervals fully inside a known uninterrupted Recorder run.
         current, first = manager.current, manager.first
         runs = [(stamp(current.start), end)] if current is not None else []
-        if first is not None and first.end:
-            runs.append((stamp(first.start), stamp(first.end)))
+        if first is not None and first.end and not first.closed_incorrect:
+            # Recorder writes these bounds in UTC. SQLite returns persisted
+            # DATETIME values without an offset, unlike the in-memory run.
+            runs.append(tuple(stamp(t if t.tzinfo is not None else t.replace(tzinfo=UTC))
+                              for t in (first.start, first.end)))
         # Bound each Recorder query to one physical hour. Keep one actual copy
         # of samples at shared boundaries (the HA helper uses strict endpoints).
         states = []

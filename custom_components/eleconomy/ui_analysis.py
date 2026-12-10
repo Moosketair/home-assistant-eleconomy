@@ -83,8 +83,8 @@ def _comparison(finance, db, catalog, scope, start, end, today, now, lag):
                 or consumption_status(current) != "provisional"):
             return result
         slots = (through-a)//HALF
-        left = _half_hours(store, db, catalog, scope, today, store.day(today, scope, db=db), now)[:slots]
-        right = _half_hours(store, db, catalog, scope, target, store.day(target, scope, db=db))[:slots]
+        left = _half_hours(store, db, catalog, scope, today, now)[:slots]
+        right = _half_hours(store, db, catalog, scope, target)[:slots]
         end_ref = c + through-a
         # A same wall-clock cutoff is also required, not merely equal UTC lengths.
         if (len(left) != slots or len(right) != slots or
@@ -131,8 +131,6 @@ def comparison(finance, scope, start, end, now, lag):
 
 def background(finance, scope, now):
     """Lower quartile of positive means from fully covered nights."""
-    from .engine.remote_curves import curve_detail
-
     store = finance.store
     today = day_at(now, store.zone)
     nights, samples, remote_nights = 0, [], 0
@@ -144,13 +142,9 @@ def background(finance, scope, now):
                 continue
             curve = report.get("curve")
             if curve and curve["origin"] != "file" and curve["curve_quality"] in ("measured", "corrected"):
-                if hasattr(store, "curve_view"):
-                    detail = store.curve_view(db, catalog, day, scope)
-                    detailed = detail["detail_retained"]
-                    points = [(p["start"], p["end"], p["kwh"]) for p in detail["intervals"]]
-                else:
-                    legacy, detailed, _ = curve_detail(db, day, curve)
-                    points = [(p.start, p.end, p.kwh) for p in legacy]
+                detail = store.curve_view(db, catalog, day, scope)
+                detailed = detail["detail_retained"]
+                points = [(p["start"], p["end"], p["kwh"]) for p in detail["intervals"]]
                 night_start = bounds(day, store.zone)[0]
                 night_end = bounds(day, store.zone, hour=5)[0]
                 night = [(kwh, b-a) for a, b, kwh in points if night_start <= a < b <= night_end]
@@ -170,7 +164,7 @@ def background(finance, scope, now):
                 if reference is None:
                     continue
                 report = {**report, "total": reference}
-            nightly = [r for r in _half_hours(store, db, catalog, scope, day, report)
+            nightly = [r for r in _half_hours(store, db, catalog, scope, day)
                        if instant(r["at"]).astimezone(store.zone).hour < 5]
             if not nightly or any(r["kwh_status"] not in ("complete", "estimated") or r["kwh"] <= 0
                                   for r in nightly):
@@ -202,18 +196,6 @@ def background(finance, scope, now):
         return result
 
 
-def _temperature(store, db, scope, day):
-    if hasattr(store, "temperature"):
-        return store.temperature(db, day)
-    report = store.day(day, scope, db=db)
-    if report and not report["pending"]:
-        a, b = bounds(day, store.zone)
-        rows = [r for r in report["local"] if r["role"] == "temperature" and r["coverage"] == b-a]
-        if len(rows) == 1:
-            return rows[0]["value"]
-    return None
-
-
 def calendar_month(finance, scope, start, now, equipment, budget_goal=None):
     end = _month(start, 1)
     if start.day != 1:
@@ -225,7 +207,7 @@ def calendar_month(finance, scope, start, now, equipment, budget_goal=None):
         observed_end = max(start, min(end, today + ONE_DAY))
         observed = _rows(finance, db, catalog, scope, start, observed_end, today, now) if observed_end > start else []
         bars = [chart_row({**row, "kwh_status": consumption_status(row),
-                           "outdoor_c": _temperature(store, db, scope, day)}, row["day"])
+                            "outdoor_c": store.temperature(db, day)}, row["day"])
                 for day, row in zip(days(start, observed_end), observed)]
         bars += [{"label": str(day), "kwh_status": "future", "status": "future"}
                  for day in days(observed_end, end)]
@@ -247,8 +229,6 @@ def calendar_month(finance, scope, start, now, equipment, budget_goal=None):
 
 
 def calendar_detail(finance, scope, day, now, equipment):
-    from .ui_data import curve_view
-
     store = finance.store
     today = day_at(now, store.zone)
     if day > today:
@@ -258,11 +238,9 @@ def calendar_detail(finance, scope, day, now, equipment):
         row = _rows(finance, db, catalog, scope, day, day+ONE_DAY, today, now)[0]
         devices = {asset: _rows(finance, db, catalog, asset, day, day+ONE_DAY, today, now)[0]
                    for asset in equipment}
-        report = store.day(day, scope, db=db)
-        return {"row": row, "devices": devices, "outdoor_c": _temperature(store, db, scope, day),
-                "bars": _half_hours(store, db, catalog, scope, day, report, now),
-                "curve": store.curve_view(db, catalog, day, scope) if hasattr(store, "curve_view")
-                else curve_view(db, catalog, day, report)}
+        return {"row": row, "devices": devices, "outdoor_c": store.temperature(db, day),
+                "bars": _half_hours(store, db, catalog, scope, day, now),
+                "curve": store.curve_view(db, catalog, day, scope)}
 
 
 def _csv_text(value):

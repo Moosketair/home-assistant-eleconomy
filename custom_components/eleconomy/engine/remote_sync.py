@@ -1,17 +1,14 @@
-"""Persisted request reservation and idempotent application of daily revisions."""
+"""Gateway identity, consent, quota and persisted request reservations."""
 
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date
-from decimal import Decimal
 import hmac
 import json
 import secrets
 
 from .gateways import ConsoAPI, MyElectricalData
-from .evidence import catalog_from
 from .model import HOUR, TEMPO_ZONE, bounds, day_at
-from .remote_curves import store_curves
 from .tariffs import ONE_DAY
 
 GATEWAYS = {adapter.name: adapter for adapter in (MyElectricalData, ConsoAPI)}
@@ -77,6 +74,9 @@ class RemoteLedger:
                 state["queued"] = kind
                 self._write(db, state)
 
+    def _max_daily(self):
+        return GATEWAYS[self.gateway].max_days
+
     def reserve(self, now, kind=None, *, _db=None):
         today = day_at(now, TEMPO_ZONE)
         with (self.store.transaction() if _db is None else nullcontext(_db)) as db:
@@ -87,7 +87,7 @@ class RemoteLedger:
                 return None
             # One request per rolling day for Conso API, including restarts and
             # failures. MED alternates a small retrospective page with refresh.
-            max_days = GATEWAYS[self.gateway].max_days
+            max_days = self._max_daily()
             interval = 24 * HOUR
             history = self.history_days or 1095
             floor = today - history*ONE_DAY
@@ -149,101 +149,6 @@ class RemoteLedger:
         return (state.get("serial") == window.serial and state.get("finished") != window.serial
                 and state.get("request") == [str(window.start), str(window.end), window.backfill, window.kind])
 
-    def complete(self, window, rows, now, meter):
-        if window.kind != "daily":
-            return self._complete_extra(window, rows, now, meter)
-        if len({item.day for item in rows}) != len(rows):
-            raise ValueError("Duplicate remote day")
-        with self.store.transaction() as db:
-            state = self._read(db)
-            if not self._active(state, window):
-                return False
-            self._verify(db, state, meter, bind=bool(rows))
-            labels = []
-            scope = "grid_import"
-            for item in rows:
-                if (not window.start <= item.day < window.end or not item.kwh.is_finite()
-                        or not 0 <= item.kwh <= 10**9):
-                    raise ValueError("Remote day outside reservation")
-                label = str(item.day)
-                key = (label, scope)
-                latest = db.execute("""SELECT revision,kwh,complete,withdrawn,origin FROM revisions
-                                   LEFT JOIN official_origins USING(day,scope,revision)
-                                   WHERE day=? AND scope=? ORDER BY revision DESC LIMIT 1""", key).fetchone()
-                if latest and latest[2:4] == (1, 0) and latest[4] == self.gateway and item.kwh == latest_decimal(latest[1]):
-                    continue
-                revision = latest[0]+1 if latest else 1
-                db.execute("INSERT INTO revisions VALUES (?,?,?,?,1,0)", (*key, revision, str(item.kwh)))
-                db.execute("INSERT INTO official_origins VALUES (?,?,?,?)", (*key, revision, self.gateway))
-                labels.append(label)
-            self.store._dirty(db, labels)
-            if window.backfill:
-                state.update(cursor=str(window.start), history_next=False, previous_backfill="daily")
-            else:
-                state["history_next"] = True
-                state.setdefault("cursor", str(window.start))
-                state.setdefault("curve_cursor", str(window.start))
-            state.update(finished=window.serial, error=None if rows else "unavailable", failures=0)
-            state.setdefault("outcomes", {})["daily"] = "available" if rows else "unavailable"
-            if rows:
-                state.update(success=now, latest=max(state.get("latest", ""), str(max(row.day for row in rows))))
-            self._write(db, state)
-            return True
-
-    def _verify(self, db, state, meter, *, bind):
-        bound = self.store._setting(db, "remote_meter")
-        digest = self._digest(self.store._setting(db, "remote_salt"), meter)
-        if state.get("identity") != digest or (bound is not None and digest != bound):
-            raise ValueError("Different meter")
-        if bind and bound is None:
-            self.store._set(db, "remote_meter", digest)
-            self.store._dirty(db, (r[0] for r in db.execute("SELECT DISTINCT day FROM official_origins").fetchall()))
-
-    def _complete_extra(self, window, rows, now, meter):
-        with self.store.transaction() as db:
-            state = self._read(db)
-            if not self._active(state, window):
-                return False
-            self._verify(db, state, meter, bind=bool(rows) and window.kind != "contract")
-            if window.kind == "curve":
-                if any(not window.start <= row.day < window.end for row in rows):
-                    raise ValueError("Invalid curve window")
-                labels = store_curves(self.store, db, rows, self.gateway, now, catalog_from(db, self.store.zone))
-                self.store._dirty(db, labels)
-                if window.backfill:
-                    state.update(curve_cursor=str(window.start), history_next=False, previous_backfill="curve")
-                else:
-                    state["history_next"] = True
-                if rows:
-                    state["latest"] = max(state.get("latest", ""), str(max(row.day for row in rows)))
-                    state["curve_latest"] = str(max(row.day for row in rows))
-                    state["curve_complete"] = sum(row.complete for row in rows)
-                if self.gateway == ConsoAPI.name and not any(
-                    row.complete and row.day == window.end-ONE_DAY for row in rows
-                ):
-                    # The next available slot reads the coarse fallback; no second
-                    # request in the same reservation, even when the response is empty.
-                    state["curve_retry"] = now+48*HOUR
-            elif window.kind == "index":
-                rows = [r for r in rows if r[0] >= self.store._automatic_floor(db)]
-                db.executemany("INSERT OR IGNORE INTO index_readings VALUES (?,?,?,?,?,?,?,?,?)", rows)
-                state["index_count"] = len(rows)
-                if rows:
-                    state["index_at"] = max(r[0] for r in rows)
-            elif window.kind == "contract":
-                state["contract"] = {**rows, "observed": now}
-            else:
-                raise ValueError("Unsupported remote operation")
-            outcomes = state.setdefault("outcomes", {})
-            outcomes[window.kind] = "available" if rows else "unavailable"
-            if state.get("queued") == window.kind:
-                state.pop("queued")
-            state.update(finished=window.serial, error=None if rows else "unavailable", failures=0)
-            if rows:
-                state["success"] = now
-            self._write(db, state)
-            return True
-
     def fail(self, window, code, now, retry_after=None, *, _db=None):
         with (self.store.transaction() if _db is None else nullcontext(_db)) as db:
             state = self._read(db)
@@ -270,28 +175,3 @@ class RemoteLedger:
             return {"gateway": self.gateway, **{key: state.get(key) for key in
                     ("error", "next", "attempted", "success", "latest", "cursor", "curve_cursor", "floor", "operation",
                      "outcomes", "curve_latest", "curve_complete", "index_count", "index_at", "contract", "queued")}}
-
-    def attest_epochs(self, meter, epochs):
-        if not epochs:
-            return
-        with self.store.transaction() as db:
-            if not self._matches(db, meter):
-                raise ValueError("Different meter")
-            fingerprint = self._digest(self.store._setting(db, "remote_salt"), meter)
-            changed = False
-            for epoch in epochs:
-                key = f"remote_epoch:{epoch}"
-                # An epoch previously attested to another meter is never
-                # transferred by relabelling it, even before first delivery.
-                if self.store._setting(db, key) is None:
-                    self.store._set(db, key, fingerprint)
-                    changed = True
-            if changed and self.store._setting(db, "remote_meter") == fingerprint:
-                db.execute("""UPDATE work SET generation=generation+1 WHERE day IN (
-                    SELECT day FROM official_origins UNION SELECT day FROM curve_days UNION SELECT day FROM file_days
-                )""")
-
-
-def latest_decimal(value):
-    """Avoid attempting to decode an earlier withdrawn point as a number."""
-    return Decimal(value) if value is not None else None

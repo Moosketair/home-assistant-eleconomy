@@ -99,6 +99,7 @@ class RemoteSync:
                     # refusal/Retry-After even while unload drains the transport.
                     # The ledger fences stale replies by the durable reservation.
                     await execute(self.ledger.fail, window, err.code, rt.now(), err.retry_after)
+                    await rt.refresh_imports()
                     rt.notify("import")
                 else:
                     if not rt.stopping.is_set() and await execute(

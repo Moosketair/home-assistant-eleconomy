@@ -17,15 +17,11 @@ from threading import Condition
 from .engine.evidence import catalog_from
 from .engine.finance import Finance, days, evidence_sums, known_spending
 from .engine.model import HALF, HOUR, TEMPO_ZONE, Reading, Source, advance, bounds, day_at, instant
-from .engine.schema import CREATE_SCHEMA
+from .engine.schema import CATALOG_DDL
 from .nucleus.proofs import Group, Series, View, cell, coverage, duration, group, local_views, overlaps, union, unpack
 from .nucleus.imports import Imports
 from .nucleus.store import Change, Store, dump
 from .nucleus.valuation import Tariffs, value
-
-CATALOG_TABLES = frozenset({"contracts", "contract_revisions", "tempo_revisions", "finance_commands"})
-CATALOG_DDL = tuple(sql for sql in CREATE_SCHEMA if sql.split()[2] in CATALOG_TABLES | {"tariff_heads"})
-
 
 class TransitionRequired(ValueError):
     """Do not open, repair or replace an older database."""
@@ -84,11 +80,13 @@ class HAStore(Store):
     application_id = 0x454C4E33
     schema = Store.schema + ";\n".join(CATALOG_DDL) + ";\n"
 
-    def __init__(self, path, *, entry_id, zone, mode, policy, thresholds):
+    def __init__(self, path, *, entry_id, zone, mode, policy, thresholds, transitioned=False):
         self.pending_path = Path(path)
         self.entry_id = entry_id
         self.policy, self.thresholds = policy, thresholds
         self._options = zone, mode
+        self.transitioned = transitioned
+        self.transition_seed = None
         from zoneinfo import ZoneInfo
 
         self.zone, self.mode = ZoneInfo(zone), mode
@@ -120,7 +118,7 @@ class HAStore(Store):
 
     def initialize(self, _day=None):
         old = str(self.pending_path).removesuffix(".nucleus.sqlite") + ".sqlite"
-        if any(lexists(old+suffix) for suffix in ("", "-wal", "-shm", "-journal")):
+        if not self.transitioned and any(lexists(old+suffix) for suffix in ("", "-wal", "-shm", "-journal")):
             raise TransitionRequired("Eleconomy v10 history is preserved; reconstruction requires N4")
         if lexists(self.pending_path):
             st = self.pending_path.lstat()
@@ -142,13 +140,22 @@ class HAStore(Store):
                 with self._owner_connection() as db:
                     if self._get(db, "owner") != self.entry_id:
                         raise TransitionRequired("Eleconomy database belongs to another entry; file preserved")
+                    was_transitioned = bool(self._get(db, "v10_reconstruction"))
+                    if self.transitioned != was_transitioned and not self._get(db, "factory"):
+                        raise TransitionRequired("Eleconomy reconstruction marker does not match; file preserved")
             except sqlite3.Error:
                 raise TransitionRequired("Unrecognized Eleconomy database owner; file preserved") from None
         elif any(lexists(str(self.pending_path)+suffix) for suffix in ("-wal", "-shm", "-journal")):
             raise TransitionRequired("Eleconomy SQLite sidecars exist without their database; files preserved")
+        elif self.transitioned and self.transition_seed is None:
+            raise TransitionRequired("Reconstructed Eleconomy database is missing; restore it from backup")
         self.pending_path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         super().__init__(self.pending_path, zone=self._options[0], mode=self._options[1], reconfigure_mode=True,
-                         owner=self.entry_id)
+                          owner=self.entry_id)
+
+    def _seed(self, db):
+        if self.transition_seed is not None:
+            self.transition_seed(db)
 
     @contextmanager
     def _owner_connection(self):
@@ -187,6 +194,7 @@ class HAStore(Store):
             old = self._get(db, "active_sources", {})
             saved = self._get(db, "sources", {})
             first = not self._get(db, "configured")
+            restrictions = self._get(db, "v10_source_restrictions", {}) if first else {}
             n = max(map(int, saved), default=0)
             active = {}
             for source in sources:
@@ -220,12 +228,16 @@ class HAStore(Store):
                 active[role] = record["epoch"]
                 if role in blocked:
                     record["suspended"] = max(record.get("suspended", 0), blocked[role])
+                if src["entity"] in restrictions and confirmed_at.get(role, -1) <= restrictions[src["entity"]]:
+                    record["suspended"] = max(record.get("suspended", 0), restrictions[src["entity"]])
             for role, epoch in old.items():
                 if active.get(role) != epoch:
                     saved[str(epoch)]["closed"] = now
             self._set(db, "sources", saved)
             self._set(db, "active_sources", active)
             self._set(db, "configured", True)
+            if restrictions:
+                db.execute("DELETE FROM state WHERE key='v10_source_restrictions'")
             self.epochs_by_id = {int(key): row for key, row in saved.items()}
             return active
 
@@ -402,7 +414,7 @@ class HAStore(Store):
             if operation == "erase_rebuild":
                 db.execute("DELETE FROM state WHERE key='cutoff'")
             self._set(db, "last_publication", None)
-            db.execute("DELETE FROM state WHERE key GLOB 'import_latest:*' OR key='tempo_history'")
+            db.execute("DELETE FROM state WHERE key GLOB 'import_latest:*' OR key IN ('tempo_history','v10_enedis_job')")
             rows = db.execute("SELECT key,payload FROM state WHERE key GLOB 'remote_state:*'").fetchall()
             for key, raw in rows:
                 state = json.loads(raw)
@@ -427,7 +439,7 @@ class HAStore(Store):
     def import_statuses(self, recorder=None):
         jobs = Imports(self)
         with self._tx() as db:
-            ids = [self._get(db, "import_latest:" + k) for k in ("enedis", "file")]
+            ids = [self._get(db, "v10_enedis_job"), *(self._get(db, "import_latest:" + k) for k in ("enedis", "file"))]
             if recorder is not None:
                 ids.append(recorder)
             output = []
@@ -440,6 +452,7 @@ class HAStore(Store):
                 output.append({
                     **{k: v for k, v in status.items() if k not in ("outcomes", "parameters")},
                     "kind": status["parameters"]["kind"],
+                    **({"reconstruction": True} if status["parameters"].get("reconstruction") else {}),
                     "total": total,
                     "percent": 100 if terminal else min(99, 100*status["cursor"]//total) if total else None,
                 })
@@ -448,7 +461,8 @@ class HAStore(Store):
     def verify_imports(self):
         with self._tx() as db:
             era = self._get(db, "era", 0)
-            ids = [self._get(db, "import_latest:" + kind) for kind in ("file", "enedis")]
+            ids = [self._get(db, "v10_enedis_job"),
+                   *(self._get(db, "import_latest:" + kind) for kind in ("file", "enedis"))]
         for ident in ids:
             if ident:
                 jobs = Imports(self)
@@ -669,7 +683,11 @@ class HAStore(Store):
 
     def half_rows(self, db, catalog, scope, day, now):
         a, b = bounds(day, self.zone)
-        if now is not None and day < instant(now).astimezone(self.zone).date() - timedelta(days=self.policy.half_days):
+        closed_before = self._get(db, "closed_before")
+        observed = instant(now).astimezone(self.zone).date() if now is not None else None
+        floor = max(filter(None, (observed, date.fromisoformat(closed_before) if closed_before else None)),
+                    default=None)
+        if floor and day < floor - timedelta(days=self.policy.half_days):
             return []
         _, selected, _, _, _ = self._published(db, (_scope(scope), str(day), 0), a)
         tariffs = Tariffs(catalog)

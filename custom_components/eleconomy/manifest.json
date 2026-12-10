@@ -4,7 +4,7 @@
   "after_dependencies": ["energy", "recorder"],
   "codeowners": ["@Moosketair"],
   "config_flow": true,
-  "dependencies": ["frontend", "http", "panel_custom", "websocket_api"],
+  "dependencies": ["frontend", "http", "panel_custom", "repairs", "websocket_api"],
   "documentation": "https://github.com/Moosketair/home-assistant-eleconomy",
   "integration_type": "service",
   "iot_class": "local_push",

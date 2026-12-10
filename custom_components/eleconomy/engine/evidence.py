@@ -1,11 +1,9 @@
-"""Compact day-level evidence. Never serialize the original observation sequence."""
+"""Dated tariff catalogue resolved from the business journal."""
 
 import json
 from dataclasses import replace
 from datetime import date
-from decimal import Decimal
 
-from .model import ZERO
 from .tariffs import Catalog, Contract
 
 
@@ -51,63 +49,3 @@ def catalog_from(db, zone):
         ) AND color IS NOT NULL
     """)}
     return Catalog(zone, contracts, colors, terms=terms)
-
-
-def evidence_row(db, day, epoch, origin, basis):
-    row = db.execute("""SELECT payload FROM finance_evidence
-        WHERE day=? AND epoch=? AND origin=? AND basis=?""", (day, epoch, origin, basis)).fetchone()
-    return unpack(row[0]) if row else {}
-
-
-def unpack(payload, amount=Decimal):
-    return {(a, b): [left, right, amount(kwh)]
-            for a, b, left, right, kwh in json.loads(payload)}
-
-
-def pack(groups):
-    return json.dumps([[a, b, left, right, str(kwh)]
-                       for (a, b), (left, right, kwh) in sorted(groups.items())],
-                      separators=(",", ":"))
-
-
-def add_evidence(groups, slices, left, right, kwh):
-    touched = [(a, b, r) for a, b, r in slices if a < right and left < b]
-    if not touched or left < touched[0][0] or right > touched[-1][1]:
-        return
-    if not all(r.contract and (r.category is not None or r.segment is not None) for _, _, r in touched):
-        return
-    # Versions may differ only by supplier or subscription. Preserve a whole
-    # economically homogeneous delta; do not apportion it at the version edge.
-    classes = {(r.category, r.segment if r.category is None else None) for _, _, r in touched}
-    if len(classes) != 1:
-        return
-    key = touched[0][0], touched[-1][1]
-    cell = groups.get(key)
-    if cell is None:
-        # Bound archive size even with a long sequence of intra-day corrections.
-        if len(groups) < 128:
-            groups[key] = [left, right, kwh]
-    else:
-        cell[0] = min(cell[0], left)
-        cell[1] = max(cell[1], right)
-        cell[2] += kwh
-
-
-def span_evidence(groups, catalog, day, part):
-    if part.quality != "recorder_unverified" and part.value > ZERO:
-        slices = catalog.slices(day)
-        if len(slices) > 1 or (slices and slices[0][2].segment):
-            add_evidence(groups, slices, part.start, part.end, part.value)
-
-
-def observe_tempo(db, day, color, origin):
-    label = day.isoformat()
-    old = db.execute("""SELECT revision,color,origin FROM tempo_revisions WHERE day=?
-        ORDER BY revision DESC LIMIT 1""", (label,)).fetchone()
-    if not old:
-        db.execute("INSERT INTO tempo_revisions VALUES (?,1,?,?)", (label, color, origin))
-        return True
-    if old[1] != color and old[2] not in ("manual", "conflicting_ha", "jour_tempo"):
-        db.execute("INSERT INTO tempo_revisions VALUES (?,?,NULL,'conflicting_ha')", (label, old[0]+1))
-        return True
-    return False

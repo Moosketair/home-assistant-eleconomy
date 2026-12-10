@@ -12,9 +12,7 @@ from datetime import datetime
 from decimal import Decimal
 
 from .curves import Interval, WIRE_CLOCK, local_stamp, normalize, quantity
-from .evidence import catalog_from
 from .model import TEMPO_ZONE, day_at
-from .remote_curves import digest, store_curves
 from .remote_sync import RemoteLedger
 
 MAX_BYTES = 6 * 1024 * 1024
@@ -121,66 +119,9 @@ def _decode(encoded, today, name=None):
     return fmt, meter, rows, count-unique, hashlib.sha256(content).hexdigest(), encoding
 
 
-def _plan(db, rows, kind):
-    decisions = {}
-    snapshot = []
-    for day, sample in sorted(rows.items()):
-        label = str(day)
-        own = db.execute("SELECT kwh FROM file_days WHERE day=?", (label,)).fetchone()
-        file_curve = db.execute("""SELECT digest,kwh,complete FROM curve_days
-                                   WHERE day=? AND origin='file'""", (label,)).fetchone()
-        # Do not silently add an alternate curve to a file daily total or
-        # replace any existing file proof. Gateway readings always retain priority.
-        val = sample if kind == "daily" else sample.kwh
-        head = db.execute("SELECT generation FROM work WHERE day=?", (label,)).fetchone()
-        local = db.execute("""SELECT 1 FROM profiles JOIN epochs ON epochs.id=profiles.epoch
-            WHERE day=? AND grain='day' AND epochs.role IN ('energy','power')
-              AND json_extract(source,'$.scope')='grid_import' LIMIT 1""", (label,)).fetchone()
-        exists = bool(local or own or file_curve)
-        if own or file_curve:
-            same = (own and kind == "daily" and Decimal(own[0]) == val
-                    or file_curve and kind == "curve" and file_curve[0] == digest(sample))
-            decision = "duplicate" if same else "conflict"
-        else:
-            daily = db.execute("""SELECT kwh FROM revisions WHERE day=? AND scope='grid_import'
-                AND (complete=1 OR withdrawn=1) ORDER BY revision DESC LIMIT 1""", (label,)).fetchone()
-            curve = db.execute("""SELECT kwh,complete FROM curve_days WHERE day=?
-                ORDER BY complete DESC, received DESC, origin, revision DESC LIMIT 1""", (label,)).fetchone()
-            exists = exists or bool(daily or curve)
-            if daily or curve:
-                known = daily[0] if daily else curve[0] if curve[1] else None
-                complete = kind == "daily" or sample.complete
-                decision = "redundant" if complete and known is not None and Decimal(known) == val else "conflict"
-            else:
-                # Local series remain distinct, even if a separate attestation
-                # allows a comparison. They are never re-labelled by an import.
-                decision = "new"
-        decisions[day] = decision
-        snapshot.append((label, head, decision, exists, bool(local)))
-    return decisions, snapshot
-
-
 class FileImport:
     def __init__(self):
         self._key = secrets.token_bytes(32)
-
-    def _plan(self, store, db, rows, kind, meter, correct):
-        if correct:
-            raise ValueError("Corrections require the nucleus")
-        return _plan(db, rows, kind)
-
-    def _commit(self, store, db, rows, kind, now, identity, accepted, token, bound, correct, decisions):
-        if not accepted:
-            return
-        if kind == "daily":
-            db.executemany("INSERT INTO file_days VALUES (?,?,?,?)", (
-                (str(d), str(rows[d]), now, identity) for d in accepted
-            ))
-            changed = [str(d) for d in accepted]
-        else:
-            changed = store_curves(store, db, (rows[d] for d in accepted), "file", now,
-                                   catalog_from(db, store.zone), file_identity=identity)
-        store._dirty(db, changed)
 
     def run(self, store, encoded, meter, configured, now, owner, receipt=None, filename=None, correct=False):
         if store.zone != TEMPO_ZONE or not METER.fullmatch(meter) or configured not in (None, meter):

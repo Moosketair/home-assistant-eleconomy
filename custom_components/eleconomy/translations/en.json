@@ -1,4 +1,31 @@
 {
+  "issues": {
+    "reconstruct_v10": {
+      "title": "Rebuild Eleconomy history after beta.4",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Confirm history reconstruction",
+            "description": "Eleconomy will not convert its old consumption or cost history. Compatible settings and dated tariffs will be preserved. Home Assistant Recorder, its Energy settings and your dashboards will not be modified. The new history will use only available, admissible Recorder or Enedis data, and may have gaps. Data found only in the old database will be lost if you later delete it. This repair leaves that database untouched.\n\n**Before confirming**, make a consistent backup of Home Assistant and the Eleconomy storage with Home Assistant stopped. Keep it private; it may contain gateway credentials. Close this form or leave the box unchecked to cancel without any changes. After approval, follow the import in the Eleconomy panel.",
+            "data": {"confirm": "I understand; keep the settings and rebuild the history"}
+          }
+        },
+        "error": {"parameters_unavailable": "Could not verify the old catalogue, settings, credentials or new database. Nothing in beta.4 was changed. Verify the backup and configuration before retrying."},
+        "abort": {
+          "cancelled": "Reconstruction cancelled. Nothing was changed.",
+          "unavailable": "This entry is unavailable or disabled."
+        }
+      }
+    },
+    "unrecognized_v10": {
+      "title": "Eleconomy cannot identify its beta.4 database",
+      "description": "Collection has not started. The beta.4 database is missing, incompatible or aliased. Restore the matching beta.4 storage and configuration from a consistent backup before retrying; no file will be erased."
+    },
+    "reconstruct_v10_review": {
+      "title": "Some Eleconomy attestations need checking",
+      "description": "Your settings were retained, but some Recorder continuity or equipment group attestations could not be verified. Check affected sources or attest the groups again in Eleconomy options. Missing proofs are not treated as known consumption."
+    }
+  },
   "config": {
     "step": {
       "user": {

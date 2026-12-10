@@ -7,10 +7,10 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
-from custom_components.eleconomy.engine.finance import Finance
+from custom_components.eleconomy.nucleus_ha import HAFinance as Finance
 from custom_components.eleconomy.engine.forecast import plan_settings
 from custom_components.eleconomy.engine.model import HOUR, Source, Span, bounds
-from custom_components.eleconomy.engine.store import Store
+from tests.nucleus_fixture import configure, publish_day, replace_day, store_at
 from custom_components.eleconomy.engine.tariffs import Catalog, Contract, effective_at
 from custom_components.eleconomy.ui_data import current_terms, dashboard, simulation, timeline
 
@@ -23,18 +23,16 @@ def test_observed_today_and_midnight(tmp_path, price, monthly, gap):
     today=date(2024,2,29)
     yesterday=today-timedelta(days=1)
     a,b=bounds(yesterday,zone)
-    store=Store(tmp_path/"r1.sqlite","UTC")
+    store=store_at(tmp_path/"r1.sqlite","UTC")
     store.initialize()
     scope="grid_import"
-    epoch=store.configure([Source("energy","synthetic","synthetic","energy",scope)],a,a)["energy"]
+    epoch=configure(store, [Source("energy","synthetic","synthetic","energy",scope)], a)["energy"]
     finance=Finance(store)
     finance.apply({"id":"fixture","contract":{"effective":a,"regime":"base","payload":{
         "supplier":"Synthetic","monthly":monthly,"prices":{"base":price},
     }}})
-    store.import_day(epoch,yesterday,"recorder",[Span(a,b,Decimal("8"))])
-    store.recalculate(str(yesterday))
+    publish_day(store,epoch,yesterday,"recorder",[Span(a,b,Decimal("8"))])
     store.import_day(epoch,today,"recorder",[Span(b+HOUR if gap else b,b+5*HOUR,Decimal("8"))])
-    store.recalculate(str(today))
     now=b+6*HOUR
     result=dashboard(finance,scope,today,{},now)["observed"]
     assert result["today"]["kwh"]==8
@@ -45,8 +43,7 @@ def test_observed_today_and_midnight(tmp_path, price, monthly, gap):
         assert result["summary"]["total"]==6 and result["summary"]["status"]=="provisional"
         assert result["bars"][-1]["total"]==3
         end=bounds(today,zone)[1]
-        store.import_day(epoch,today,"recorder",[Span(b,end,Decimal("12"))])
-        store.recalculate(str(today))
+        replace_day(store,epoch,today,"recorder",[Span(b,end,Decimal("12"))])
         closed=timeline(finance,scope,yesterday,today+timedelta(days=1),"day",end)
         assert closed["summary"]["total"]==7 and closed["summary"]["subscription"]==2
         new=dashboard(finance,scope,today+timedelta(days=1),{},end)["observed"]["today"]
@@ -69,13 +66,13 @@ def test_tempo_next_transition_has_explicit_paris_zone(date_label,utc_hour):
 
 
 def test_observed_reads_one_snapshot_with_historical_correction(tmp_path, monkeypatch):
-    store = Store(tmp_path/"r1-snapshot.sqlite", "UTC")
+    store = store_at(tmp_path/"r1-snapshot.sqlite", "UTC")
     store.initialize()
     today = date(2026, 9, 2)
     closed = today-timedelta(days=1)
     a,b = bounds(closed,store.zone)
     scope = "grid_import"
-    epoch = store.configure([Source("energy","synthetic","synthetic","energy",scope)],a,a)["energy"]
+    epoch = configure(store, [Source("energy","synthetic","synthetic","energy",scope)], a)["energy"]
     finance = Finance(store)
     for label,at,price in (("old",a,".20"),("new",b,".35")):
         finance.apply({"id":label,"contract":{"effective":at,"regime":"base","payload":{
@@ -83,8 +80,7 @@ def test_observed_reads_one_snapshot_with_historical_correction(tmp_path, monkey
         }}})
 
     def publish(day,start,end,kwh):
-        store.import_day(epoch,day,"recorder",[Span(start,end,Decimal(kwh))])
-        store.recalculate(str(day))
+        replace_day(store,epoch,day,"recorder",[Span(start,end,Decimal(kwh))])
 
     publish(closed,a,b,"10")
     publish(today,b,b+HOUR,"2")
@@ -108,13 +104,14 @@ def test_observed_reads_one_snapshot_with_historical_correction(tmp_path, monkey
 
 
 def test_partial_summary_keeps_closed_power_estimate_and_simulation_basis(tmp_path):
-    store = Store(tmp_path/"r1-estimate.sqlite", "UTC")
+    store = store_at(tmp_path/"r1-estimate.sqlite", "UTC")
     store.initialize()
     closed, today = date(2026, 2, 1), date(2026, 2, 2)
     a,b = bounds(closed,store.zone)
     scope = "grid_import"
     opened = a-7*24*HOUR
-    epoch = store.configure([Source("power","synthetic","synthetic","power",scope)],opened,opened)["power"]
+    epochs = configure(store, [Source("power","synthetic","synthetic","power",scope),
+                               Source("energy","meter","meter","energy",scope)], opened)
     finance = Finance(store)
     finance.apply({"id":"fixture","contract":{"effective":opened,"regime":"base","payload":{
         "supplier":"Synthetic","monthly":"28","prices":{"base":".25"},
@@ -124,14 +121,12 @@ def test_partial_summary_keeps_closed_power_estimate_and_simulation_basis(tmp_pa
     for back in range(1,8):
         day = closed-timedelta(days=back)
         start,end = bounds(day,store.zone)
-        assert store.import_day(epoch,day,"recorder",[Span(start,end,Decimal(0),"estimated_power")])
-        assert store.recalculate(str(day))
+        assert publish_day(store,epochs["energy"],day,"recorder",[Span(start,end,Decimal(0))])
     plan = plan_settings({"start":str(closed),"end":str(today+timedelta(days=1)),"monthly":"80","payments":[
         {"date":str(today),"status":"planned","amount":None,"keep":False},
     ]})
     for kwh, expected in ((272, -10), (352, 10)):
-        assert store.import_day(epoch,closed,"recorder",[Span(a,b,Decimal(kwh),"estimated_power")])
-        assert store.recalculate(str(closed))
+        assert replace_day(store,epochs["power"],closed,"recorder",[Span(a,b,Decimal(kwh),"estimated_power")])
         data = dashboard(finance,scope,today,plan,b+HOUR)
         month = data["observed"]["month"]
         assert month["total"] is None and month["energy"] == Fraction(kwh,4)
@@ -139,9 +134,15 @@ def test_partial_summary_keeps_closed_power_estimate_and_simulation_basis(tmp_pa
         assert month["origins"] == ["recorder"]
         trial = simulation(finance,scope,today,plan,"80")
         assert trial["simulation_basis"] == data["simulation_basis"]
+        assert trial["trial"]["settlement"] is None
+        # When a measured reference is available for that day, the comparison
+        # may show a credit or due amount, without adding the power estimate.
+        assert replace_day(store,epochs["energy"],closed,"recorder",[Span(a,b,Decimal(kwh))])
+        trial = simulation(finance,scope,today,plan,"80")
         assert trial["trial"]["settlement"] == expected
         assert trial["trial"]["status"] == ("credit" if expected < 0 else "due")
         if expected < 0:
-            original_basis = data["simulation_basis"]
+            original_basis = trial["simulation_basis"]
         else:
-            assert original_basis != data["simulation_basis"]
+            assert original_basis != trial["simulation_basis"]
+        assert replace_day(store,epochs["energy"],closed,"recorder",[])

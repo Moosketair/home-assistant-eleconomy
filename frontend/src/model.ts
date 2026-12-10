@@ -36,8 +36,10 @@ export interface Context {
 }
 export interface ImportProgress {
   kind: "recorder"|"enedis"|"file"; phase: string; status: string;
+  reconstruction?: boolean;
   cursor: number; total: number|null; published: number; issues: number; percent: number|null;
   complete_days?: number; partial_days?: number; missing_days?: number; source_count?: number;
+  days_published?: number; days_with_cost?: number; days_with_unpriced?: number;
 }
 export interface Curve {
   origin:string; curve_quality:string; value:Decimal; coverage:number; complete:boolean;
