@@ -41,14 +41,18 @@ async def async_setup_entry(hass, entry):
     from .nucleus_ha import TransitionRequired
     from .repairs import clear, report
     from .runtime import FactoryResetPending, Runtime
-    from .transition import legacy_kind, paths
+    from .transition import legacy_kind, paths, pending_factory_removal
 
     old, path = paths(hass, entry)
-    if entry.data.get("nucleus") != 3:
-        kind = await hass.async_add_executor_job(legacy_kind, old)
-        report(hass, entry, kind)
-        raise ConfigEntryError("Eleconomy must reconstruct beta.4 history; see Home Assistant Repairs")
     try:
+        if entry.data.get("nucleus") != 3:
+            # A committed removal outranks a reconstruction whose HA marker
+            # had not yet reached disk. Never start a runtime to check it.
+            if await hass.async_add_executor_job(pending_factory_removal, path, entry.entry_id):
+                raise FactoryResetPending
+            kind = await hass.async_add_executor_job(legacy_kind, old)
+            report(hass, entry, kind)
+            raise ConfigEntryError("Eleconomy must reconstruct beta.4 history; see Home Assistant Repairs")
         runtime = Runtime(hass, entry, path)
         await runtime.start()
     except FactoryResetPending:

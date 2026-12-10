@@ -171,7 +171,7 @@ async def _approve(hass, url, entry):
     return entry.runtime_data
 
 
-async def _activate_without_native_save(setup_ha, lab):
+async def _activate_without_native_save(setup_ha, lab, *, factory=False):
     """Crash the disposable Core after SQLite commits but before the HA marker."""
     hass, url = await setup_ha(fixture_dir=lab/"before-save", recorder=True, zone="Europe/Paris")
     expected = json.loads((lab/"expected.json").read_text())
@@ -183,6 +183,34 @@ async def _activate_without_native_save(setup_ha, lab):
     runtime = await _approve(hass, url, entry)
     await asyncio.wait_for(asyncio.shield(runtime.history_task), 30)
     assert runtime.history_status["phase"] == "final"
+    if factory:
+        from unittest.mock import patch
+
+        from custom_components.eleconomy import maintenance_api
+        from tests.test_beta5_ha import auth
+
+        assert entry.data.get("v10_transition") is True
+        access = await token(hass, "Effacement en laboratoire", GROUP_ID_ADMIN)
+
+        async def crash_after_commit(_hass, _entry):
+            assert _entry is entry and _hass is hass
+            assert runtime.history_reset["operation"] == "factory"
+            os._exit(0)
+
+        # Pin the last snapshot so the reset is committed in the WAL only.
+        with closing(sqlite3.connect(runtime.store.path)) as pin, patch.object(
+            maintenance_api, "finish_factory_reset", crash_after_commit,
+        ):
+            pin.execute("BEGIN")
+            assert pin.execute("SELECT payload FROM state WHERE key='factory'").fetchone() is None
+            async with ClientSession() as session, session.ws_connect(f"{url}/api/websocket") as ws:
+                await auth(ws, access)
+                base = {"type": "eleconomy/maintenance", "entry_id": entry.entry_id}
+                await ws.send_json({"id": 1, **base, "action": "prepare", "operation": "factory"})
+                confirmation = (await ws.receive_json())["result"]["confirmation"]
+                await ws.send_json({"id": 2, **base, "action": "factory", "confirmation": confirmation})
+                await ws.receive()
+        pytest.fail("The process did not stop at the committed factory boundary")
     await hass.async_add_executor_job(runtime.finance.apply, {
         "id": "test-edit-before-native-save", "contract": {
             "effective": bounds(date.fromisoformat(expected["day"]), runtime.store.zone)[0], "regime": "base",
@@ -194,13 +222,30 @@ async def _activate_without_native_save(setup_ha, lab):
     os._exit(0)  # deliberate power-loss surrogate, only in the synthetic child process
 
 
-async def _recover_after_crash(setup_ha, lab, expected):
+async def _stage_crash(lab, *, factory=False):
     stage = lab/"before-save"
     shutil.copytree(lab/"rollback", stage)
     installed = stage/"custom_components"/"eleconomy"
     installed.rename(lab/"before-save-old-package")
     shutil.copytree(ROOT/"custom_components"/"eleconomy", installed, ignore=shutil.ignore_patterns("__pycache__"))
-    await _child(ROOT, lab, "activated")
+    await _child(ROOT, lab, "factory" if factory else "activated")
+    return stage
+
+
+async def _export_and_seed(lab):
+    package = lab/"public"
+    package.mkdir()
+    archive = subprocess.check_output(["git", "-c", f"safe.directory={ROOT}", "archive", BETA4], cwd=ROOT)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+        tar.extractall(package, filter="data")
+    shutil.copyfile(__file__, package/"tests"/Path(__file__).name)
+    await _child(package, lab, "seed")
+    shutil.copytree(lab/"ha", lab/"rollback")
+    return package
+
+
+async def _recover_after_crash(setup_ha, lab, expected):
+    stage = await _stage_crash(lab)
     entry_id = expected["id"]
     db_path = stage/".storage"/"eleconomy"/f"{entry_id}.nucleus.sqlite"
     request = json.loads((lab/"crash-request.json").read_text())
@@ -257,19 +302,13 @@ async def _captures(hass, url, phase):
 async def test_beta4_exact_transition_and_rollback(setup_ha, tmp_path, monkeypatch):
     assert {name for _, name in socket.if_nameindex()} == {"lo"}, "Use a dedicated loopback-only namespace"
     if phase := os.environ.get(HANDOFF):
-        await {"seed": _seed, "restore": _restore, "activated": _activate_without_native_save}[phase](
+        await {"seed": _seed, "restore": _restore, "activated": _activate_without_native_save,
+               "factory": partial(_activate_without_native_save, factory=True)}[phase](
             setup_ha, Path(os.environ["ELECONOMY_N4_LAB"]),
         )
         return
     lab = tmp_path
-    package = lab / "public"
-    package.mkdir()
-    archive = subprocess.check_output(["git", "-c", f"safe.directory={ROOT}", "archive", BETA4], cwd=ROOT)
-    with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
-        tar.extractall(package, filter="data")
-    shutil.copyfile(__file__, package / "tests" / Path(__file__).name)
-    await _child(package, lab, "seed")
-    shutil.copytree(lab/"ha", lab/"rollback")
+    package = await _export_and_seed(lab)
     component = lab/"ha"/"custom_components"/"eleconomy"
     component.rename(lab/"retired-package")
     shutil.copytree(ROOT/"custom_components"/"eleconomy", component, ignore=shutil.ignore_patterns("__pycache__"))
@@ -388,6 +427,48 @@ async def test_beta4_exact_transition_and_rollback(setup_ha, tmp_path, monkeypat
     await _child(package, lab, "restore")
     await _no_recorder(setup_ha, lab, expected)
     await _recover_after_crash(setup_ha, lab, expected)
+
+
+async def test_beta4_factory_crash_precedes_native_transition_marker(setup_ha, tmp_path, monkeypatch):
+    assert {name for _, name in socket.if_nameindex()} == {"lo"}, "Use a dedicated loopback-only namespace"
+    from homeassistant.helpers import issue_registry as ir
+
+    from custom_components.eleconomy.runtime import Runtime
+
+    lab = tmp_path
+    await _export_and_seed(lab)
+    entry_id = json.loads((lab/"expected.json").read_text())["id"]
+    backup = lab/"rollback"/".storage"/"eleconomy"
+    before = {path.name: sha256(path.read_bytes()).digest() for path in backup.glob(f"{entry_id}.sqlite*")}
+    assert before
+    stage = await _stage_crash(lab, factory=True)
+    native = json.loads((stage/".storage"/"core.config_entries").read_text())["data"]["entries"]
+    saved = next(entry for entry in native if entry["entry_id"] == entry_id)
+    assert not saved["data"].get("v10_transition") and saved["data"].get("nucleus") != 3
+    root = stage/".storage"/"eleconomy"
+    path = root/f"{entry_id}.nucleus.sqlite"
+    assert path.with_name(path.name+"-wal").exists()
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro&immutable=1", uri=True)) as db:
+        assert db.execute("SELECT payload FROM state WHERE key='factory'").fetchone() is None
+    with closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)) as db:
+        assert db.execute("SELECT payload FROM state WHERE key='factory'").fetchone() == ("true",)
+
+    starts = []
+
+    async def unexpected_start(runtime):
+        starts.append(runtime.entry.entry_id)
+        pytest.fail("A tombstoned beta.4 entry attempted to start collection")
+
+    monkeypatch.setattr(Runtime, "start", unexpected_start)
+    hass, _ = await setup_ha(fixture_dir=stage, recorder=True, zone="Europe/Paris")
+    async with asyncio.timeout(5):
+        while hass.config_entries.async_get_entry(entry_id) is not None:
+            await asyncio.sleep(.025)
+    assert not starts and ir.async_get(hass).async_get_issue("eleconomy", f"reconstruct_v10_{entry_id}") is None
+    assert {path.name: sha256(path.read_bytes()).digest() for path in root.glob(f"{entry_id}.sqlite*")} == before
+    from custom_components.eleconomy.transition import pending_factory_removal
+
+    assert not pending_factory_removal(path, "another-entry")
 
 
 async def test_enedis_retry_verification_without_another_request(setup_ha, tmp_path, monkeypatch):

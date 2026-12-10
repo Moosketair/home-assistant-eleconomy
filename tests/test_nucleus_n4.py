@@ -245,6 +245,34 @@ def test_reconstruction_interleaves_older_pages_with_recent_days(tmp_path):
     assert not curve.backfill and curve.kind == "curve" and curve.end == DAY+timedelta(days=2)
 
 
+def test_unavailable_optional_contract_leaves_backfill_cursor_intact(tmp_path):
+    old = tmp_path/"entry.sqlite"
+    store = store_at(tmp_path/"entry.nucleus.sqlite", mode="hybrid")
+    store.transitioned = True
+    old_db(old, store.zone)
+    config = {**local_config(), "mode": "hybrid",
+              "remote": {"gateway": MyElectricalData.name, "history": 110, "credential_id": REFERENCE}}
+    initialize(store, old, config, METER, REQUEST)
+    ledger = NucleusLedger(store, MyElectricalData.name, 110)
+    ledger.activate(METER, REFERENCE)
+    t = bounds(DAY, store.zone)[0]
+    first = ledger.reserve(t)
+    assert first.backfill and ledger.complete(first, (), t, METER)
+    ledger.request_optional("contract")
+    t += 24*HOUR
+    optional = ledger.reserve(t)
+    assert not optional.backfill and optional.kind == "contract"
+    ledger.fail(optional, "unavailable", t)
+    assert ledger.status()["outcomes"]["contract"] == "unavailable"
+    job = REQUEST["id"]+":enedis"
+    assert Imports(store).status(job)["cursor"] == 31
+    assert ledger.reserve(t+11*HOUR) is None
+    next_page = ledger.reserve(t+12*HOUR)
+    assert next_page.backfill and next_page.kind == "daily" and next_page.end == first.start
+    assert ledger.complete(next_page, (), t+12*HOUR, METER)
+    assert Imports(store).status(job)["cursor"] == 62
+
+
 def test_recorder_completion_counts_local_cost_not_the_unpriced_official_reference(tmp_path):
     store = store_at(tmp_path/"meter.sqlite", mode="hybrid")
     store.initialize()

@@ -61,6 +61,37 @@ def legacy_kind(path):
     return "incompatible"
 
 
+def pending_factory_removal(path, entry_id):
+    """Recognize only a committed removal for this entry, including in its WAL."""
+    from .nucleus_ha import HAStore
+
+    try:
+        if not _signature(path):
+            return False
+        with path.open("rb") as stream:
+            header = stream.read(100)
+        if header[:16] != b"SQLite format 3\0" or int.from_bytes(header[68:72]) != HAStore.application_id:
+            return False
+        for suffix in SIDECARS:
+            _signature(path.with_name(path.name + suffix))
+        uri = path.absolute().as_uri() + "?mode=ro"
+        # The owner is planted at initial file publication, before WAL mode.
+        # Do not touch the live sidecars of another entry's database.
+        with closing(sqlite3.connect(uri + "&immutable=1", uri=True)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            if HAStore._get(db, "owner") != entry_id:
+                return False
+        with closing(sqlite3.connect(uri, uri=True)) as db:
+            db.execute("PRAGMA trusted_schema=OFF")
+            db.execute("BEGIN")
+            reset = HAStore._get(db, "ha_reset")
+            return (HAStore._get(db, "owner") == entry_id and HAStore._get(db, "factory") is True
+                    and isinstance(reset, dict) and reset.get("operation") == "factory"
+                    and HAStore._get(db, "era") == reset.get("era"))
+    except (OSError, sqlite3.Error, ValueError):
+        return False
+
+
 @contextmanager
 def catalogue_snapshot(path):
     """Read immutable storage, or recover WAL/hot journal on a disposable private copy."""

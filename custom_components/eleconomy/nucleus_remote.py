@@ -127,9 +127,14 @@ class NucleusLedger(RemoteLedger):
                 return None
             state = self._read(db)
             if recent:
-                state.update(v10_recent_due=False, v10_recent_kind=window.kind)
-                self._write(db, state)
+                state["v10_recent_due"] = False
+                if window.kind in ("daily", "curve"):
+                    state["v10_recent_kind"] = window.kind
             if window.kind not in ("daily", "curve"):
+                # Optional reads spend a gateway slot, not a reconstruction page.
+                state.pop("job", None)
+                state.pop("job_serial", None)
+                self._write(db, state)
                 return window
             era = store._get(db, "era", 0)
             jobs = Imports(store)
@@ -214,7 +219,8 @@ class NucleusLedger(RemoteLedger):
             state = self._read(db)
             if not self._active(state, window):
                 return
-            if state.get("job") == store._get(db, "v10_enedis_job") and state.get("job"):
+            if (window.kind == "daily" and window.backfill and state.get("job_serial") == window.serial
+                    and state.get("job") and state["job"] == store._get(db, "v10_enedis_job")):
                 if code == "unavailable":
                     self._complete_reconstruction(db, state, window, (), state["identity"], now)
                 else:
