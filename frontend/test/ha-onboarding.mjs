@@ -328,8 +328,19 @@ try {
   if (fr) {
     await p.goto(`${url}/eleconomy/fiabilite`);
     const panel = p.locator("eleconomy-panel");
+    // Let Recorder verify only after the open panel has rendered its earlier state.
+    const verifying = panel.getByRole("progressbar", {name: "Vérification des bilans et coûts"});
+    await verifying.waitFor();
+    assert.equal(await verifying.getAttribute("value"), "99");
+    await panel.getByText(/Import Home Assistant.*En cours/).waitFor();
+    const observed = await c.request.post(`${url}/api/events/eleconomy_test_onboarding_import_visible`, {
+      headers: {Authorization: `Bearer ${admin.access_token}`}, data: {},
+    });
+    assert.ok(observed.ok());
     await panel.getByText(/Import Home Assistant.*Terminé/).waitFor();
     await capture("10-resultat-import-recorder");
+    await p.reload();
+    await panel.getByText(/Import Home Assistant.*Terminé/).waitFor();
   }
   await p.goto(`${url}/config/integrations/integration/eleconomy`);
   const installed = p.locator("ha-config-integration-page");
@@ -383,7 +394,9 @@ try {
   // Only test-local metadata; do not capture auth storage or signed URLs.
   console.error({ page: new URL(p.url()).pathname, name: error.name, message: error.message,
     description: await dialog.locator("ha-markdown").first().evaluate(el => el.content, {timeout: 1000}).catch(() => undefined),
-    dialog: await dialog.locator("ha-dialog").count() });
+    dialog: await dialog.locator("ha-dialog").count(),
+    recorder: await p.locator("eleconomy-panel [role=status]").filter({hasText: /Import Home Assistant/}).allTextContents(),
+  });
   throw error;
 } finally {
   await browser.close();

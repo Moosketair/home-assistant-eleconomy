@@ -281,7 +281,7 @@ async def test_energy_native_accessor_can_load_when_preferences_are_not_in_memor
 
 
 @pytest.mark.parametrize("language", ("fr", "en"))
-async def test_native_onboarding_browser(setup_ha, language):
+async def test_native_onboarding_browser(setup_ha, language, monkeypatch):
     captures = os.environ.get("ELECONOMY_ONBOARDING_CAPTURES")
     if not captures:
         pytest.skip("Set ELECONOMY_ONBOARDING_CAPTURES for the real-form acceptance")
@@ -333,6 +333,29 @@ async def test_native_onboarding_browser(setup_ha, language):
                     assert await response.read() == (Path(__file__).parents[1] /
                                                      f"custom_components/eleconomy/brand/{expected}").read_bytes()
         assert (await command(session, url, admin["access_token"], {"type": "http/config/promote"}))["success"]
+    release_verification = asyncio.Event()
+    before_verification = {}
+    if language == "fr":
+        from homeassistant.core import callback
+
+        from custom_components.eleconomy.nucleus.imports import Imports
+        from custom_components.eleconomy.runtime import Runtime
+
+        commit_history = Runtime.commit_history
+
+        async def verify_after_browser_reads(runtime, operation, *args):
+            if getattr(getattr(operation, "func", None), "__func__", None) is Imports.verify:
+                before_verification.update({k: runtime.history_status[k]
+                                            for k in ("id", "status", "phase", "cursor", "total", "published")})
+                await release_verification.wait()
+            return await commit_history(runtime, operation, *args)
+
+        @callback
+        def browser_saw_progress(_event):
+            release_verification.set()
+
+        monkeypatch.setattr(Runtime, "commit_history", verify_after_browser_reads)
+        unsubscribe = hass.bus.async_listen("eleconomy_test_onboarding_import_visible", browser_saw_progress)
     script = Path(__file__).parents[1] / "frontend/test/ha-onboarding.mjs"
     proc = await asyncio.create_subprocess_exec("node", str(script), stdin=asyncio.subprocess.PIPE,
                                                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
@@ -341,10 +364,20 @@ async def test_native_onboarding_browser(setup_ha, language):
             "url": url, "admin": admin, "language": language, "captures": captures,
         }).encode()), timeout=65)
     finally:
+        if language == "fr":
+            unsubscribe()
+            release_verification.set()
         if proc.returncode is None:
             proc.kill()
             await proc.wait()
-    assert proc.returncode == 0, output.decode()
+    if proc.returncode != 0:
+        entry = next(iter(hass.config_entries.async_entries("eleconomy")), None)
+        runtime = getattr(entry, "runtime_data", None)
+        fields = ("id", "status", "phase", "cursor", "total", "published", "still_published",
+                  "days_with_cost", "days_with_unpriced")
+        status = {k: getattr(runtime, "history_status", {}).get(k) for k in fields}
+        pytest.fail(f"{output.decode()}\nRecorder avant vérification : {before_verification}; "
+                    f"serveur au retour du navigateur : {status}", pytrace=False)
     entry, = hass.config_entries.async_entries("eleconomy")
     await hass.async_block_till_done()
     assert entry.state is ConfigEntryState.LOADED, entry.reason
@@ -361,7 +394,17 @@ async def test_native_onboarding_browser(setup_ha, language):
     if language == "fr":
         assert payload["monthly"] == "20.50"
         assert entry.data["finance_plan"]["monthly"] == "90"
-        assert entry.runtime_data.history_status["covered"] > 0
+        status = entry.runtime_data.history_status
+        assert before_verification["status"] == "active" and before_verification["phase"] == "costs"
+        assert before_verification["cursor"] == before_verification["total"] > 0
+        assert status["id"] == before_verification["id"] and status["status"] in ("success", "partial")
+        assert (status["phase"], status["percent"]) == ("final", 100)
+        assert status["covered"] > 0 and status["still_published"] > 0
+        # The tariff starts today; earlier Recorder readings must stay unpriced.
+        durable = await hass.async_add_executor_job(Imports(entry.runtime_data.store).status, status["id"])
+        assert (durable["status"], durable["phase"], durable["still_published"]) == (
+            status["status"], "final", status["still_published"])
+        assert durable["days_with_unpriced"] > 0
     else:
         assert payload["monthly"] is None and payload["annual"] == "246"
     assert payload.get("hc") == ("22:00-06:00,13:00-15:00" if language == "fr" else None)

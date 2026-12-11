@@ -111,7 +111,8 @@ export class Panel extends LitElement {
       }
       if (!this.visible() || this.context?.entry_id!==change.entry_id) return;
       if (change.kind==="live") void this.fetchLive(true,false);
-      else if (change.kind==="import") void this.reads.load("context",ui("context"),true);
+      // Reliability also shows the import status from its own read, not only the context.
+      else if (change.kind==="import" && this.active!=="fiabilite") void this.reads.load("context",ui("context"),true);
       else if (this.active!=="contrat" || change.kind==="plan") void this.fetchPage(true,change.kind==="plan");
     },()=>this.requestUpdate());
     this.poll.sync(this.hass);
