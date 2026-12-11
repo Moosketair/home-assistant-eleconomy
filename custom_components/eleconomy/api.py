@@ -16,7 +16,7 @@ from .engine.curves import decimal_energy
 from .engine.finance import rounded
 from .engine.forecast import overview
 from .engine.model import day_at
-from .engine.tariffs import date_value
+from .engine.tariffs import ONE_DAY, date_value
 
 
 @ws.websocket_command({
@@ -139,11 +139,13 @@ async def financial(hass, connection, msg):
                 return data
         elif view in ("history", "equipment") and all(k in msg for k in ("start", "end")):
             start, end = date_value(msg["start"]), date_value(msg["end"])
-            if not 0 < (end-start).days <= (31 if view == "equipment" else 366):
+            now = runtime.now()
+            today = day_at(now, runtime.store.zone)
+            if not 0 < (end-start).days <= (31 if view == "equipment" else 366) or end > today + ONE_DAY:
                 raise ValueError
             if view == "history":
                 def read():
-                    return runtime.finance.history(scope, start, end)
+                    return runtime.finance.history(scope, start, end, open_at=now)
             elif scope == runtime.scope:
                 def read():
                     return analysis(runtime.finance, scope, start, end, graph,

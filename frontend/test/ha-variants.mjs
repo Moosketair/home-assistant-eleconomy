@@ -72,10 +72,12 @@ try {
       [1,"27-historique-estime-clos.png"],
     ]) {
       const card=cards.nth(i);
-      await card.getByText(/Coût énergétique connu, hors abonnement/).waitFor();
+      await card.getByText(/Dépenses calculables/).waitFor();
+      await card.locator("p.quiet").filter({hasText:/Partiel/}).first().waitFor();
+      assert.match(await card.locator(".amount").innerText(),/2,26\s*€/);
       await card.getByText("Inclut des estimations par intégration de puissance",{exact:true}).waitFor();
       assert.equal(await card.locator("eleconomy-bars").count(),0);
-      if(i===0) await card.getByText(/Données partielles.*Relevés jusqu’à/).waitFor();
+      if(i===0) await card.getByText(/Partiel.*Relevés jusqu’à/).waitFor();
       else assert.equal(await card.getByText(/Relevés jusqu’à/).count(),0);
       assert.equal(await card.getByText(/^Total TTC (provisoire|estimé)$/).count(),0);
       await card.screenshot({path:resolve(captures,file),animations:"disabled"});
@@ -94,8 +96,10 @@ try {
     assert.match(await panel.locator(".slot.power").textContent(),/Aucune puissance active fraîche/);
     assert.equal(await panel.locator("eleconomy-curve .line").count(),0);
     await panel.locator(".slot.today .amount").waitFor();
-    assert.match(await panel.locator(".slot.today .quiet").first().textContent(),/Énergie seule\s*·\s*Données partielles/);
-    assert.match(await panel.locator(".slot.today .amount").textContent(),/0,60\s*€/);
+    assert.match(await panel.locator(".slot.today .quiet").first().textContent(),/Partiel/);
+    const n=new Date(Date.UTC(new Date().getUTCFullYear(),new Date().getUTCMonth()+1,0)).getUTCDate();
+    assert.match(await panel.locator(".slot.today .amount").textContent(),
+      new RegExp((.597+18.6/n).toFixed(2).replace(".",",")+"\\s*€"));
   } else {
     assert.match(await tariff.textContent(),/Tempo.*Blanc/s);
     assert.doesNotMatch(await tariff.textContent(),/Demain/);
@@ -120,8 +124,9 @@ try {
     await history.getByText(/Consommation provisoire.*Relevés jusqu’à/).waitFor();
     assert.match(await history.locator(".amount").textContent(),/8\s*kWh/);
     await history.locator("summary").click();
-    await history.getByText("Total TTC",{exact:true}).waitFor();
-    assert.equal((await history.getByText("Total TTC",{exact:true}).locator("+ dd").textContent()).trim(),"—");
+    const partial=history.getByText("Dépenses calculables (partielles)",{exact:true});
+    await partial.waitFor();
+    assert.match(await partial.locator("+ dd").textContent(),/0,60\s*€/);
   }
   }
 } finally {

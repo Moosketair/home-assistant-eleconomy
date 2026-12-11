@@ -6,6 +6,7 @@ import { labelPlan, monotoneSegments, niceMax, powerPick, powerRuns } from "../s
 import { chartStamp, civilDate, clock, closedRange, coverageLabel, fmt, labelOf, metricFor, metricStatus, observedRange, powerText, rangeFor, readTab, resolutionFor, validRange } from "../src/model.ts";
 import type { Hass } from "../src/model.ts";
 import { blocks, sanitizePrefs } from "../src/preferences.ts";
+import { comparisonView } from "../src/analysis-view.ts";
 
 test("calendar civil ranges, limits, and tabs",()=>{
   assert.deepEqual(rangeFor("2024-02-29","month"),{start:"2024-02-01",end:"2024-03-01"});
@@ -19,6 +20,18 @@ test("calendar civil ranges, limits, and tabs",()=>{
   assert.equal(validRange({start:"2026-02-29",end:"2026-03-06"}),false);
   assert.equal(readTab("/eleconomy/contrat"),"contrat");
   assert.equal(readTab("/eleconomy/foo"),"resume");
+});
+
+test("a partial expense comparison does not imply a saving",()=>{
+  const view = comparisonView({
+    start:"2026-11-12",end:"2026-11-13",reference_start:"2026-11-11",reference_end:"2026-11-12",
+    through:null,reference_through:null,method:"closed_days",estimated:false,eur_status:"partial",
+    kwh:{difference:0,percent:0,direction:"equal"},eur:{difference:"-2.70",percent:"-71.05",direction:"lower"},
+  },"fr","Europe/Paris","arrows");
+  const rendered = JSON.stringify(view);
+  assert.match(rendered, /2,70/);
+  assert.match(rendered, /Partiel/);
+  assert.doesNotMatch(rendered, /71,05|↓|"good"/);
 });
 test("precision is presentation only, unknown differs from zero",()=>{
   assert.equal(fmt(null,"€"),"—");

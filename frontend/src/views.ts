@@ -186,7 +186,8 @@ export function splitBill(row: Row, l: string, decimals?: number, fixed = true, 
   const status = metric && metricStatus(row,metric);
   return html`${metric?html`<div class="amount">${precision(row[metric],compactUnit!,l,decimals)}</div>
     <p class="quiet">${metric==="energy"?tr(l,"Coût de l’énergie, hors abonnement","Energy cost excluding subscription"):
-       metric==="total"?(provisional?tr(l,"Total TTC provisoire","Provisional total incl. tax"):
+        metric==="total"?(row.status==="partial"?tr(l,"Dépenses calculables","Calculable expenses"):
+         provisional?tr(l,"Total TTC provisoire","Provisional total incl. tax"):
         estimated&&row.total!=null?tr(l,"Total TTC estimé","Estimated total incl. tax"):labelOf("total",l)):
         tr(l,"Consommation couverte","Covered consumption")}
        ${!row.open&&status&&!(metric==="total"&&status==="estimated")?html` · ${metric==="total"?expenseStatus(row,l):labelOf(status,l)}`:nothing}</p>`:nothing}

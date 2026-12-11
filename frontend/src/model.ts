@@ -291,6 +291,7 @@ const labels: Record<string, [string,string]> = {
   due: ["À payer", "Due"], credit: ["Crédit théorique", "Estimated credit"], balanced: ["Équilibré", "Balanced"],
   ha_snapshot: ["Instantané HA", "HA snapshot"], manual: ["Saisie manuelle", "Manual entry"],
   prior_year: ["Profil N−1", "Prior year"], recent_day_type: ["Jours récents comparables", "Recent comparable days"],
+  prior_year_month: ["Jours comparables du mois N−1", "Comparable days of the prior-year month"],
   bounded_price: ["Bornes tarifaires", "Tariff bounds"], comparable_month: ["Jours comparables du mois", "Comparable days of the month"],
   recent_days: ["Moyenne récente", "Recent average"], grid_import: ["Soutirage réseau", "Grid import"], site_load: ["Charges du site", "Site loads"],
 };

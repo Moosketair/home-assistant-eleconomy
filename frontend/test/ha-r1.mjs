@@ -23,7 +23,7 @@ try {
   await page.goto(`${url}/eleconomy/contrat`);
   const panel=page.locator("eleconomy-panel");
   await panel.getByText(paused?/Estimation suspendue/:/Situation équilibrée/).waitFor();
-  const balance=panel.getByText("Mensualité conseillée",{exact:true}).locator("+ b");
+  const balance=panel.getByText("Ajustement des échéances restantes",{exact:true}).locator("+ b");
   assert.equal((await balance.textContent()).includes("150"),!paused);
   if(paused){
     assert.equal(await panel.getByText("Situation équilibrée").count(),0);

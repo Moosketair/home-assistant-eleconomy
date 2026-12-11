@@ -11,6 +11,8 @@ import pytest
 from custom_components.eleconomy.engine.finance import days
 from custom_components.eleconomy.engine.forecast import overview, plan_settings, predict, settlement, update_payment_plan
 from custom_components.eleconomy.engine.model import HOUR, Span, bounds
+from custom_components.eleconomy.nucleus.proofs import cell
+from custom_components.eleconomy.nucleus.store import Change
 from custom_components.eleconomy.ui_analysis import comparison
 from custom_components.eleconomy.ui_data import dashboard, timeline
 from tests.nucleus_fixture import publish_day
@@ -159,8 +161,49 @@ def test_next_cycle_uses_seasonal_projection_and_explicit_instalment_count(tmp_p
     raw = update_payment_plan({}, {"start": str(a), "end": str(b), "payments": []}, confirm=True)
     assert overview(fin, "grid", b, plan_settings(raw))["next_cycle"] is None
     for count in (11, 12):
-        suggested = overview(fin, "grid", b, plan_settings({**raw, "next_count": count}))["next_cycle"]
-        assert suggested["total"] == 365 + 120 and suggested["monthly"] == F(485, count)
-        assert suggested["basis"] == "prior_year"
+        for today in (b-ONE, b, b+ONE):
+            suggested = overview(fin, "grid", today, plan_settings({**raw, "next_count": count}))["next_cycle"]
+            assert suggested["total"] == 365 + 120 and suggested["monthly"] == F(485, count)
+            assert suggested["basis"] == "prior_year"
     contract(fin, label="2026-03-01", supplier="Different")
     assert overview(fin, "grid", b, plan_settings({**raw, "next_count": 11}))["next_cycle"]["monthly"] is None
+
+
+def test_partial_prefix_does_not_appear_to_save_money(tmp_path):
+    store, fin, epoch = build(tmp_path)
+    today = date(2026, 11, 12)
+    yesterday = today-ONE
+    contract(fin, monthly="30", regime="hphc", prices={"hc":".10","hp":".30"}, hc="00:00-00:15")
+    import_day(store, epoch["energy"], yesterday, [(None,"00:15","1"), ("00:15","00:30","9")])
+    import_day(store, epoch["energy"], today, [(None,"00:10","1"), ("00:10","00:30","9")])
+    outcome = comparison(fin, "grid", today, today+ONE, bounds(today, store.zone)[0]+HOUR, "day")
+    assert outcome["method"] == "energy_prefix" and outcome["kwh"]["difference"] == 0
+    assert outcome["eur"]["difference"] == F("-2.70") and outcome["eur_status"] == "partial"
+
+
+def test_exact_crossing_disjoint_from_a_missing_day(tmp_path):
+    store, fin, epoch = build(tmp_path)
+    start, boundary, gap, end = [date(2026, 11, n) for n in (1, 11, 16, 21)]
+    contract(fin, label=str(start), monthly="30")
+    midnight = bounds(boundary, store.zone)[0]
+    left, right = midnight-HOUR//12, midnight+HOUR//12
+    _, series = store.series(epoch["energy"])
+    changes = [Change("grid", boundary-ONE, series, (cell(left, right, 2),), bridge=True)]
+    for day in days(start, end):
+        if day == gap:
+            continue
+        x, y = bounds(day, store.zone)
+        if day == boundary-ONE:
+            y, quantity = left, 9
+        elif day == boundary:
+            x, quantity = right, 9
+        else:
+            quantity = 10
+        changes.append(Change("grid", day, series, (cell(x, y, quantity),)))
+    store.apply(changes, store.ticket(changes))
+    store.close(bounds(end, store.zone)[0], era=0)
+    with store.transaction(write=False) as db:
+        result = predict(db, fin, store._catalog(db), "grid", start, end, end, seasonal=False)
+    assert result["actual"]["total"] == 58 and result["actual"]["trans_civil"]
+    assert result["historical_missing_days"] == result["historical_modeled_days"] == 1
+    assert result["historical_estimated_energy"] == F(2) and result["total"] == 60

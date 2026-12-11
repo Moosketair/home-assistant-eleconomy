@@ -20,7 +20,7 @@ from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
 from custom_components.eleconomy import nucleus_recorder, runtime as runtime_module
-from custom_components.eleconomy.engine.model import HOUR, Span, bounds
+from custom_components.eleconomy.engine.model import HOUR, Span, bounds, stamp
 from custom_components.eleconomy.nucleus.imports import Imports
 from custom_components.eleconomy.nucleus.proofs import cell
 from custom_components.eleconomy.nucleus.store import Change, Stale
@@ -32,6 +32,26 @@ from tests.test_ui import browser_tokens
 setup_ha = test_ha.setup_ha
 pytestmark = [pytest.mark.asyncio, pytest.mark.ha]
 ROOT = Path(__file__).resolve().parents[1]
+
+
+async def test_history_does_not_record_future_subscription(setup_ha, monkeypatch):
+    now = stamp(dt_util.parse_datetime("2026-12-11T12:00:00+00:00"))
+    monkeypatch.setattr(runtime_module.Runtime, "now", staticmethod(lambda: now))
+    hass, url = await setup_ha()
+    meter = "sensor.future_fixture"
+    hass.states.async_set(meter, "10", test_ha.ENERGY)
+    entry = await _install(hass, {"energy": meter}, prices={
+        "supplier": "Synthétique", "effective": "2026-12-11", "eur_base": ".20", "confirm_ttc": True,
+        "monthly_subscription": "31",
+    })
+    admin = await test_ha.token(hass, "Audit synthétique", GROUP_ID_ADMIN)
+    async with ClientSession() as session:
+        message = {"type": "eleconomy/finance", "view": "history", "entry_id": entry.entry_id}
+        future = await test_ha.command(session, url, admin, {**message, "start": "2026-12-12", "end": "2026-12-14"})
+        assert not future["success"] and future["error"]["code"] == "invalid_format"
+        today = await test_ha.command(session, url, admin, {**message, "start": "2026-12-11", "end": "2026-12-12"})
+        wire = today["result"]["summary"]
+        assert wire["open"] and wire["total"] == "1.00" and wire["status"] == "partial"
 
 
 async def test_native_ranges_keep_crossing_once_and_out_of_days(setup_ha):

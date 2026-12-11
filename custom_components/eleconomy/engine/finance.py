@@ -404,12 +404,14 @@ class Finance:
                                                  regime, end, None, dump(payload)))
             return True
 
-    def history(self, scope, start, end, *, before_read=None):
+    def history(self, scope, start, end, *, before_read=None, open_at=None):
         with self.store.transaction(write=False) as db:
             catalog = catalog_from(db, self.store.zone)
             if before_read:
                 before_read()
             rows = self.rows(db, catalog, scope, start, end)
+            if open_at is not None and end == day_at(open_at, self.store.zone) + ONE_DAY:
+                rows[-1] = self.day_row(db, catalog, scope, end - ONE_DAY, open_at=open_at)
             groups = defaultdict(list)
             for row in rows:
                 day = date.fromisoformat(row["day"])
@@ -417,8 +419,8 @@ class Finance:
                 for key in (f"{iso.year}-W{iso.week:02d}", row["day"][:7], str(day.year)):
                     groups[key].append(row)
             return {"days": rows, "periods": {
-                key: self.period_summary(db, catalog, scope, group) for key, group in groups.items()},
-                "summary": self.period_summary(db, catalog, scope, rows)}
+                 key: self.period_summary(db, catalog, scope, group, now=open_at) for key, group in groups.items()},
+                "summary": self.period_summary(db, catalog, scope, rows, now=open_at)}
 
     def live(self, at, watts, observed=None):
         with self.store.transaction(write=False) as db:

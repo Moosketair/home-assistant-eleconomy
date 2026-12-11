@@ -236,7 +236,9 @@ if find_spec("homeassistant"):
             hass.states.async_set(entity,"450",POWER)
             assert (await live())["power"] is None
             result = (await command(session,url,admin,{"type":"eleconomy/ui","view":"dashboard"}))["result"]
-            assert result["today"]["total"] is None and result["year"]["total"] is None
+            assert result["today"]["total"] == result["today"]["subscription"]
+            assert result["today"]["energy"] is None and result["today"]["status"] == "partial"
+            assert result["year"]["total"] is None
 
     async def browser_tokens(hass, url, name, group):
         person = await hass.auth.async_create_user(name, group_ids=[group])

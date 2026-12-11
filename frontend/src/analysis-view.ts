@@ -24,7 +24,8 @@ export function comparisonView(value:Comparison,l:string,zone:string,mode:Indica
   const ranges = prefix ? `${labelDate(start,l)} · ${clock(value.through,l,zone,false,true)} / ${labelDate(a,l)} · ${clock(value.reference_through,l,zone,false,true)}`
     : start===end || a===b ? tr(l,"aucune période équivalente","no equivalent period")
       : `${civilLabel({start,end},l)} / ${civilLabel({start:a,end:b},l)}`;
-  const delta = (d:Delta,unit:Unit,semantic:boolean) => {
+  const delta = (d:Delta,unit:Unit,semantic:boolean,partial=false) => {
+    if(partial) return precision(d.difference,unit,l);
     const tone = semantic && mode!=="neutral" ? ({higher:"bad",lower:"good",equal:"",unknown:""}[d.direction]) : "";
     const arrow = {higher:"↑",lower:"↓",equal:"→",unknown:""}[d.direction];
     return html`<span class=${mode==="amounts"?tone:""}><b class=${mode==="arrows"?tone:""}>${arrow}
@@ -35,8 +36,8 @@ export function comparisonView(value:Comparison,l:string,zone:string,mode:Indica
        : tr(l,"jours clos","closed days")}
     ${value.estimated ? ` · ${tr(l,"estimé","estimated")}` : ""}</p>
     ${definitions([[tr(l,"Écart de consommation","Consumption change"),delta(value.kwh,"kWh",false)],
-      [tr(l,"Écart de dépenses","Cost change"),html`${delta(value.eur,"€",value.eur_status!=="partial")}${
-        value.eur_status==="partial"?` · ${labelOf("partial",l)}`:""}`]])}</div>`;
+      [tr(l,"Écart de dépenses","Cost change"),html`${delta(value.eur,"€",value.eur_status!=="estimated",value.eur_status==="partial")}${
+        value.eur_status==="partial"||value.eur_status==="estimated"?` · ${labelOf(value.eur_status,l)}`:""}`]])}</div>`;
 }
 
 export function backgroundView(data:Background,l:string) {

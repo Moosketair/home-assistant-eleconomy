@@ -97,13 +97,18 @@ def _comparison(finance, db, catalog, scope, start, end, today, now, lag):
             reference_through=end_ref, estimated=any(r["kwh_status"] == "estimated" for r in left + right),
             kwh=_delta(sum(r["kwh"] for r in left), sum(r["kwh"] for r in right)),
         )
-        if all(r["energy"] is not None for r in left + right):
-            result["eur"] = _delta(
-                known_spending(sum(r["energy"] for r in left), current["subscription"]),
-                known_spending(sum(r["energy"] for r in right), reference["subscription"]),
-            )
-            result["eur_status"] = ("provisional" if current["subscription_complete"] and reference["subscription_complete"]
-                                    else "partial")
+        def prefix_cost(rows, subscription):
+            amounts = [row["energy"] for row in rows if row["energy"] is not None]
+            return known_spending(sum(amounts) if amounts else None, subscription)
+
+        costs = prefix_cost(left, current["subscription"]), prefix_cost(right, reference["subscription"])
+        if None not in costs:
+            states = {row["energy_status"] for row in left + right}
+            result["eur"] = _delta(*costs)
+            result["eur_status"] = (
+                "partial" if states - {"complete", "estimated"}
+                or not current["subscription_complete"] or not reference["subscription_complete"]
+                else "estimated" if "estimated" in states else "provisional")
         return result
     if not count:
         return result
