@@ -17,6 +17,12 @@ class SeriesChanged(ValueError):
         super().__init__("Statistic identity or unit changed during recovery")
 
 
+class RecorderWindow(dict):
+    """Intervals and the signature checked in the same Recorder read."""
+
+    signature = None
+
+
 def recent_period_states(hass, entity, since, now):
     """At most one day of significant changes, for editable suggestions only."""
     from homeassistant.components.recorder.history import get_significant_states
@@ -134,7 +140,7 @@ def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False, *, unt
     start, end = bounds(day, zone, 6 if tariff else 0)
     if until is not None:
         end = min(end, until)
-    results = {}
+    results = RecorderWindow()
     if max(start, since) >= end:
         return results
     if raw_days and source.kind != "period":
@@ -179,6 +185,7 @@ def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False, *, unt
             current = get_metadata(hass, statistic_ids=ids)
             if statistics_unit(current, source.entity) != unit or current[source.entity][0] != meta[source.entity][0]:
                 raise SeriesChanged(present=source.entity in current)
+            results.signature = [meta[source.entity][0], unit]
             spans = tuple(statistical_spans(stats, unit, start, end, policy.max_kw, since, check_reset=True))
             if spans:
                 results["statistics"] = spans

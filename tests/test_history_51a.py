@@ -22,6 +22,7 @@ pytest.importorskip("homeassistant")
 
 from aiohttp import ClientSession
 from homeassistant.auth.const import GROUP_ID_ADMIN
+from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import (
     StatisticMeanType, async_import_statistics, async_update_statistics_metadata,
 )
@@ -78,6 +79,16 @@ async def _kwh(hass, runtime, day, scope="grid_import"):
     return Decimal(row["total"]["value"]) if row and row["total"] else None
 
 
+async def _reliability(hass, url, entry, first, last):
+    admin = await token(hass, "Historique synthétique", GROUP_ID_ADMIN)
+    async with ClientSession() as session:
+        response = await command(session, url, admin, {"type": "eleconomy/ui", "view": "reliability",
+                                                      "entry_id": entry.entry_id, "start": str(first),
+                                                      "end": str(last+timedelta(days=1))})
+    assert response["success"], response
+    return response["result"]["ha_history"]
+
+
 async def test_valid_attestation_survives_repair_of_another_source(setup_ha, monkeypatch):
     hass, url = await setup_ha(recorder=True)
     meter, first = await _source(hass, monkeypatch, "fixture_grid", edited=True)
@@ -94,13 +105,7 @@ async def test_valid_attestation_survives_repair_of_another_source(setup_ha, mon
     assert (await _repair(hass, entry, device, first))["type"] == "create_entry"
     runtime = await _done(hass, entry)
     assert await _kwh(hass, runtime, first, kind) == 23
-    admin = await token(hass, "Historique synthétique", GROUP_ID_ADMIN)
-    async with ClientSession() as session:
-        response = await command(session, url, admin, {"type": "eleconomy/ui", "view": "reliability",
-                                                      "entry_id": entry.entry_id, "start": str(first),
-                                                      "end": str(late+timedelta(days=1))})
-    assert response["success"], response
-    status = response["result"]["ha_history"]
+    status = await _reliability(hass, url, entry, first, late)
     kept = status["previous_sources"]
     assert kept[f"{runtime.epochs['energy']}:0"]["retained_first"] == str(late)
     assert [row["role"] for row in status["sources"].values()] == [runtime.sources[device].role]
@@ -114,6 +119,25 @@ async def test_valid_attestation_survives_repair_of_another_source(setup_ha, mon
     assert await _kwh(hass, runtime, late) == 24
     assert await _kwh(hass, runtime, first, kind) == 23
     assert next(iter(runtime.history_status["sources"].values()))["identity_proof"] == "administrator"
+
+
+async def test_previous_report_keeps_exclusion_without_coverage(setup_ha, monkeypatch):
+    hass, url = await setup_ha(recorder=True)
+    meter, first = await _source(hass, monkeypatch, "fixture_grid", edited=True)
+    device, _ = await _source(hass, monkeypatch, "fixture_device")
+    entry = await _install(hass, {"energy": meter, "equipment": [device]})
+    assert (await _repair(hass, entry, meter, first, history_identity="unknown", history_range="custom",
+                          history_start=str(first), history_last_day=str(first)))["type"] == "create_entry"
+    original = await _done(hass, entry)
+    key = f"{original.epochs['energy']}:0"
+    assert original.history_status["sources"][key]["reason"] == "identity_limit"
+    assert (await _repair(hass, entry, device, first, history_identity="unknown"))["type"] == "create_entry"
+    runtime = await _done(hass, entry)
+    status = await _reliability(hass, url, entry, first, first+timedelta(days=2))
+    assert key not in status["sources"]
+    assert status["previous_sources"][key]["reason"] == "identity_limit"
+    assert "retained_first" not in status["previous_sources"][key]
+    assert await _kwh(hass, runtime, first, runtime.sources[device].scope) == 24
 
 
 @pytest.mark.parametrize("change", ["name", "icon"])
@@ -247,6 +271,89 @@ async def test_hourly_anomalies_are_not_synthetic_energy():
                                      (4, 3, 103), (6, 5, 105), (7, 6, 300), (8, 7, 301))]
     result = statistical_spans(rows, "kWh", 0, 9*HOUR, Decimal(20), 0, check_reset=True)
     assert [(span.start//HOUR, span.value) for span in result] == [(1, 1), (4, 1), (8, 1)]
+
+
+@pytest.mark.parametrize("event", ["first_current_import", "missed_edit_on_failed_unload"])
+async def test_current_recovery_pins_the_original_statistic_signature(setup_ha, monkeypatch, event):
+    hass, _ = await setup_ha(recorder=True)
+    device, first = await _source(hass, monkeypatch, "fixture_device")
+    start = dt_util.as_utc(dt_util.parse_datetime(f"{first}T00:00:00+00:00"))
+    registry = er.async_get(hass)
+    with monkeypatch.context() as age:
+        age.setattr(er, "utcnow", lambda: start-timedelta(days=2))
+        record = registry.async_get_or_create("sensor", "fixture", "fixture_grid")
+    object.__setattr__(record, "modified_at", record.created_at)
+    meter = record.entity_id
+    hass.states.async_set(meter, "5000", ENERGY)
+
+    async def statistics(day, rate):
+        begin = start+timedelta(days=(day-first).days)
+        async_import_statistics(hass, {
+            "has_sum": True, "mean_type": StatisticMeanType.NONE, "name": None, "source": "recorder",
+            "statistic_id": meter, "unit_of_measurement": "kWh", "unit_class": "energy",
+        }, [{"start": begin+timedelta(hours=h), "sum": rate*h, "state": 1000+rate*h} for h in range(-1, 24)])
+        await _flush_recorder(hass)
+
+    if event == "missed_edit_on_failed_unload":
+        await statistics(first, 1)
+    entry = await _install(hass, {"energy": meter, "equipment": [device]})
+    runtime = entry.runtime_data
+    if event == "first_current_import":
+        assert not runtime.recorder_history.get(str(runtime.epochs["energy"]))
+        await statistics(first, 1)
+    await hass.async_add_executor_job(runtime.finance.apply, {
+        "id": "test-history-rate",
+        "contract": {"effective": bounds(first, runtime.store.zone)[0], "regime": "base",
+                     "payload": {"supplier": "Barème synthétique", "monthly": "12", "prices": {"base": ".20"}}},
+    })
+
+    async def recover(entity, day):
+        zone = runtime.store.zone
+        await runtime._recover_window(get_instance(hass), runtime.sources[entity], day, zone, False, False,
+                                      until=bounds(day, zone)[1])
+
+    persisted_before_publish = []
+    import_day = runtime.store.import_day
+
+    def require_signature(epoch, day, origin, spans, *args, **kwargs):
+        if epoch == runtime.epochs["energy"] and day == first and origin == "statistics":
+            saved, _ = runtime.store.recorder_history((epoch,))
+            assert saved[str(epoch)]["series"][1] == "kWh"
+            persisted_before_publish.append(saved[str(epoch)]["series"])
+        return import_day(epoch, day, origin, spans, *args, **kwargs)
+
+    with monkeypatch.context() as publication:
+        publication.setattr(runtime.store, "import_day", require_signature)
+        await recover(meter, first)
+    assert len(persisted_before_publish) == 1
+    old_bill = await hass.async_add_executor_job(runtime.finance.history, runtime.scope, first, first+timedelta(days=1))
+    old_day = await hass.async_add_executor_job(runtime.store.day, first, runtime.scope)
+    assert Decimal(old_day["total"]["value"]) == 24
+    assert old_bill["days"][0]["justified_energy"] == Fraction(24, 5)
+    if event == "missed_edit_on_failed_unload":
+        async def refuse(target, platforms):
+            assert target is entry and runtime.stopping.is_set() and not runtime.unsub
+            with monkeypatch.context() as edit:
+                edit.setattr(er, "utcnow", lambda: start+timedelta(hours=12))
+                registry.async_update_entity(meter, name="Edited during unload")
+            await hass.async_block_till_done()
+            return False
+
+        with monkeypatch.context() as unload:
+            unload.setattr(hass.config_entries, "async_unload_platforms", refuse)
+            assert not await hass.config_entries.async_reload(entry.entry_id)
+        assert entry.runtime_data is runtime and not runtime.stopping.is_set()
+    async_update_statistics_metadata(hass, meter, new_statistic_id="sensor.detached_history")
+    await _flush_recorder(hass)
+    later = first+timedelta(days=2)
+    await statistics(later, 2)
+    await recover(meter, later)
+    await recover(device, later)
+    assert await _kwh(hass, runtime, later) is None
+    assert await _kwh(hass, runtime, later, runtime.sources[device].scope) == 24
+    assert await hass.async_add_executor_job(runtime.store.day, first, runtime.scope) == old_day
+    assert await hass.async_add_executor_job(runtime.finance.history, runtime.scope,
+                                             first, first+timedelta(days=1)) == old_bill
 
 
 @pytest.mark.parametrize("bounded", [False, True])

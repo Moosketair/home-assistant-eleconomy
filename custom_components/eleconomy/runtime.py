@@ -236,12 +236,17 @@ class Runtime:
         tracked = self.sources if self.store.mode != "enedis" else {}
         for entity, source in tracked.items():
             epoch = str(self.epochs[source.role])
-            if (prior := self.recorder_history.get(epoch)) and (
-                entity in self.invalid or
-                tuple(prior["binding"]) != recorder_identity_binding(self.hass, source)
-            ):
+            if (prior := self.recorder_history.get(epoch)) is None:
+                continue
+            binding = recorder_identity_binding(self.hass, source)
+            if entity in self.invalid or binding is None or list(binding[:2]) != prior["binding"][:2]:
                 self.recorder_history.pop(epoch)
                 self.recorder_history_dirty = True
+            elif list(binding) != prior["binding"]:
+                # We were not watching during the failed unload or cut.
+                # Tighten time, but never forget the series of this epoch.
+                self._set_recorder_history(epoch, {**prior, "binding": list(binding), "since": binding[2],
+                                                   "kind": "registry_boundary"})
         self.unsub = [
             *listeners,
             async_track_state_change_event(self.hass, tracked, self._capture),
@@ -335,6 +340,24 @@ class Runtime:
             self.recorder_history[key] = row
             self.recorder_history_dirty = True
             self.wake.set()
+
+    async def pin_recorder_window(self, source, binding, signature):
+        """Persist the identity of the first statistical read before its publication."""
+        if signature is None:
+            return True
+        prior = self.recorder_history.get(str(self.epochs[source.role]))
+        if prior:
+            if (prior["binding"] != list(binding) or prior.get("series_changed")
+                    or prior["series"] != signature):
+                if prior["series"] != signature:
+                    self.mark_recorder_series_changed(source, binding)
+                return False
+        else:
+            self.remember_recorder(source, binding, signature, binding[2], "registry_boundary")
+        # A concurrent worker may already be flushing this snapshot. Wait for
+        # it even if that worker has cleared the dirty flag.
+        await self.persist_recorder_history()
+        return True
 
     async def persist_recorder_history(self):
         async with self._recorder_history_lock:
@@ -616,8 +639,10 @@ class Runtime:
                     self.mark_recorder_series_changed(source, binding)
                 return
             if (self.stopping.is_set() or entity in self.invalid
-                    or recorder_identity_since(self.hass, source) != registered
+                    or recorder_identity_binding(self.hass, source) != binding
                     or self.replacement_since(source) != replacement):
+                return
+            if results and not await self.pin_recorder_window(source, binding, getattr(results, "signature", None)):
                 return
             for origin, spans in results.items():
                 changed = await self.commit_history(

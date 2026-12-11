@@ -222,10 +222,11 @@ async def replay(runtime, request):
             now = runtime.now()
             if instance is None or role not in fences or not admitted(role):
                 return {}, "excluded", generation
-            if runtime.recorder_history.get(str(runtime.epochs[role]), {}).get("series_changed"):
+            prior = runtime.recorder_history.get(str(runtime.epochs[role]))
+            if prior and prior.get("series_changed"):
                 return {}, "excluded", generation
             raw = not instance.auto_purge or (now-day_start) <= (instance.keep_days+1)*86_400_000_000
-            expected = expected_series[role]
+            expected = prior["series"] if prior else expected_series[role]
             try:
                 options = {"expected_series": expected} if expected is not None else {}
                 result = await instance.async_add_executor_job(
@@ -235,6 +236,10 @@ async def replay(runtime, request):
                 if err.present and admitted(role):
                     runtime.mark_recorder_series_changed(source, bindings[role])
                     reports[role]["reason"] = "identity_changed"
+                return {}, "excluded", generation
+            if not admitted(role) or runtime.recorder_generation(source.entity) != generation:
+                return {}, "excluded", generation
+            if result and not await runtime.pin_recorder_window(source, bindings[role], getattr(result, "signature", None)):
                 return {}, "excluded", generation
             if not admitted(role) or runtime.recorder_generation(source.entity) != generation:
                 return {}, "excluded", generation

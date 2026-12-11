@@ -502,15 +502,15 @@ class HAStore(Store):
             return {}
         output = {}
         with self._tx() as db:
-            for binding, reports, support in db.execute(
+            for binding, reports, support, end in db.execute(
                 """SELECT json_extract(progress,'$.parameters.epochs'),
                           json_extract(progress,'$.source_reports'),
-                          json_extract(progress,'$.report_by_source')
+                          coalesce(json_extract(progress,'$.report_by_source'),'{}'),
+                          json_extract(progress,'$.parameters.request.end')
                    FROM jobs
                    WHERE id<>? AND json_extract(progress,'$.parameters.kind')='recorder'
                      AND json_extract(progress,'$.status') IN ('success','partial') AND
-                         json_type(progress,'$.source_reports')='object' AND
-                         json_type(progress,'$.report_by_source')='object'""", (request["id"],)
+                         json_type(progress,'$.source_reports')='object'""", (request["id"],)
             ):
                 bindings, details, stats = map(json.loads, (binding, reports, support))
                 for role in others & details.keys():
@@ -518,11 +518,11 @@ class HAStore(Store):
                         continue
                     metrics = stats.get(role, {})
                     key = f"{epochs[role]}:0"
-                    # Preserve a report with actual retained support. Pick the
-                    # most recent covered interval, not an arbitrary job UUID.
-                    rank = (metrics.get("retained_last", ""), metrics.get("last", ""),
+                    # Prefer the last retained interval; absent support, keep
+                    # the earlier attempt and its reason rather than a blank.
+                    rank = (metrics.get("retained_last", ""), metrics.get("last", end or ""),
                             metrics.get("complete_days", 0), metrics.get("partial_days", 0))
-                    if rank[0] and (key not in output or rank > output[key][0]):
+                    if key not in output or rank > output[key][0]:
                         output[key] = rank, recorder_report(details[role], metrics)
         return {key: row for key, (_, row) in output.items()}
 
