@@ -134,14 +134,10 @@ async def test_native_history_resumes_and_keeps_real_hourly_units(setup_ha, monk
 
 
 async def test_history_preview_dates_follow_ha_local_midnight(setup_ha, monkeypatch):
-    from homeassistant.components.recorder import statistics
-
     hass, _ = await setup_ha(zone="Europe/Paris")
     entity = "sensor.local_midnight"
-    latest = dt_util.parse_datetime("2026-12-05T23:00:00+00:00").timestamp()
-    monkeypatch.setattr(statistics, "get_metadata", lambda *args, **kwargs: {})
-    monkeypatch.setattr(history, "statistics_unit", lambda *_: "kWh")
-    monkeypatch.setattr(statistics, "get_last_statistics", lambda *_: {entity: [{"start": latest, "sum": 10}]})
+    latest = round(dt_util.parse_datetime("2026-12-05T23:00:00+00:00").timestamp() * 1_000_000)
+    monkeypatch.setattr(history, "_series", lambda *_: {entity: ("eligible", [1, "kWh"], latest)})
     found = await hass.async_add_executor_job(history._inspect, hass, {entity: 0})
     assert found == {entity: "2026-12-06"}
 

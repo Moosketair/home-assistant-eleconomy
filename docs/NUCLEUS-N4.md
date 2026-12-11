@@ -100,6 +100,19 @@ local restent distincts.
   restent indépendants ; aucune conversion VA→W ni reconstruction HP/HC à partir
   d’un écart d’énergie n’est tentée.
 
+### Cohérence de la lecture Recorder (5.1.A.C)
+
+Les API publiques examinées ne renvoient pas l’ID natif effectivement lu avec
+l’unité et les valeurs horaires. L’adaptateur Recorder isole donc une jointure
+ORM bornée en lecture seule, sans cache de métadonnées : une substitution de
+nom ne peut plus faire passer les valeurs de B pour celles de A. La signature
+est vérifiée avant publication ; les protections d’époque, de registre, de
+génération, de remplacement et de validation du curseur restent en place.
+Cette signature ne prouve ni la continuité physique ni l’absence d’une
+suppression suivie d’un réimport. Une incompatibilité de l’adaptateur bloque la
+reprise statistique sans repli vers une lecture dissociée. Voir
+[Historique Home Assistant](HISTORY.md).
+
 ## Paquet installé
 
 Un seul parcours financier : les vues lisent le bilan durable, `valuation.value`

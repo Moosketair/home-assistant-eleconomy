@@ -61,7 +61,7 @@ async def setup_ha(tmp_path):
     loop = asyncio.get_running_loop()
     watchdog = loop.call_later(20, describe_pending_tasks, loop)
 
-    async def factory(*, recorder=False, history=False, browser=False, energy=False, restart_from=None,
+    async def factory(*, recorder=False, recorder_url=None, history=False, browser=False, energy=False, restart_from=None,
                       after_stop=None, zone="UTC", package=SOURCE, fixture_dir=None):
         if restart_from is None:
             config_dir = fixture_dir or tmp_path / f"ha-{len(instances)}"
@@ -89,6 +89,8 @@ async def setup_ha(tmp_path):
         }
         if recorder:
             config["recorder"] = {"commit_interval": 0, "auto_purge": False}
+            if recorder_url:
+                config["recorder"]["db_url"] = recorder_url
         if history:
             config["history"] = {}
         if energy:

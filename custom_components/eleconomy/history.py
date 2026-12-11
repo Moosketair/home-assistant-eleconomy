@@ -13,7 +13,7 @@ from homeassistant.helpers import selector
 
 from .engine.model import bounds, day_at
 from .engine.tariffs import date_value
-from .recorder_port import statistics_unit
+from .recorder_statistics import inventory
 from .review import _name
 from .sources import recorder_identity_binding, recorder_identity_since
 
@@ -64,28 +64,12 @@ def repair_schema(choices, entities):
 
 
 def _series(hass, entities):
-    from homeassistant.components.recorder.statistics import get_last_statistics, get_metadata
-
-    meta = get_metadata(hass, statistic_ids=set(entities))
-    result = {}
-    for entity in entities:
-        unit = statistics_unit(meta, entity)
-        if unit is None:
-            result[entity] = ("unsupported_statistics" if entity in meta else "no_history", None, None)
-            continue
-        rows = get_last_statistics(hass, 1, entity, False, {"sum"}).get(entity, ())
-        signature = [meta[entity][0], unit]
-        result[entity] = ("eligible", signature, round(rows[0]["start"] * 1_000_000)) if rows else (
-            "no_history", signature, None)
-    return result
+    found = inventory(hass, entities, latest=True)
+    return {entity: found.get(entity, ("no_history", None, None)) for entity in entities}
 
 
 def series_signatures(hass, entities):
-    from homeassistant.components.recorder.statistics import get_metadata
-
-    meta = get_metadata(hass, statistic_ids=set(entities))
-    return {entity: [meta[entity][0], unit] for entity in entities
-            if (unit := statistics_unit(meta, entity)) is not None}
+    return inventory(hass, entities)
 
 
 def repair_candidates(runtime):
@@ -168,18 +152,9 @@ def matches_history(proof, source, epoch, binding, signature):
 
 
 def _inspect(hass, identities):
-    from homeassistant.components.recorder.statistics import get_last_statistics, get_metadata
-
-    meta = get_metadata(hass, statistic_ids=set(identities))
     zone = ZoneInfo(hass.config.time_zone)
-    result = {}
-    for entity in identities:
-        if statistics_unit(meta, entity) is None:
-            continue
-        rows = get_last_statistics(hass, 1, entity, False, {"sum"}).get(entity, ())
-        if rows and rows[0].get("sum") is not None:
-            result[entity] = day_at(round(rows[0]["start"] * 1_000_000), zone).isoformat()
-    return result
+    return {entity: day_at(latest, zone).isoformat()
+            for entity, (_, _, latest) in _series(hass, tuple(identities)).items() if latest is not None}
 
 
 async def history_preview(hass, sources):

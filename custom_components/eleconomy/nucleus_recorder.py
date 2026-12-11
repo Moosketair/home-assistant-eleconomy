@@ -11,6 +11,7 @@ from .history import _continuity, _series, matches_history, series_signatures
 from .nucleus.imports import Imports, TERMINAL, recorder_report
 from .nucleus.store import Stale
 from .recorder_port import SeriesChanged, fetch
+from .recorder_statistics import RecorderStatisticsUnavailable
 from .sources import recorder_identity_binding
 
 _LOGGER = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ async def prepare_history(runtime):
                 runtime.mark_recorder_series_changed(source, binding)
             continue
         recovered = []
-        for params, report in (legacy if prior is None else ()):
+        for params, report in legacy:
             if (params.get("epochs", {}).get(role) != epoch
                     or report.get(role, {}).get("identity_proof") != "administrator"):
                 continue
@@ -76,6 +77,8 @@ async def prepare_history(runtime):
                 runtime.mark_recorder_series_changed(source, binding)
         elif signature is not None:
             runtime.remember_recorder(source, binding, signature, binding[2], "registry_boundary")
+
+
 async def replay(runtime, request):
     from homeassistant.components.recorder import get_instance
 
@@ -134,8 +137,12 @@ async def replay(runtime, request):
             instance = get_instance(hass)
         except KeyError:
             instance = None
-        recorded = (await instance.async_add_executor_job(_series, hass, tuple(s.entity for s in sources.values()))
-                    if instance is not None and sources else {})
+        try:
+            recorded = (await instance.async_add_executor_job(_series, hass, tuple(s.entity for s in sources.values()))
+                        if instance is not None and sources else {})
+        except RecorderStatisticsUnavailable:
+            reports.update((role, {"role": role, "reason": "unsupported_statistics"}) for role in sources)
+            raise
         bindings = {r: recorder_identity_binding(hass, s) for r, s in sources.items()}
         fences = {}
         expected_series = {}
@@ -235,8 +242,11 @@ async def replay(runtime, request):
             except SeriesChanged as err:
                 if err.present and admitted(role):
                     runtime.mark_recorder_series_changed(source, bindings[role])
-                    reports[role]["reason"] = "identity_changed"
+                reports[role]["reason"] = "identity_changed" if err.present else "no_history"
                 return {}, "excluded", generation
+            except RecorderStatisticsUnavailable:
+                reports[role]["reason"] = "unsupported_statistics"
+                raise
             if not admitted(role) or runtime.recorder_generation(source.entity) != generation:
                 return {}, "excluded", generation
             if result and not await runtime.pin_recorder_window(source, bindings[role], getattr(result, "signature", None)):
@@ -318,6 +328,8 @@ async def replay(runtime, request):
             await publish_status()
     except (OSError, sqlite3.Error, ValueError, asyncio.CancelledError) as err:
         if valid():
+            if isinstance(err, RecorderStatisticsUnavailable):
+                runtime.recorder_failed = True
             if not isinstance(err, asyncio.CancelledError):
                 _LOGGER.warning("Eleconomy Recorder recovery interrupted (%s)", getattr(err, "sqlite_errorname", type(err).__name__))
             try:

@@ -4,6 +4,7 @@ from datetime import UTC
 from decimal import Decimal
 
 from .engine.model import HOUR, Span, advance, bounds, instant, number, stamp
+from .recorder_statistics import hourly_statistics
 from .sources import reading
 
 MAX_STATES = 25_000  # per source per civil day; discard the whole overflowing snapshot
@@ -97,15 +98,6 @@ def state_spans(states, source, policy, start, end, runs):
             yield span
 
 
-def statistics_unit(meta, entity):
-    info = meta.get(entity, (None, {}))[1]
-    unit = info.get("unit_of_measurement")
-    if (info.get("source") == "recorder" and info.get("has_sum")
-            and info.get("unit_class") in ("energy", None) and unit in ("Wh", "kWh", "MWh")):
-        return unit
-    return None
-
-
 def statistical_spans(rows, unit, start, end, max_kw: Decimal, since: int, *, check_reset=False):
     previous = None
     scale = {"Wh": Decimal("0.001"), "kWh": Decimal(1), "MWh": Decimal(1000)}[unit]
@@ -132,9 +124,8 @@ def statistical_spans(rows, unit, start, end, max_kw: Decimal, since: int, *, ch
 
 
 def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False, *, until=None, expected_series=None):
-    """Runs on Recorder's executor. Never accesses SQL tables or writes HA history."""
+    """Runs on Recorder's executor. Never writes HA history."""
     from homeassistant.components.recorder.history import get_significant_states
-    from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
     from homeassistant.components.recorder import get_instance
 
     start, end = bounds(day, zone, 6 if tariff else 0)
@@ -173,20 +164,12 @@ def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False, *, unt
         if spans:
             results["recorder"] = spans
     if source.kind == "energy":
-        ids = {source.entity}
-        meta = get_metadata(hass, statistic_ids=ids)
-        unit = statistics_unit(meta, source.entity)
-        if expected_series is not None and (unit is None or [meta[source.entity][0], unit] != expected_series):
-            raise SeriesChanged(present=source.entity in meta)
-        if unit is not None:
-            stats = statistics_during_period(
-                hass, instant(start - HOUR), instant(end), ids, "hour", {"energy": unit}, {"sum", "state", "last_reset"},
-            ).get(source.entity, ())
-            current = get_metadata(hass, statistic_ids=ids)
-            if statistics_unit(current, source.entity) != unit or current[source.entity][0] != meta[source.entity][0]:
-                raise SeriesChanged(present=source.entity in current)
-            results.signature = [meta[source.entity][0], unit]
-            spans = tuple(statistical_spans(stats, unit, start, end, policy.max_kw, since, check_reset=True))
+        present, signature, stats = hourly_statistics(hass, source.entity, start-HOUR, end)
+        if expected_series is not None and signature != expected_series:
+            raise SeriesChanged(present=present)
+        if signature:
+            results.signature = signature
+            spans = tuple(statistical_spans(stats, signature[1], start, end, policy.max_kw, since, check_reset=True))
             if spans:
                 results["statistics"] = spans
     return results
