@@ -333,14 +333,16 @@ try {
     await verifying.waitFor();
     assert.equal(await verifying.getAttribute("value"), "99");
     await panel.getByText(/Import Home Assistant.*En cours/).waitFor();
-    const observed = await c.request.post(`${url}/api/events/eleconomy_test_onboarding_import_visible`, {
-      headers: {Authorization: `Bearer ${admin.access_token}`}, data: {},
-    });
-    assert.ok(observed.ok());
+    // Use the already-authenticated HA connection; no credentials in a test request.
+    await panel.evaluate(el => el.hass.callWS({
+      type: "fire_event", event_type: "eleconomy_test_onboarding_import_visible",
+    })).catch(() => { throw new Error("Could not signal Recorder verification in the test fixture"); });
     await panel.getByText(/Import Home Assistant.*Terminé/).waitFor();
+    const partial = panel.getByText(/Import Home Assistant:\s*Terminé avec des données partielles/);
+    await partial.waitFor();
     await capture("10-resultat-import-recorder");
     await p.reload();
-    await panel.getByText(/Import Home Assistant.*Terminé/).waitFor();
+    await partial.waitFor();
   }
   await p.goto(`${url}/config/integrations/integration/eleconomy`);
   const installed = p.locator("ha-config-integration-page");

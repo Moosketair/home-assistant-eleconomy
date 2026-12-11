@@ -342,6 +342,7 @@ async def test_native_onboarding_browser(setup_ha, language, monkeypatch):
         from custom_components.eleconomy.runtime import Runtime
 
         commit_history = Runtime.commit_history
+        notify = Runtime.notify
 
         async def verify_after_browser_reads(runtime, operation, *args):
             if getattr(getattr(operation, "func", None), "__func__", None) is Imports.verify:
@@ -354,7 +355,15 @@ async def test_native_onboarding_browser(setup_ha, language, monkeypatch):
         def browser_saw_progress(_event):
             release_verification.set()
 
+        @callback
+        def notify_without_days(runtime, kind, **metadata):
+            # Isolate the last import notification: an earlier days refresh
+            # must not serve a terminal result after the verification gate opens.
+            if kind != "days":
+                notify(runtime, kind, **metadata)
+
         monkeypatch.setattr(Runtime, "commit_history", verify_after_browser_reads)
+        monkeypatch.setattr(Runtime, "notify", notify_without_days)
         unsubscribe = hass.bus.async_listen("eleconomy_test_onboarding_import_visible", browser_saw_progress)
     script = Path(__file__).parents[1] / "frontend/test/ha-onboarding.mjs"
     proc = await asyncio.create_subprocess_exec("node", str(script), stdin=asyncio.subprocess.PIPE,
@@ -397,14 +406,14 @@ async def test_native_onboarding_browser(setup_ha, language, monkeypatch):
         status = entry.runtime_data.history_status
         assert before_verification["status"] == "active" and before_verification["phase"] == "costs"
         assert before_verification["cursor"] == before_verification["total"] > 0
-        assert status["id"] == before_verification["id"] and status["status"] in ("success", "partial")
+        assert status["id"] == before_verification["id"] and status["status"] == "partial"
         assert (status["phase"], status["percent"]) == ("final", 100)
         assert status["covered"] > 0 and status["still_published"] > 0
         # The tariff starts today; earlier Recorder readings must stay unpriced.
         durable = await hass.async_add_executor_job(Imports(entry.runtime_data.store).status, status["id"])
         assert (durable["status"], durable["phase"], durable["still_published"]) == (
             status["status"], "final", status["still_published"])
-        assert durable["days_with_unpriced"] > 0
+        assert durable["days_with_unpriced"] > 0 and durable["days_with_cost"] == 0
     else:
         assert payload["monthly"] is None and payload["annual"] == "246"
     assert payload.get("hc") == ("22:00-06:00,13:00-15:00" if language == "fr" else None)
