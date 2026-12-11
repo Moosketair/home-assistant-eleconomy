@@ -18,7 +18,7 @@ from aiohttp import ClientSession
 from homeassistant.auth.const import GROUP_ID_ADMIN
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import (
-    StatisticMeanType, async_import_statistics, async_update_statistics_metadata, get_metadata,
+    StatisticMeanType, async_import_statistics, async_update_statistics_metadata, get_last_statistics, get_metadata,
 )
 from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
@@ -29,7 +29,7 @@ from sqlalchemy.engine import URL
 from custom_components.eleconomy import recorder_port, recorder_statistics
 from custom_components.eleconomy.engine.model import HOUR, bounds, stamp
 from tests.test_beta4_ha import _flush_recorder, _repair
-from tests.test_ha import command, setup_ha, token
+from tests.test_ha import ENERGY, command, setup_ha, token
 from tests.test_history_51a import _done, _install, _source
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.ha]
@@ -82,9 +82,9 @@ async def _seed(hass, entity, day, slope, unit="kWh", unit_class="energy"):
     await _flush_recorder(hass)
 
 
-async def _repair_day(hass, entry, entity, day):
+async def _repair_day(hass, entry, entity, day, *, last=None):
     result = await _repair(hass, entry, entity, day, history_identity="unknown", history_range="custom",
-                           history_start=str(day), history_last_day=str(day))
+                           history_start=str(day), history_last_day=str(last or day))
     assert result["type"] == "create_entry", result
 
 
@@ -288,3 +288,77 @@ async def test_incompatible_projection_interrupts_without_fallback(setup_ha, mon
     resumed = await _done(hass, entry)
     assert resumed.history_request == request and resumed.history_status["cursor"] == 1
     assert not resumed.recorder_failed and await _snapshot(hass, resumed, day) == before
+
+
+async def test_failure_after_a_committed_day(setup_ha, monkeypatch, recorder_url):
+    hass, _ = await setup_ha(recorder=True, recorder_url=recorder_url)
+    entity, day = await _source(hass, monkeypatch, "lab_published")
+    next_day = day+timedelta(days=1)
+    entry = await _install(hass, {"energy": entity})
+    lo, hi = bounds(next_day, entry.runtime_data.store.zone)
+    reader = recorder_port.hourly_statistics
+    read = hass.async_add_executor_job
+
+    def fail(core, sensor, lower, upper):
+        if (sensor, lower, upper) == (entity, lo-HOUR, hi):
+            return recorder_statistics._query(core, lambda select, *_: select(column("missing_recorder_field")))
+        return reader(core, sensor, lower, upper)
+
+    with monkeypatch.context() as adapter:
+        adapter.setattr(recorder_port, "hourly_statistics", fail)
+        await _repair_day(hass, entry, entity, day, last=next_day)
+        await hass.async_block_till_done()
+        current = entry.runtime_data
+        await asyncio.wait_for(asyncio.shield(current.history_task), 15)
+        assert current.recorder_failed and current.history_status["status"] == "interrupted"
+        assert current.history_status["cursor"] == 1
+        report = current.history_status["sources"][f"{current.epochs['energy']}:0"]
+        row = await read(current.store.day, day, current.scope)
+        assert Decimal(row["total"]["value"]) == 24 and row["revision"] == 1
+        assert report["reason"] == "unsupported_statistics" and report["retained_first"] == str(day)
+        assert await read(current.store.day, next_day, current.scope) is None
+    assert await hass.config_entries.async_reload(entry.entry_id)
+    resumed = await _done(hass, entry)
+    assert not resumed.recorder_failed
+    assert resumed.history_request == current.history_request and resumed.history_status["cursor"] == 2
+    assert await read(resumed.store.day, day, resumed.scope) == row
+    second_day = await read(resumed.store.day, next_day, resumed.scope)
+    assert Decimal(second_day["total"]["value"]) == 24 and second_day["revision"] == 1
+
+
+@pytest.mark.parametrize("with_sums", [True, False])
+async def test_attestation_with_a_null_latest_sum(setup_ha, monkeypatch, recorder_url, with_sums):
+    hass, _ = await setup_ha(recorder=True, recorder_url=recorder_url)
+    latest = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    registry = er.async_get(hass)
+    if with_sums:
+        entity, day = await _source(hass, monkeypatch, "lab_latest_null", edited=True)
+    else:
+        day = latest.date()-timedelta(days=7)
+        with monkeypatch.context() as clock:
+            clock.setattr(er, "utcnow", lambda: latest-timedelta(days=9))
+            entity = registry.async_get_or_create("sensor", "fixture", "lab_only_null").entity_id
+        hass.states.async_set(entity, "5000", ENERGY)
+        registry.async_update_entity(entity, name="Synthetic display label")
+    record = registry.async_get(entity)
+    assert record.created_at < record.modified_at
+    async_import_statistics(hass, {
+        "has_sum": True, "mean_type": StatisticMeanType.NONE, "name": None, "source": "recorder",
+        "statistic_id": entity, "unit_of_measurement": "kWh", "unit_class": "energy",
+    }, [{"start": latest, "state": 1300}])  # Missing sum becomes SQL NULL.
+    await _flush_recorder(hass)
+    instance = get_instance(hass)
+    rows = await instance.async_add_executor_job(get_last_statistics, hass, 1, entity, False, {"sum"})
+    assert rows[entity][0]["sum"] is None and rows[entity][0]["start"] == latest.timestamp()
+
+    entry = await _install(hass, {"energy": entity})
+    reply = await _repair(hass, entry, entity, day, history_range="custom", history_start=str(day),
+                          history_last_day=str(day))
+    if not with_sums:
+        assert reply.get("errors") == {"base": "invalid_history_repair"}
+        return
+    assert reply["type"] == "create_entry", reply.get("errors")
+    runtime = await _done(hass, entry)
+    report = runtime.history_status["sources"][f"{runtime.epochs['energy']}:0"]
+    row = await hass.async_add_executor_job(runtime.store.day, day, runtime.scope)
+    assert report["identity_proof"] == "administrator" and Decimal(row["total"]["value"]) == 23

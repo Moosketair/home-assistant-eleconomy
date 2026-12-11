@@ -11,7 +11,7 @@ def _query(hass, statement):
     # Keep HA's private models and SQLAlchemy local to this optional adapter.
     # Never fall back to another reader if the projection is not available.
     try:
-        from sqlalchemy import case, select
+        from sqlalchemy import select
         from sqlalchemy.exc import SQLAlchemyError
         from homeassistant.components.recorder.db_schema import Statistics, StatisticsMeta
         from homeassistant.helpers.recorder import session_scope
@@ -19,7 +19,7 @@ def _query(hass, statement):
         raise RecorderStatisticsUnavailable("Recorder statistics models unavailable") from None
 
     try:
-        query = statement(select, case, Statistics, StatisticsMeta)
+        query = statement(select, Statistics, StatisticsMeta)
         with session_scope(hass=hass, read_only=True) as session, session.no_autoflush:
             try:
                 return session.execute(query).all()
@@ -43,12 +43,13 @@ def inventory(hass, entities, *, latest=False):
     if not entities:
         return {}
 
-    def statement(select, case, stats, meta):
+    def statement(select, stats, meta):
         query = select(meta.statistic_id, meta.id, meta.source, meta.has_sum, meta.unit_class,
                        meta.unit_of_measurement).where(meta.statistic_id.in_(entities))
         if latest:
-            last = (select(case((stats.sum.is_not(None), stats.start_ts)))
-                    .where(stats.metadata_id == meta.id, stats.start_ts.is_not(None))
+            # A later row without a sum must not hide an older usable series.
+            last = (select(stats.start_ts)
+                    .where(stats.metadata_id == meta.id, stats.start_ts.is_not(None), stats.sum.is_not(None))
                     .order_by(stats.start_ts.desc()).limit(1))
             query = query.add_columns(last.scalar_subquery())
         return query
@@ -72,7 +73,7 @@ def hourly_statistics(hass, entity, start, end):
     if not 0 < hours <= 49:
         raise RecorderStatisticsUnavailable("Invalid Recorder hourly window")
 
-    def statement(select, _case, stats, meta):
+    def statement(select, stats, meta):
         return (select(meta.id, meta.source, meta.has_sum, meta.unit_class, meta.unit_of_measurement,
                        stats.start_ts, stats.sum, stats.state, stats.last_reset_ts)
                 .outerjoin(stats, (stats.metadata_id == meta.id)

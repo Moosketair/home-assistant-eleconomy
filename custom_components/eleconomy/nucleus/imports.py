@@ -15,7 +15,9 @@ PHASES = ("verify", "recover", "validate", "publish", "costs", "final")
 
 def recorder_report(details, stats):
     row = {**details, **stats}
-    if stats.get("retained_first") and row["reason"] not in ("identity_changed", "identity_limit"):
+    if stats.get("retained_first") and row["reason"] not in (
+        "identity_changed", "identity_limit", "unsupported_statistics",
+    ):
         row["reason"] = "partial" if stats["partial_days"] or stats["missing_days"] else "imported"
     return row
 
