@@ -129,7 +129,7 @@ def catalogue_snapshot(path):
             raise ValueError("Legacy storage changed; stop beta.4 before retrying")
 
 
-def recover(path, config, meter, zone):
+def recover(path, config, meter, zone, *, latest_only=False):
     """Extract editable business data and read only the metadata needed to check guards."""
     remote = config.get("remote") if config.get("mode") != "local" else None
     with catalogue_snapshot(path) as old:
@@ -202,18 +202,33 @@ def recover(path, config, meter, zone):
                                 {scope: sorted(ids) for scope, ids in mapping.items()} == json.loads(binding))
 
         continuity, continuity_lost = {}, False
+        admitted = {} if latest_only else _admitted_history(old)
         for src in config["sources"]:
             role = src["role"]
             epoch, payload, suspended, _ = epochs.get(role, (None, None, None, None))
             proof = request.get("continuity", {}).get(role)
-            if not proof:
+            if proof:
+                saved = setting(f"history_continuity:{epoch}:{request.get('id')}")
+                if (payload == src and suspended is None and proof.get("epoch") == epoch
+                        and saved and json.loads(saved) == proof):
+                    continuity[role] = {k: proof[k] for k in ("entity", "binding", "series", "since")}
+                else:
+                    continuity_lost = True
+            if latest_only or payload != src or suspended is not None or src["kind"] != "energy":
                 continue
-            saved = setting(f"history_continuity:{epoch}:{request.get('id')}")
-            if (payload == src and suspended is None and proof.get("epoch") == epoch
-                    and saved and json.loads(saved) == proof):
-                continuity[role] = {k: proof[k] for k in ("entity", "binding", "series", "since")}
-            else:
+            candidates = [p for p in admitted.get(epoch, ()) if _admitted_continuity(p, src, epoch)]
+            if role in continuity:
+                # Another request can extend the *same* attested interval, not
+                # supply authority for a different registry revision or series.
+                current = continuity[role]
+                candidates = [p for p in candidates if all(p[k] == current[k] for k in ("binding", "series"))]
+            elif candidates and any((p["binding"], p["series"]) !=
+                                    (candidates[0]["binding"], candidates[0]["series"]) for p in candidates):
                 continuity_lost = True
+                continue
+            if candidates:
+                accepted = min(candidates, key=lambda p: p["since"])
+                continuity[role] = {k: accepted[k] for k in ("entity", "binding", "series", "since")}
 
         cooldown = {}
         same_gateway = False
@@ -241,11 +256,57 @@ def recover(path, config, meter, zone):
     return rows, restrictions, replacements, graph_ok, continuity, continuity_lost, cooldown, binding
 
 
+def _admitted_continuity(proof, src, epoch):
+    if not isinstance(proof, dict) or proof.get("epoch") != epoch or proof.get("entity") != src["entity"]:
+        return False
+    binding, series, since = (proof.get(k) for k in ("binding", "series", "since"))
+    return (isinstance(binding, list) and len(binding) == 3 and binding[0] == src["identity"]
+            and all(type(t) is int for t in (*binding[1:], since)) and 0 < binding[1] <= since < binding[2]
+            and isinstance(series, list) and len(series) == 2 and type(series[0]) is int and series[0] > 0
+            and series[1] in ("Wh", "kWh", "MWh"))
+
+
+def _admitted_history(old):
+    admitted = {}
+    for key, raw in old.execute("SELECT key,value FROM settings WHERE key GLOB 'history_continuity:[0-9]*:*'"):
+        _, epoch, job = key.split(":", 2)
+        if epoch.isdecimal() and job:
+            admitted.setdefault(int(epoch), []).append(json.loads(raw))
+    return admitted
+
+
+def admitted_after_transition(path, candidates):
+    """Read only attestations on matching active v10 roles, never old energy."""
+    with catalogue_snapshot(path) as old:
+        admitted = _admitted_history(old)
+        result = {}
+        for role, epoch, raw in old.execute("SELECT role,id,source FROM epochs WHERE closed IS NULL "
+                                            "AND suspended IS NULL"):
+            if (candidate := candidates.get(role)) is None:
+                continue
+            src, binding, signature = candidate
+            if json.loads(raw) != src:
+                continue
+            matches = [p for p in admitted.get(epoch, ()) if _admitted_continuity(p, src, epoch)
+                       and p["binding"] == list(binding) and p["series"] == signature]
+            if matches:
+                result[role] = min(p["since"] for p in matches)
+    return result
+
+
 def initialize(store, path, config, meter, request):
     """Commit parameters and the receipt in the same initial SQLite transaction."""
     recovered = recover(path, config, meter, store.zone.key)
     rows, restrictions, replacements, graph_ok, continuity, lost, cooldown, binding = recovered
     receipt = sha256(dump([config, recovered]).encode()).hexdigest()
+
+    def matching_receipt(saved):
+        if saved == receipt:
+            return True
+        # A beta.5 activation may already have published SQLite (and its
+        # Recorder plan) before HA persisted the config entry marker.
+        legacy = recover(path, config, meter, store.zone.key, latest_only=True)
+        return saved == sha256(dump([config, legacy]).encode()).hexdigest()
 
     # Store publishes a complete file by linking it before unlinking the
     # staging name. A stopped process can leave both names to the same inode.
@@ -264,7 +325,7 @@ def initialize(store, path, config, meter, request):
                 with store._owner_connection() as db:
                     saved = store._get(db, "v10_reconstruction") or {}
                     if (db.execute("PRAGMA application_id").fetchone()[0] == store.application_id
-                            and store._get(db, "owner") == store.entry_id and saved.get("receipt") == receipt):
+                            and store._get(db, "owner") == store.entry_id and matching_receipt(saved.get("receipt"))):
                         candidate.unlink()
                 break
 
@@ -315,8 +376,13 @@ def initialize(store, path, config, meter, request):
         store.transition_seed = None
     with store.transaction(write=False) as db:
         saved = store._get(db, "v10_reconstruction")
-        if saved["receipt"] != receipt:
+        if not matching_receipt(saved["receipt"]):
             raise ValueError("Recovered parameters differ from the pending reconstruction")
+        prior = db.execute("SELECT progress FROM jobs WHERE id=?", (saved["request"]["id"],)).fetchone()
+        if prior:
+            # Do not replace the authority of an already started job. Existing
+            # progress, cursor and parameters must agree exactly on resumption.
+            continuity = json.loads(prior[0])["parameters"]["request"]["v10_continuity"]
         # Some runtime data may have committed before HA persisted its entry
         # marker. Keep it; the recovered catalogue rows must still all exist.
         for table, columns in CATALOG.items():

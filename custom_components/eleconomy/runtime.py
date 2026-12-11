@@ -24,11 +24,11 @@ from .history import history_request
 from .incarnations import incarnations
 from .nucleus_ha import HAFinance, HAStore
 from .nucleus_file import NucleusFile
-from .nucleus_recorder import replay
+from .nucleus_recorder import prepare_history, recover_history
 from .nucleus.store import Stale
-from .recorder_port import fetch, fetch_current
+from .recorder_port import SeriesChanged, fetch, fetch_current
 from .remote_port import RemoteSync, tempo_schedule
-from .sources import reading, recorder_identity_since, registry_identity
+from .sources import reading, recorder_identity_binding, recorder_identity_since, registry_identity
 
 _LOGGER = logging.getLogger(__name__)
 QUEUE_SIZE = 8192
@@ -51,6 +51,7 @@ class Runtime:
         self.scope = config["scope"]
         self.history_days = config["history_days"]
         self.history_request = config.get("history_request")
+        self.history_followup = None
         self.initial_history = None
         self.history_reset = {}
         self.offpeak_method = config.get("offpeak_method")
@@ -60,6 +61,9 @@ class Runtime:
         self.recorder_replay_lock = asyncio.Lock()
         self._recorder_identity_lock = Lock()
         self._recorder_generations = {}
+        self.recorder_history = {}
+        self.recorder_history_dirty = False
+        self._recorder_history_lock = asyncio.Lock()
         self.confirmation = config.get("confirmation", "")
         self.confirmed_at = config.get("confirmed_at", {})
         self.proofs = config.get("incarnations", {})
@@ -143,6 +147,8 @@ class Runtime:
     def configured_history_request(self):
         current = (self.entry.options or self.entry.data).get("history_request")
         if current and current["id"] != self.history_reset.get("retired"):
+            if self.history_followup and self.history_followup["parent"] == current["id"]:
+                return self.history_followup
             return current
         return self.history_reset.get("rebuild") if self.history_reset else self.initial_history
 
@@ -208,6 +214,12 @@ class Runtime:
             self.graph_epochs = await self.hass.async_add_executor_job(
                 self.finance.graph_binding, graph_id, mapping,
             )
+        if "recorder" in self.hass.config.components and self.store.mode != "enedis":
+            unsubscribe = self.hass.bus.async_listen(er.EVENT_ENTITY_REGISTRY_UPDATED, self._registry_update)
+            try:
+                await prepare_history(self)
+            finally:
+                unsubscribe()
         self.subscribe()
 
     @callback
@@ -225,6 +237,14 @@ class Runtime:
             watch.listeners.add(notify)
             listeners.append(partial(watch.listeners.discard, notify))
         tracked = self.sources if self.store.mode != "enedis" else {}
+        for entity, source in tracked.items():
+            epoch = str(self.epochs[source.role])
+            if (prior := self.recorder_history.get(epoch)) and (
+                entity in self.invalid or
+                tuple(prior["binding"]) != recorder_identity_binding(self.hass, source)
+            ):
+                self.recorder_history.pop(epoch)
+                self.recorder_history_dirty = True
         self.unsub = [
             *listeners,
             async_track_state_change_event(self.hass, tracked, self._capture),
@@ -242,7 +262,7 @@ class Runtime:
         requested = self.configured_history_request
         if requested and self.history_request == requested:
             self.history_task = self.entry.async_create_background_task(
-                self.hass, replay(self, self.history_request), "Eleconomy historical statistics",
+                self.hass, recover_history(self, self.history_request), "Eleconomy historical statistics",
             )
         elif requested:
             # Unload failed and this runtime resumed collection. A fresh setup
@@ -271,10 +291,62 @@ class Runtime:
     def _registry_update(self, event):
         for entity in (event.data.get("entity_id"), event.data.get("old_entity_id")):
             if entity in self.sources and entity not in self.watches:
+                source = self.sources[entity]
                 with self._recorder_identity_lock:
                     self._recorder_generations[entity] = self.recorder_generation(entity) + 1
-                if not self._identity_matches(self.sources[entity]):
-                    self._invalidate(entity, stamp(event.time_fired))
+                at = stamp(event.time_fired)
+                changes = set(event.data.get("changes", ()))
+                if (event.data["action"] == "remove" or "old_entity_id" in event.data
+                        or not self._identity_matches(source)
+                        or changes & {"device_id", "unique_id", "config_entry_id", "config_subentry_id", "disabled_by"}):
+                    self._invalidate(entity, at)
+                epoch = str(self.epochs[source.role])
+                if (prior := self.recorder_history.get(epoch)) is None:
+                    continue
+                binding = recorder_identity_binding(self.hass, source)
+                previous = prior["binding"]
+                if (entity not in self.invalid and event.data["action"] == "update" and "old_entity_id" not in event.data
+                        and changes and changes <= {"name", "icon", "labels", "aliases", "area_id"}
+                        and binding and list(binding[:2]) == previous[:2] and previous[2] < binding[2] <= at):
+                    self._set_recorder_history(epoch, {**prior, "binding": list(binding)})
+                else:
+                    self.recorder_history.pop(epoch, None)
+                    self.recorder_history_dirty = True
+                    self.wake.set()
+
+    def remember_recorder(self, source, binding, signature, since, kind):
+        epoch = self.epochs[source.role]
+        row = {"entity": source.entity, "epoch": epoch, "binding": list(binding),
+               "series": signature, "since": since, "kind": kind}
+        prior = self.recorder_history.get(str(epoch))
+        if (prior and not prior.get("series_changed") and row["binding"] == prior["binding"]
+                and signature == prior["series"] and prior["since"] <= since):
+            return
+        self._set_recorder_history(str(epoch), row)
+
+    def mark_recorder_series_changed(self, source, binding):
+        epoch = str(self.epochs[source.role])
+        row = self.recorder_history.get(epoch)
+        if row and row["binding"] == list(binding):
+            self._set_recorder_history(epoch, {**row, "series_changed": True})
+
+    def _set_recorder_history(self, key, row):
+        if row != self.recorder_history.get(key):
+            self.recorder_history[key] = row
+            self.recorder_history_dirty = True
+            self.wake.set()
+
+    async def persist_recorder_history(self):
+        async with self._recorder_history_lock:
+            if self.recorder_history_dirty:
+                self.recorder_history_dirty = False
+                try:
+                    await self.commit_history(self.store.save_recorder_history, dict(self.recorder_history),
+                                              self.history_reset.get("era", 0))
+                except (OSError, sqlite3.Error, ValueError):
+                    self.recorder_history_dirty = True
+                    self.wake.set()
+                    raise
 
     @callback
     def _invalidate(self, entity, at):
@@ -454,7 +526,8 @@ class Runtime:
         pending = []
         next_tick = 0.0
         while True:
-            if not self.queue and not pending and not self.tick and not self.stopping.is_set():
+            if (not self.queue and not pending and not self.tick
+                    and not self.recorder_history_dirty and not self.stopping.is_set()):
                 self.wake.clear()
                 try:
                     async with asyncio.timeout(INTERVAL):
@@ -463,6 +536,8 @@ class Runtime:
                     pass
             now = self.hass.loop.time()
             try:
+                if self.recorder_history_dirty:
+                    await self.persist_recorder_history()
                 if not pending:
                     pending = [self.queue.popleft() for _ in range(min(BATCH_SIZE, len(self.queue)))]
                 if pending:
@@ -509,7 +584,7 @@ class Runtime:
                         self.rate_status = "available" if accepted else "refused"
                         if accepted:
                             self.notify("live")
-            if self.stopping.is_set() and not self.queue:
+            if self.stopping.is_set() and not self.queue and not self.recorder_history_dirty:
                 return True
 
     async def _recover_window(self, instance, source, day, zone, tariff, raw, *, until=None):
@@ -517,16 +592,29 @@ class Runtime:
             entity = source.entity
             if self.stopping.is_set() or entity in self.invalid:
                 return
-            registered = recorder_identity_since(self.hass, source)
-            if registered is None:
+            binding = recorder_identity_binding(self.hass, source)
+            if binding is None:
                 return
+            registered = binding[2]
             tokens = ((entity, self.recorder_generation(entity)),)
             replacement = self.replacement_since(source)
-            since = await self.hass.async_add_executor_job(self.store.history_fence, self.epochs[source.role],
+            epoch = self.epochs[source.role]
+            row = self.recorder_history.get(str(epoch))
+            row = row if row and row["binding"] == list(binding) else None
+            if row and row.get("series_changed") and not replacement:
+                return
+            expected = {"expected_series": row["series"]} if row and not replacement else {}
+            since = await self.hass.async_add_executor_job(self.store.history_fence, epoch,
                                                             max(registered, replacement))
             args = (self.hass, source, self.store.policy, day, zone, raw, since)
-            results = await (instance.async_add_executor_job(fetch, *args, tariff) if until is None else
-                             instance.async_add_executor_job(fetch_current, *args, until))
+            try:
+                operation = partial(fetch, *args, tariff, **expected) if until is None else partial(
+                    fetch_current, *args, until, **expected)
+                results = await instance.async_add_executor_job(operation)
+            except SeriesChanged as err:
+                if err.present:
+                    self.mark_recorder_series_changed(source, binding)
+                return
             if (self.stopping.is_set() or entity in self.invalid
                     or recorder_identity_since(self.hass, source) != registered
                     or self.replacement_since(source) != replacement):
@@ -623,6 +711,10 @@ class Runtime:
             self.history_reset = await self.hass.async_add_executor_job(
                 self.store.erase_energy, at, operation, retired, rebuilt,
             )
+            self.history_followup = None
+            if operation != "erase_rebuild":
+                self.recorder_history.clear()
+                self.recorder_history_dirty = False
             # Native send_result is synchronous to enqueue. All reads see
             # stopping while the executor commits, then a different reset token.
             self.maintenance_confirmation = None

@@ -29,7 +29,7 @@ def history_schema(choices):
     }
 
 
-def history_request(data, today):
+def history_request(data, today, *, last_day=None):
     selected = data["history_range"]
     if selected == "none":
         return None
@@ -43,12 +43,16 @@ def history_request(data, today):
         months = {"year": 12, "quarter": 3}[selected]
         year, month = divmod(today.year * 12 + today.month - 1 - months, 12)
         first = today.replace(year=year, month=month+1, day=min(today.day, monthrange(year, month+1)[1]))
+    end = date_value(last_day) + timedelta(days=1) if last_day else today
+    if end > today or (first is not None and end <= first):
+        raise ValueError("Invalid closed history period")
     return {"id": uuid4().hex, "range": selected, "first": first.isoformat() if first else None,
-            "end": today.isoformat()}
+            "end": end.isoformat()}
 
 
 def repair_schema(choices, entities):
     schema = history_schema(choices)
+    schema[vol.Optional("history_last_day")] = selector.DateSelector()
     if entities:
         sources = selector.EntitySelector(selector.EntitySelectorConfig(include_entities=entities, multiple=True))
         schema.update({
@@ -74,6 +78,14 @@ def _series(hass, entities):
         result[entity] = ("eligible", signature, round(rows[0]["start"] * 1_000_000)) if rows else (
             "no_history", signature, None)
     return result
+
+
+def series_signatures(hass, entities):
+    from homeassistant.components.recorder.statistics import get_metadata
+
+    meta = get_metadata(hass, statistic_ids=set(entities))
+    return {entity: [meta[entity][0], unit] for entity in entities
+            if (unit := statistics_unit(meta, entity)) is not None}
 
 
 def repair_candidates(runtime):
@@ -142,11 +154,17 @@ def repair_request(request, data, runtime, rendered, current, candidates):
 
 def _continuity(request, source, epoch, binding, signature):
     proof = request.get("continuity", {}).get(source.role)
-    if (proof and proof["entity"] == source.entity and proof["epoch"] == epoch
-            and proof["binding"] == list(binding) and proof["series"] == signature
-            and binding[1] <= proof["since"] < binding[2]):
+    if matches_history(proof, source, epoch, binding, signature) and proof["since"] < binding[2]:
         return proof["since"]
     return None
+
+
+def matches_history(proof, source, epoch, binding, signature):
+    return bool(proof and not proof.get("series_changed") and binding and signature is not None
+                and proof.get("entity") == source.entity
+                and proof.get("epoch") == epoch and proof.get("binding") == list(binding)
+                and proof.get("series") == signature and type(proof.get("since")) is int
+                and binding[1] <= proof["since"] <= binding[2])
 
 
 def _inspect(hass, identities):

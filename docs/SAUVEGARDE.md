@@ -47,7 +47,7 @@ Après sauvegardes, vérifier [la compatibilité](HA-COMPATIBILITY.md) et utilis
 
 ## Désactiver, désinstaller et revenir en arrière
 
-- **Mise à jour :** sauvegarder, vérifier la version et remplacer le code sans supprimer l’entrée ni SQLite. Pour beta.4 → beta.5, l’historique Eleconomy n’est pas converti : l’ancienne base reste intacte, et le nouveau moteur reconstruit uniquement les preuves disponibles.
+- **Mise à jour :** sauvegarder, vérifier la version et remplacer le code sans supprimer l’entrée ni SQLite. Pour beta.4 → beta.5, l’ancien historique Eleconomy n’est pas converti : la base v10 reste intacte. La [reprise ciblée](NUCLEUS-N4.md#reprise-ciblée-51a) réutilise les attestations vérifiables et comble les trous avec Recorder, sans fusionner les deux bases.
 - **Incident :** désactiver l’entrée est réversible. Avant un retour arrière, faire une copie à froid séparée de l’état récent, puis restaurer le point vérifié sur un volume de remplacement avec le paquet et la version Home Assistant correspondants. Un point ancien ne contient pas les données acquises depuis ; conserver le volume récent. Pas de fusion manuelle ni de suppression SQLite pour dépanner.
 - **Retrait volontaire :** sauvegarder, supprimer l’entrée et retirer les cartes configurées. Désinstaller via le gestionnaire utilisé, ou mettre les fichiers manuels en quarantaine hors de `custom_components` pendant la maintenance, puis redémarrer. La base dédiée est conservée ; une nouvelle entrée ne l’adopte pas automatiquement. Pour une passerelle, révoquer séparément le consentement chez l’opérateur.
 

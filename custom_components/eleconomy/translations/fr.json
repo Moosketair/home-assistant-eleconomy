@@ -814,10 +814,11 @@
       },
       "history_only": {
         "title": "Importer ou réparer l’historique Home Assistant",
-        "description": "Home Assistant a trouvé ces statistiques : **{available}**. Non détectées ou non prises en charge : **{unavailable}**.\n\nUn renommage peut bloquer la reprise des anciennes valeurs : Home Assistant ne peut pas savoir si c’est toujours le même appareil. Sélectionnez le capteur et la période à récupérer. Pour le même appareil et la même mesure, indiquez depuis quand vous en êtes sûr. Si l’appareil a été remplacé, indiquez la date connue : seule la période après le jour du remplacement sera relue. Si vous ne savez pas, la protection reste en place. Sans sélection, seules les lectures prudentes sont possibles.\n\nCette confirmation ne vérifie ni les données Enedis, ni la couverture de la période. Consultez les dates effectivement récupérées dans Fiabilité.",
+        "description": "Home Assistant a trouvé ces statistiques : **{available}**. Non détectées ou non prises en charge : **{unavailable}**.\n\nChoisissez les sources et la période à relire. Eleconomy réutilise automatiquement les preuves encore valides. Si une source reste limitée dans Fiabilité, confirmez-la seule, et uniquement si vous savez depuis quand c’est le même appareil et la même mesure. Pour un remplacement connu, indiquez sa date : le jour du remplacement n’est pas relu. En cas de doute, n’ajoutez pas de confirmation.\n\nCette confirmation ne valide ni les données Enedis, ni la couverture de la période. Consultez les jours effectivement récupérés dans Fiabilité.",
         "data": {
           "history_range": "Étendue à importer",
           "history_start": "Date personnalisée",
+          "history_last_day": "Dernier jour à relire (inclus, facultatif)",
           "history_sources": "Sources à relire (vide : toutes)",
           "history_identity": "Que savez-vous des appareils sélectionnés ?",
           "history_identity_start": "Depuis quelle date est-ce le même appareil, ou à quelle date a-t-il été remplacé ?"

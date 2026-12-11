@@ -9,6 +9,14 @@ from .sources import reading
 MAX_STATES = 25_000  # per source per civil day; discard the whole overflowing snapshot
 
 
+class SeriesChanged(ValueError):
+    """A read cannot use its requested Recorder series authority."""
+
+    def __init__(self, *, present=True):
+        self.present = present
+        super().__init__("Statistic identity or unit changed during recovery")
+
+
 def recent_period_states(hass, entity, since, now):
     """At most one day of significant changes, for editable suggestions only."""
     from homeassistant.components.recorder.history import get_significant_states
@@ -117,7 +125,7 @@ def statistical_spans(rows, unit, start, end, max_kw: Decimal, since: int, *, ch
         previous = at, value, state, reset
 
 
-def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False, *, until=None):
+def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False, *, until=None, expected_series=None):
     """Runs on Recorder's executor. Never accesses SQL tables or writes HA history."""
     from homeassistant.components.recorder.history import get_significant_states
     from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
@@ -162,18 +170,20 @@ def fetch(hass, source, policy, day, zone, raw_days, since, tariff=False, *, unt
         ids = {source.entity}
         meta = get_metadata(hass, statistic_ids=ids)
         unit = statistics_unit(meta, source.entity)
+        if expected_series is not None and (unit is None or [meta[source.entity][0], unit] != expected_series):
+            raise SeriesChanged(present=source.entity in meta)
         if unit is not None:
             stats = statistics_during_period(
                 hass, instant(start - HOUR), instant(end), ids, "hour", {"energy": unit}, {"sum", "state", "last_reset"},
             ).get(source.entity, ())
             current = get_metadata(hass, statistic_ids=ids)
             if statistics_unit(current, source.entity) != unit or current[source.entity][0] != meta[source.entity][0]:
-                raise ValueError("Statistic identity or unit changed during recovery")
+                raise SeriesChanged(present=source.entity in current)
             spans = tuple(statistical_spans(stats, unit, start, end, policy.max_kw, since, check_reset=True))
             if spans:
                 results["statistics"] = spans
     return results
 
 
-def fetch_current(hass, source, policy, day, zone, raw, since, until):
-    return fetch(hass, source, policy, day, zone, raw, since, until=until)
+def fetch_current(hass, source, policy, day, zone, raw, since, until, **options):
+    return fetch(hass, source, policy, day, zone, raw, since, until=until, **options)

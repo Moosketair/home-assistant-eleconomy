@@ -814,10 +814,11 @@
       },
       "history_only": {
         "title": "Import or repair Home Assistant history",
-        "description": "Home Assistant found these statistics: **{available}**. Not detected or unsupported: **{unavailable}**.\n\nA rename can block earlier readings: Home Assistant cannot tell if this is still the same device. Select the sensor and the period to recover. For the same device and measurement, enter the earliest date you are sure about. For a replacement, enter the known date: only the period after the replacement day will be reread. If you are unsure, the usual protection stays in place. Leaving the selection empty only allows conservative reads.\n\nThis confirmation does not verify Enedis data or coverage. See the days actually recovered in Reliability.",
+        "description": "Home Assistant found these statistics: **{available}**. Not detected or unsupported: **{unavailable}**.\n\nChoose the sources and period to reread. Eleconomy automatically reuses evidence that is still valid. If Reliability still shows a limit, confirm only the affected source, and only if you know since when it is the same device and measurement. For a known replacement, enter its date: the replacement day is not replayed. If you are unsure, do not add a confirmation.\n\nThis confirmation does not verify Enedis data or coverage. See the days actually recovered in Reliability.",
         "data": {
           "history_range": "Range to import",
           "history_start": "Custom start date",
+          "history_last_day": "Last day to reread (inclusive, optional)",
           "history_sources": "Sources to reread (empty: all)",
           "history_identity": "What do you know about the selected devices?",
           "history_identity_start": "Since when is it the same device, or when was it replaced?"

@@ -47,7 +47,7 @@ il ne comporte aucune donnée énergétique.
 | Origine | Conservé | Non repris |
 |---|---|---|
 | Entrée et stockage HA | Mode, périmètres, sélection des index/puissance/période/température, équipements et alias, graphe, budget et échéancier éditable, exceptions, cycle et association, réglages avancés, passerelle et référence vers son coffre, Lovelace. | Ancienne commande de tarif, jeton de source non enregistrée, ancienne demande et son curseur. |
-| V10 | Contrats, révisions et bornes du catalogue, grilles et abonnement, couleurs Tempo `manual` et corrections/retraits ; limites et suspensions connues des sources ; preuve Recorder contrôlable de la demande existante, réévaluée dans Recorder ; cooldown et éventuel refus de passerelle. | Profils, index/checkpoints, preuves, euros, calendriers Tempo d’origine automatique, attestation d’époque non vérifiable, réservations, anciens marqueurs de révision énergétique, anciennes tâches. |
+| V10 | Contrats, révisions et bornes du catalogue, grilles et abonnement, couleurs Tempo `manual` et corrections/retraits ; limites et suspensions connues des sources ; attestations Recorder contrôlables, réévaluées dans Recorder ; cooldown et éventuel refus de passerelle. | Profils, index/checkpoints, preuves énergétiques, euros, calendriers Tempo d’origine automatique, attestation d’époque non vérifiable, réservations, anciens marqueurs de révision énergétique, anciennes tâches. |
 
 Une association de groupe ne s’applique qu’aux sources restées identiques et
 dont l’ancien rattachement est prouvé. Les noms et les groupes restent éditables
@@ -66,6 +66,38 @@ est comptée comme manquante ; les refus d’accès et erreurs temporaires ne
 deviennent pas des zéros. En Hybride, la référence officielle et le comparatif
 local restent distincts.
 
+## Reprise ciblée (5.1.A)
+
+- Une attestation committée de beta.4 est attachée à la source qui l’a reçue,
+  pas à la dernière demande. Le rôle, l’époque active, l’identité et les dates
+  du registre, ainsi que l’identifiant et l’unité statistiques, doivent
+  concorder. L’ancien v10 n’est jamais utilisé pour ses consommations. Lors
+  d’une mise à niveau d’une entrée déjà reconstruite par beta.5, seules les
+  attestations dont l’attribution est encore vérifiable peuvent servir à
+  compléter les trous de la reconstruction déjà demandée, sans remplacer ses
+  preuves publiées. Un vieux fichier indisponible ne bloque pas la collecte.
+- **Un nom convivial ou une icône n’est pas un remplacement.** Un changement
+  purement descriptif observé par Eleconomy peut conserver la borne de registre
+  précédemment connue si la série est toujours la même. La date de modification
+  seule ne permet pas de reconnaître le contenu d’une édition hors ligne. Un
+  renommage d’identifiant, une réaffectation, une suspension ou une série
+  incompatible n’hérite pas automatiquement du passé. Un nouvel équipement
+  indépendant, sans affectation antérieure connue dans une base native, conserve
+  la borne de son propre registre ; un changement de rôle ne l’efface pas.
+- Dans **Paramètres → Appareils et services → Eleconomy → Configurer →
+  Récupération historique Home Assistant**, choisir les sources et, pour une
+  période fermée, le premier et le dernier jour inclus. Laisser la continuité
+  inconnue lorsqu’une preuve valable est déjà réutilisable ou en cas de doute.
+  Ne confirmer une continuité que pour la source dont l’identité et la mesure
+  sont réellement connues. Une date de remplacement ne peut qu’imposer une
+  limite ; elle n’autorise pas le jour du remplacement.
+- Les données absentes, les intervalles non contigus et les écarts de compteurs
+  irréconciliables restent des lacunes, pas des zéros. Le statut de reprise
+  est celui de la demande affichée ; les bilans antérieurs des autres sources
+  restent consultables. La puissance, l’énergie générale et les index tarifaires
+  restent indépendants ; aucune conversion VA→W ni reconstruction HP/HC à partir
+  d’un écart d’énergie n’est tentée.
+
 ## Paquet installé
 
 Un seul parcours financier : les vues lisent le bilan durable, `valuation.value`
@@ -82,4 +114,5 @@ Conservés : normalisation, identités, protections de coupure, catalogue,
 adaptateurs HA et Enedis, validation CSV, groupes, prévisions et paiements.
 Le détail demi-horaire expire sans supprimer les preuves horaires sélectionnées
 utiles aux bilans. L’ancien v10 ne sert qu’à la récupération ponctuelle des
-paramètres ; il n’est jamais interrogé par le moteur.
+paramètres et des attestations d’identité ; il n’est jamais interrogé par le
+moteur de valorisation.

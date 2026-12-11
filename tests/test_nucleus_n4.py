@@ -17,7 +17,7 @@ from custom_components.eleconomy.engine.schema import CATALOG_DDL
 from custom_components.eleconomy.nucleus.imports import Imports
 from custom_components.eleconomy.nucleus_ha import HAFinance, TransitionRequired
 from custom_components.eleconomy.nucleus_remote import NucleusLedger
-from custom_components.eleconomy.transition import V10, initialize, legacy_kind
+from custom_components.eleconomy.transition import V10, initialize, legacy_kind, recover
 from tests.nucleus_fixture import configure, publish_day, store_at
 from tests.test_completion import FixtureTransport, METER, TOKEN, fixture_measure
 
@@ -76,6 +76,23 @@ def test_v10_only_publishes_verified_catalogue_and_recovers_after_interruption(t
     clone.entry_id = "another-entry"
     with pytest.raises(TransitionRequired, match="another entry"):
         clone.initialize()
+    assert old.read_bytes() == before
+
+
+def test_v10_committed_attestation_is_not_tied_to_the_latest_request(tmp_path):
+    old = tmp_path/"entry.sqlite"
+    store = store_at(tmp_path/"entry.nucleus.sqlite")
+    old_db(old, store.zone)
+    midnight = bounds(DAY, store.zone)[0]
+    proof = {"entity": SOURCE.entity, "epoch": 7, "binding": [SOURCE.identity, midnight-48*HOUR, midnight],
+             "series": [24, "kWh"], "since": midnight-24*HOUR}
+    with sqlite3.connect(old) as db:
+        db.execute("INSERT INTO settings VALUES(?,?)", ("history_continuity:7:first-repair", json.dumps(proof)))
+        db.execute("INSERT INTO settings VALUES(?,?)", ("history_continuity:6:closed-epoch",
+                   json.dumps({**proof, "epoch": 6, "since": midnight-48*HOUR})))
+    before = old.read_bytes()
+    result = recover(old, {**local_config(), "history_request": {"id": "other-source"}}, None, store.zone.key)
+    assert result[4] == {"energy": {k: v for k, v in proof.items() if k != "epoch"}}
     assert old.read_bytes() == before
 
 

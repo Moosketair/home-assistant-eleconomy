@@ -807,7 +807,8 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
             return self.async_abort(reason="configuration_changed")
         if user_input is not None:
             try:
-                request = history_request(user_input, day_at(runtime.now(), runtime.store.zone))
+                request = history_request(user_input, day_at(runtime.now(), runtime.store.zone),
+                                          last_day=user_input.get("history_last_day"))
                 if request is not None:
                     repair_request(request, user_input, runtime, self._history_bindings, bindings, candidates)
                     request["correct"] = True

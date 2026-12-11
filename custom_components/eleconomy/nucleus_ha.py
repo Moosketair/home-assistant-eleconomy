@@ -189,12 +189,37 @@ class HAStore(Store):
 
     _setting = staticmethod(Store._get)
 
+    def recorder_history(self, epochs):
+        """Recover beta.5 attestations for epochs not yet snapshotted."""
+        with self._tx() as db:
+            saved = self._get(db, "recorder_history", {})
+            if all(str(epoch) in saved for epoch in epochs):
+                return saved, []
+            legacy = []
+            for raw, in db.execute("SELECT progress FROM jobs WHERE "
+                                   "json_extract(progress,'$.parameters.kind')='recorder'"):
+                item = json.loads(raw)
+                if item.get("source_reports"):
+                    legacy.append((item["parameters"], item.get("source_reports", {})))
+            return saved, legacy
+
+    def save_recorder_history(self, rows, era):
+        with self._tx(True) as db:
+            self._authority(db, era)
+            self._set(db, "recorder_history", rows)
+
     def configure(self, sources, now, history_by_role, confirmation, confirmed_at, blocked, proofs):
         with self._tx(True) as db:
             old = self._get(db, "active_sources", {})
             saved = self._get(db, "sources", {})
             first = not self._get(db, "configured")
             restrictions = self._get(db, "v10_source_restrictions", {}) if first else {}
+            identity_fields = ("role", "entity", "identity", "scope")
+            first_assignment = {}
+            if not self.transitioned:
+                for key in sorted(saved, key=int):
+                    for field in identity_fields:
+                        first_assignment.setdefault((field, saved[key]["source"][field]), int(key))
             n = max(map(int, saved), default=0)
             active = {}
             for source in sources:
@@ -225,6 +250,13 @@ class HAStore(Store):
                     if revoked and (not confirmation or confirmed_at.get(role, -1) <= max(revoked)):
                         record["suspended"] = max(revoked)
                     saved[str(n)] = record
+                if (not self.transitioned and source.kind == "energy" and role.startswith("equipment:")
+                        and not source.identity.startswith("unregistered:") and all(
+                            first_assignment.get((field, src[field]), record["epoch"]) == record["epoch"]
+                            for field in identity_fields)):
+                    # A first, independent equipment scope is not a change of
+                    # source. Recorder's separate identity fence still applies.
+                    record["prior_role"] = False
                 active[role] = record["epoch"]
                 if role in blocked:
                     record["suspended"] = max(record.get("suspended", 0), blocked[role])
@@ -413,6 +445,8 @@ class HAStore(Store):
             self._erase(db, None if operation == "erase_rebuild" else at, era, factory)
             if operation == "erase_rebuild":
                 db.execute("DELETE FROM state WHERE key='cutoff'")
+            else:
+                db.execute("DELETE FROM state WHERE key='recorder_history'")
             self._set(db, "last_publication", None)
             db.execute("DELETE FROM state WHERE key GLOB 'import_latest:*' OR key IN ('tempo_history','v10_enedis_job')")
             rows = db.execute("SELECT key,payload FROM state WHERE key GLOB 'remote_state:*'").fetchall()
