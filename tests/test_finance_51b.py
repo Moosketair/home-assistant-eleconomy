@@ -169,6 +169,36 @@ def test_next_cycle_uses_seasonal_projection_and_explicit_instalment_count(tmp_p
     assert overview(fin, "grid", b, plan_settings({**raw, "next_count": 11}))["next_cycle"]["monthly"] is None
 
 
+@pytest.mark.parametrize(("gap_count", "last_kwh"), [(0, "5"), (0, "50"), (2, "5")])
+def test_next_cycle_qualifies_the_confirmed_slice_of_each_month(tmp_path, gap_count, last_kwh):
+    store, fin, epoch = build(tmp_path)
+    a, b, c = date(2025, 2, 7), date(2026, 2, 7), date(2027, 2, 7)
+    contract(fin, label=str(a), prices={"base": ".20"}, monthly="10")
+    for day in days(a, b):
+        if gap_count and day in (b-4*ONE, b-3*ONE):
+            continue
+        import_day(store, epoch["energy"], day, [(None, None, last_kwh if day == b-ONE else "5")])
+    raw = update_payment_plan({}, {"start": str(a), "end": str(b), "payments": [], "next_count": 12}, confirm=True)
+    for today in (b-ONE, b, b+ONE):
+        suggested = overview(fin, "grid", today, plan_settings(raw))["next_cycle"]
+        with store.transaction(write=False) as db:
+            sample = predict(db, fin, store._catalog(db), "grid", b, c, b, seasonal=True,
+                             reference_cycle=(a, b), sample_before=today)
+        assert sample["future_days"] == 365
+        if gap_count:
+            assert sample["modeled_energy_days"] == 359 and sample["total"] is None
+            assert suggested["monthly"] is None
+        elif today < b:
+            # The last homologous day has not closed, and the six-day
+            # boundary has too few comparable weekend days for a fallback.
+            assert sample["modeled_energy_days"] == 364 and sample["total"] is None
+            assert suggested["monthly"] is None
+        else:
+            expected = 485 + (9 if last_kwh == "50" else 0)
+            assert sample["modeled_energy_days"] == 365 and sample["total"] == expected
+            assert suggested["total"] == expected and suggested["monthly"] == F(expected, 12)
+
+
 def test_partial_prefix_does_not_appear_to_save_money(tmp_path):
     store, fin, epoch = build(tmp_path)
     today = date(2026, 11, 12)

@@ -1701,11 +1701,16 @@ async def test_unregistered_removal_persists_across_reload_until_explicit_confir
     assert entity not in entry.runtime_data.invalid and entry.runtime_data.epochs["energy"] != old
 
 
-async def test_real_recorder_replays_tempo_tariff_day_in_paris_not_ha_zone(setup_ha):
+async def test_real_recorder_replays_tempo_tariff_day_in_paris_not_ha_zone(setup_ha, monkeypatch):
     from custom_components.eleconomy.engine.model import TEMPO_ZONE, bounds, instant, stamp
+    from custom_components.eleconomy.runtime import Runtime
 
+    # One civil day of history contains the last tariff day only after
+    # the Paris relay. Keep imported hours in the past whatever the wall clock.
+    now = dt_util.utcnow().replace(hour=12, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    monkeypatch.setattr(Runtime, "now", staticmethod(lambda: stamp(now)))
     hass, _ = await setup_ha(recorder=True)  # civil zone is UTC
-    relay = dt_util.utcnow().astimezone(TEMPO_ZONE) - timedelta(hours=6, days=1)
+    relay = now.astimezone(TEMPO_ZONE) - timedelta(hours=6, days=1)
     day = relay.date()
     start, end = map(instant, bounds(day, TEMPO_ZONE, 6))
     registry = er.async_get(hass)

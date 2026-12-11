@@ -380,7 +380,7 @@ def _historical_gaps(closed, catalog, thresholds, crossings=()):
 
 
 def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current=None, open_at=None,
-            prior_only=False, sample_before=None, series_cache=None):
+            reference_cycle=None, sample_before=None, series_cache=None):
     # as_of is the current (open) civil day. Model it as a whole; exclude
     # its potentially partial measured value so it cannot be counted twice.
     closed_end = min(end, max(start, as_of))
@@ -394,19 +394,21 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current
 
     closed = series(start, closed_end) if closed_end > start else []
     actual = finance.period_summary(db, catalog, scope, closed)
-    recent = series(as_of - ONE_DAY * 42, as_of) if not prior_only and closed_end < end else []
+    recent = series(as_of - ONE_DAY * 42, as_of) if reference_cycle is None and closed_end < end else []
     earlier = {}
     prior_month = defaultdict(list)
     if seasonal and closed_end < end:
         first = date(closed_end.year-1, closed_end.month, 1)
         last = date((end-ONE_DAY).year-1, (end-ONE_DAY).month, 1)
         stop = (last.replace(day=28) + ONE_DAY * 4).replace(day=1)
+        if reference_cycle is not None:
+            first, stop = max(first, reference_cycle[0]), min(stop, reference_cycle[1])
         limit = min(as_of, stop, sample_before or as_of)
         earlier = {r["day"]: r for r in series(first, limit)} if first < limit else {}
         for label, item in earlier.items():
             prior_month[label[:7]].append(item)
     sample_cache = {}
-    monthly_cache = {}
+    coverage_cache = {}
     by_method = Counter()
     future_energy, future_fixed = Fraction(), Fraction()
     fixed_days = 0
@@ -424,23 +426,31 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current
             month = f"{day.year-1:04d}-{day.month:02d}"
             n = monthrange(day.year-1, day.month)[1]
             month_key = month, c.regime
-            if month_key not in monthly_cache:
-                monthly_cache[month_key] = len(_repertoire(prior_month[month], c.regime))
-            comparable = day.replace(year=day.year-1, day=min(n, day.day))
-            matching = _repertoire([earlier.get(comparable.isoformat(), {
-                "energy_status": "unavailable",
-            })], c.regime)
-            if matching and monthly_cache[month_key] >= (4 * n + 4) // 5:
-                baseline, method = matching[0], "prior_year"
-            elif prior_only and monthly_cache[month_key] >= (4 * n + 4) // 5:
-                # The exact homologous day may not have closed yet. Use
-                # comparable days in that prior month, never a future row.
-                key = month, c.regime, _day_type(day)
-                if key not in sample_cache:
-                    peers, _ = _sample(prior_month[month], c.regime, key[2])
-                    sample_cache[key] = _mean(peers) if peers else None
-                baseline, method = sample_cache[key], "prior_year_month"
-        if baseline is None and not prior_only:
+            if month_key not in coverage_cache:
+                expected = n
+                if reference_cycle is not None:
+                    first_day = date(day.year-1, day.month, 1)
+                    lo = max(first_day, reference_cycle[0])
+                    hi = min(first_day + n * ONE_DAY, reference_cycle[1])
+                    # The expected slice is the confirmed cycle, not the
+                    # shortened set read before the current day has closed.
+                    expected = (hi - lo).days
+                coverage_cache[month_key] = (
+                    expected > 0 and 5 * len(_repertoire(prior_month[month], c.regime)) >= 4 * expected)
+            if coverage_cache[month_key]:
+                comparable = day.replace(year=day.year-1, day=min(n, day.day))
+                matching = _repertoire([earlier.get(comparable.isoformat(), {
+                    "energy_status": "unavailable",
+                })], c.regime)
+                if matching:
+                    baseline, method = matching[0], "prior_year"
+                elif reference_cycle is not None:
+                    key = month, c.regime, _day_type(day)
+                    if key not in sample_cache:
+                        peers, _ = _sample(prior_month[month], c.regime, key[2])
+                        sample_cache[key] = _mean(peers) if peers else None
+                    baseline, method = sample_cache[key], "prior_year_month"
+        if baseline is None and reference_cycle is None:
             sample_key = c.regime, _day_type(day)
             if sample_key not in sample_cache:
                 peers, label = _sample(recent, *sample_key)
@@ -546,7 +556,7 @@ def overview(finance, scope, today, plan, *, live=None, open_at=None):
                     if start <= today < next_end and _same_contract(catalog, start, next_end):
                         next_cycle.update(start=str(end), end=str(next_end))
                         scenario = predict(db, finance, catalog, scope, end, next_end, end, seasonal=True,
-                                           prior_only=True, sample_before=min(today, end), series_cache=series_cache)
+                                           reference_cycle=(start, end), sample_before=today, series_cache=series_cache)
                         if scenario["total"] is not None:
                             next_cycle.update(monthly=scenario["total"] / count, total=scenario["total"],
                                               basis="prior_year")
