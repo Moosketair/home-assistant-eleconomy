@@ -9,7 +9,7 @@ from io import StringIO
 
 from .engine.evidence import catalog_from
 from .engine.curves import decimal_energy
-from .engine.finance import days, rounded
+from .engine.finance import days, known_spending, rounded
 from .engine.model import HALF, HOUR, bounds, day_at, instant
 from .engine.remote_sync import GATEWAYS
 from .engine.tariffs import ONE_DAY
@@ -70,7 +70,7 @@ def _comparison(finance, db, catalog, scope, start, end, today, now, lag):
     result = {"method": "closed_days", "lag": lag, "start": str(start), "end": str(left_end),
               "reference_start": str(target), "reference_end": str(right_end),
               "through": None, "reference_through": None, "estimated": False,
-              "kwh": _delta(None, None), "eur": _delta(None, None)}
+              "kwh": _delta(None, None), "eur": _delta(None, None), "eur_status": "unavailable"}
     if start == today and end == today + ONE_DAY and (target.day == start.day or lag in ("day", "week")):
         store = finance.store
         current = _rows(finance, db, catalog, scope, today, end, today, now)[0]
@@ -98,7 +98,12 @@ def _comparison(finance, db, catalog, scope, start, end, today, now, lag):
             kwh=_delta(sum(r["kwh"] for r in left), sum(r["kwh"] for r in right)),
         )
         if all(r["energy"] is not None for r in left + right):
-            result["eur"] = _delta(sum(r["energy"] for r in left), sum(r["energy"] for r in right))
+            result["eur"] = _delta(
+                known_spending(sum(r["energy"] for r in left), current["subscription"]),
+                known_spending(sum(r["energy"] for r in right), reference["subscription"]),
+            )
+            result["eur_status"] = ("provisional" if current["subscription_complete"] and reference["subscription_complete"]
+                                    else "partial")
         return result
     if not count:
         return result
@@ -113,13 +118,17 @@ def _comparison(finance, db, catalog, scope, start, end, today, now, lag):
         result.update(end=str(left_end), reference_end=str(right_end))
     left = finance.rows(db, catalog, scope, start, left_end)
     right = finance.rows(db, catalog, scope, target, right_end)
-    if any(a["day_us"] != b["day_us"] or not _same_perimeter(a, b, attested) for a, b in zip(left, right)):
+    if any(a["day_us"] != b["day_us"] or (a["kwh"] is not None and b["kwh"] is not None
+           and not _same_perimeter(a, b, attested)) for a, b in zip(left, right)):
         return result
     if all(consumption_status(r) in ("complete", "estimated") for r in left + right):
         result["kwh"] = _delta(sum(r["kwh"] for r in left), sum(r["kwh"] for r in right))
         result["estimated"] = any(consumption_status(r) == "estimated" for r in left + right)
-    if all(r["status"] in ("complete", "estimated") for r in left + right):
-        result["eur"] = _delta(sum(r["total"] for r in left), sum(r["total"] for r in right))
+    amounts = [finance.period_summary(db, catalog, scope, rows) for rows in (left, right)]
+    if all(row["total"] is not None for row in amounts):
+        result["eur"] = _delta(*(row["total"] for row in amounts))
+        statuses = {row["status"] for row in amounts}
+        result["eur_status"] = "partial" if "partial" in statuses else "estimated" if "estimated" in statuses else "complete"
     return result
 
 

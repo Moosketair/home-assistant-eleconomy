@@ -34,7 +34,8 @@ try {
   await today.getByText(/Relevés jusqu’à|Readings through/).first().waitFor({timeout:12_000});
   await today.screenshot({path:join(captures,"jour-provisoire.png")});
   assert.match(await today.innerText(),/19[,.]49/);
-  assert.match(await today.locator(".amount").innerText(),/2[,.]82/);
+  assert.match(await today.locator(".amount").innerText(),/3[,.]58/);
+  assert.match(await today.innerText(),/Partiel|Partial/);
   const detail=today.locator("details").first();
   await detail.locator("summary").click();
   const spending=detail.getByText(/Dépenses calculables \(partielles\)|Calculable expenses \(partial\)/);
@@ -65,7 +66,11 @@ try {
     const bar=card.locator("[data-label='2026-12-05']");
     await bar.click();
     const tip = await card.locator(".detail").innerText();
-    assert.match(tip,/25[,.]612|25[,.]61|4[,.]04/);
+    if(file.endsWith("cout-justifiable")) {
+      assert.match(tip,/4[,.]79/);
+      assert.match(tip,/Partiel|Partial/);
+      assert.match(tip,/Abonnement|Subscription/);
+    } else assert.match(tip,/25[,.]612|25[,.]61/);
     assert.match(tip,/Intervalles statistiques\s*:\s*100\s*%\s*·\s*non vérifiés/);
     assert.match(tip,/Couverture mesurée\s*:\s*0\s*%/);
     await card.screenshot({path:join(captures,`${file}.png`)});

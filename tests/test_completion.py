@@ -222,9 +222,11 @@ def test_calendar_cardinality_and_missing_data(tmp_path,start,n):
     month=calendar_month(finance,SCOPE,start,now,{})
     assert len(month["days"])==n and month["days"][0]["kwh"]==10
     assert month["days"][1]["kwh"] is None and month["days"][2]["status"]=="future"
-    assert not month["month_closed"] and month["summary"]["total"] is None
+    assert not month["month_closed"] and month["summary"]["status"] == "partial"
+    assert month["summary"]["total"] == Fraction("2.50") + Fraction(62,n)
     detail=calendar_detail(finance,SCOPE,start,now,{})
-    assert detail["row"]["total"] is not None and not detail["bars"] and detail["outdoor_c"] is None
+    assert detail["row"]["total"] is not None and detail["bars"] and detail["outdoor_c"] is None
+    assert all(r["kwh"] is None for r in detail["bars"])
 
 
 def test_comparison_purged_or_zero_reference_and_no_energy_cost_mix(tmp_path):
@@ -242,7 +244,8 @@ def test_comparison_purged_or_zero_reference_and_no_energy_cost_mix(tmp_path):
     left, right = bounds(yesterday, store.zone)
     assert replace_day(store, epoch, yesterday, "recorder", [Span(left, right, Decimal(0))])
     assert comparison(finance,SCOPE,DAY,DAY+timedelta(days=1),a+3*HOUR,"day")["kwh"]["difference"] is None
-    assert comparison(finance,SCOPE,yesterday,DAY,b,"day")["eur"]["difference"] is None
+    result = comparison(finance,SCOPE,yesterday,DAY,b,"day")
+    assert result["eur"]["difference"] == 0 and result["eur_status"] == "partial"
 
 
 def test_background_and_export_are_qualified_and_keep_missing_blank(tmp_path):
@@ -493,7 +496,7 @@ def test_04r1_off_peak_correction_reuses_proven_energy_only_after_purge(tmp_path
     assert exact["energy"] == Fraction(".60") and exact["total"] == Fraction("1.60")
     assert exact["categories_kwh"] == {"hp": 2, "hc": 0}
     assert ambiguous["kwh"] == 2 and ambiguous["unallocated_kwh"] == 2
-    assert ambiguous["energy"] is None and ambiguous["total"] is None
+    assert ambiguous["energy"] is None and ambiguous["total"] == 1 and ambiguous["status"] == "partial"
 
 
 def test_04r1_clipped_intraday_subscription_prorates_the_short_dst_day(tmp_path):
@@ -515,7 +518,7 @@ def test_04r1_clipped_intraday_subscription_prorates_the_short_dst_day(tmp_path)
     row, = finance.history(SCOPE, day, day+timedelta(days=1))["days"]
     # Paris changes from UTC+1 to UTC+2 at 02:00: 11 of the 23 elapsed hours.
     assert row["subscription"] == Fraction(11, 23)
-    assert not row["subscription_complete"] and row["total"] is None
+    assert not row["subscription_complete"] and row["total"] == Fraction(11,23) and row["status"] == "partial"
 
 
 def test_v8_price_link_never_crosses_contract_cancellations(tmp_path):

@@ -749,7 +749,7 @@ class HAStore(Store):
         return tuple(epoch for epoch in self.epochs_by_id if fingerprint and
                      self._get(db, f"remote_epoch:{epoch}") == fingerprint)
 
-    def half_rows(self, db, catalog, scope, day, now):
+    def half_rows(self, db, catalog, scope, day, now, *, expenses=False):
         a, b = bounds(day, self.zone)
         closed_before = self._get(db, "closed_before")
         observed = instant(now).astimezone(self.zone).date() if now is not None else None
@@ -770,14 +770,18 @@ class HAStore(Store):
             for at, cells in buckets.items():
                 parts.setdefault(at, []).append(Group(g.series, tuple(cells)))
         output = []
+        general = expenses and scope in ("grid", "grid_import", "site_load")
         for at in range(a, b, HALF):
             view = View(tuple(parts.get(at, ())))
             end = min(at+HALF, b)
-            cost = value(view, tariffs, valued=scope != "site_load", complete=view.support == ((at, end),))
+            cost = value(view, tariffs, valued=scope != "site_load", complete=view.support == ((at, end),),
+                         day=day, general=general, subscription_window=(at, end))
             row = HAFinance.project(view, cost, (at, end), day, scope, tariffs)
-            row.update(at=at, total=None)
+            row["at"] = at
+            if not expenses:
+                row["total"] = None  # The raw history detail is not an expense series.
             output.append(row)
-        return output if parts else []
+        return output if parts or any(row["subscription"] is not None for row in output) else []
 
 
 class HAFinance(Finance):
@@ -803,7 +807,10 @@ class HAFinance(Finance):
             if parts:
                 # The civil rows already carry the chosen and valued proofs.
                 # Add the indivisible blocks once; completeness is metadata.
-                out.update(evidence_sums((out, *parts)), trans_civil=parts, status="partial", total=None)
+                out.update(evidence_sums((out, *parts)), trans_civil=parts, status="partial")
+                out["total"] = known_spending(out["energy"], out["subscription"])
+                if out["total"] is None:
+                    out["status"] = "unavailable"
                 support = union(chain.from_iterable(chain((r["_support"] for r in rows),
                                                           (p["support"] for p in parts))))
                 through = support[-1][1]
@@ -811,13 +818,12 @@ class HAFinance(Finance):
                 full = continuous and through == right
                 prefix = continuous and bool(rows[-1].get("open")) and left < through < right
                 out["period_support_complete"] = full
-                if ((full or prefix) and out["expected_days"] == out["subscription_complete_days"]
+                if (out["total"] is not None and (full or prefix)
+                        and out["expected_days"] == out["subscription_complete_days"]
                         and all(r["_exact_energy"] for r in (*rows, *parts) if r["kwh"] is not None)):
-                    out.update(total=known_spending(out["energy"], out["subscription"]),
-                               status="complete" if full else "provisional")
+                    out["status"] = "complete" if full else "provisional"
                     if prefix:
                         out.update(through=through, includes_today=True)
-        out["known_spending"] = known_spending(out["energy"], out["subscription"])
         return out
 
     def day_row(self, db, catalog, scope, day, *, open_at=None, tariffs=None):
@@ -835,8 +841,8 @@ class HAFinance(Finance):
         conflict = cost.partition_excess_kwh
         subtotal = known_spending(cost.justified, cost.estimated)
         energy_state = ("conflict" if conflict else "unavailable" if subtotal is None
-                        else "estimated" if cost.estimated is not None
-                        else "complete" if complete and not cost.unpriced_kwh else "partial")
+                        else "partial" if not complete or cost.unpriced_kwh
+                        else "estimated" if cost.estimated is not None else "complete")
         status = ("provisional" if open_at is not None else "complete") if cost.total is not None else (
             "partial" if subtotal is not None or cost.subscription is not None else "unavailable")
         local_reference = ({"kwh": local.kwh, "energy": local_cost.justified,
@@ -856,8 +862,8 @@ class HAFinance(Finance):
             "statistical_coverage_us": asset.get("statistical_coverage", 0),
             "power_coverage_us": asset.get("coverage", 0) if asset.get("kind") == "power" else 0,
             "origin": asset.get("origin"), "quality": asset.get("quality"), "epoch": asset.get("epoch"),
-            "energy": subtotal, "energy_status": energy_state, "status": status, "total": cost.total,
-            "known_spending": known_spending(subtotal, cost.subscription),
+            "energy": subtotal, "energy_status": energy_state, "status": status,
+            "total": known_spending(subtotal, cost.subscription),
             "justified_energy": cost.justified, "estimated_energy": cost.estimated,
             "estimated_kwh": cost.estimated_kwh, "estimation_reasons": list(cost.estimation_reasons),
             "priced_kwh": cost.justified_kwh + cost.estimated_kwh if view.native else None,

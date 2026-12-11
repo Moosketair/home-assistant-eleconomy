@@ -326,7 +326,7 @@ async def interface(hass, connection, msg):
                                         list(edit["expected"]), edit["fields"], edit["confirmed"], runtime.now())
             runtime.notify("plan")
         else:
-            result = await execute(simulation, runtime.finance, scope, today, runtime.finance_plan, msg["monthly"])
+            result = await execute(simulation, runtime.finance, scope, today, runtime.finance_plan, msg["monthly"], now)
     except (ValueError, OverflowError):
         connection.send_error(msg["id"], const.ERR_INVALID_FORMAT, "Invalid or oversized UI query")
         return

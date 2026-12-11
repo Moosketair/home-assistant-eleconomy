@@ -168,9 +168,13 @@ def _support_excess(claims, reference):
     return excess
 
 
-def value(view, tariffs, *, day=None, general=False, complete=False, provisional=False, valued=True):
+def value(view, tariffs, *, day=None, general=False, complete=False, provisional=False, valued=True,
+          subscription_window=None):
+    fixed, fixed_complete = (tariffs.catalog.subscription(day, window=subscription_window)
+                             if general and day is not None else (None, False))
     if not valued:
-        return Cost(None, None, Fraction(), Fraction(), view.kwh, {}, {}, view.kwh, ("scope",), ())
+        return Cost(None, None, Fraction(), Fraction(), view.kwh, {}, {}, view.kwh, ("scope",), (),
+                    fixed, fixed_complete)
     variants = [(_allocate(groups, tariffs, compare=bool(view.alternative)), groups)
                 for groups in (view.native, view.alternative) if groups]
     if not variants:
@@ -207,7 +211,6 @@ def value(view, tariffs, *, day=None, general=False, complete=False, provisional
         missing.add("unattributed" if not missing else "incomplete")
     if excess is not None:
         missing.add("partition_conflict")
-    fixed, fixed_complete = tariffs.catalog.subscription(day) if general and day is not None else (None, False)
     total = None
     if ((complete or provisional) and exact is not None and not eq and not unknown and excess is None
             and (not general or fixed_complete)):

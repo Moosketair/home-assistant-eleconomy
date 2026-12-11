@@ -101,40 +101,42 @@ function costEvidence(row:Row,l:string) {
     · ${precision(row.estimated_energy,"€",l)}</p>` : nothing;
 }
 
+function expenseStatus(row:Row,l:string) {
+  return row.status==="partial" && row.energy==null && row.subscription!=null
+    ? tr(l,"Partiel · coût énergétique indisponible","Partial · energy cost unavailable")
+    : labelOf(row.status,l);
+}
+
 export function financeRow(row: Row, l: string, fixed = true, decimals?: number) {
-  const energyOnly = fixed && row.total == null && row.energy != null;
-  return html`<div class="amount">${precision(fixed && !energyOnly ? row.total : row.energy,"€",l,decimals)}</div>
-    ${energyOnly ? html`<p class="quiet">${tr(l,"Énergie valorisée seule · total TTC indisponible","Priced energy only · total incl. tax unavailable")}</p>` : nothing}
+  return html`<div class="amount">${precision(fixed ? row.total : row.energy,"€",l,decimals)}</div>
     <p class="secondary-value">${precision(row.kwh,"kWh",l,decimals)}</p>
     ${costEvidence(row,l)}
-    <div class="chips">${chip(labelOf(row.pending || row.pending_days ? "pending" : fixed ? row.status : row.energy_status ?? row.status,l))}
+    <div class="chips">${chip(row.pending || row.pending_days ? labelOf("pending",l) :
+      fixed ? expenseStatus(row,l) : labelOf(row.energy_status ?? row.status,l))}
       ${row.quality ? chip(labelOf(row.quality,l)) : nothing}</div>
     <details><summary>${tr(l,"Détail TTC","Tax-inclusive details")}</summary>${splitBill(row,l,decimals,fixed)}</details>`;
 }
-export function observedBill(row: Row, l: string, zone: string, monthly = false, fixed = true, decimals?: number) {
-  const total = fixed && row.total != null;
-  const cost = total ? row.total : row.energy;
+export function observedBill(row: Row, l: string, zone: string, monthly = false, decimals?: number) {
+  const cost = row.total;
   const provisional = row.status === "provisional";
   return html`<div class="amount">${cost==null?missing(l):precision(cost,"€",l,decimals)}</div>
     ${row.kwh!=null?html`<p class="secondary-value">${fmt(row.kwh,"kWh",l,decimals??2)} ·
       ${tr(l,"Consommation","Consumption")}${row.kwh_status==="partial"?html` (${labelOf("partial",l)})`:nothing}</p>`:
       html`<p class="quiet">${tr(l,"Consommation indisponible","Consumption unavailable")}</p>`}
-    <p class="quiet">${total ? tr(l,"Abonnement inclus","Subscription included") :
-      cost != null ? tr(l,"Énergie seule","Energy only") : tr(l,"Total indisponible","Total unavailable")}
-      ${provisional ? html`· ${monthly ? tr(l,"Aujourd’hui inclus · provisoire","Today included · provisional") :
-        tr(l,"En cours","In progress")}` : row.status === "partial" ? html`· ${tr(l,"Données partielles","Incomplete data")}` : nothing}
+    <p class="quiet">${provisional && monthly ? tr(l,"Aujourd’hui inclus · provisoire","Today included · provisional") :
+      expenseStatus(row,l)}
       ${row.estimated || row.quality?.startsWith("estimated") ? html`· ${tr(l,"Estimé","Estimated")}` : nothing}</p>
     ${row.through ? html`<small>${tr(l,"Relevés jusqu’à","Readings through")} ${clock(row.through,l,zone,true,true)}</small>` : nothing}
     ${costEvidence(row,l)}
     ${row.pending || row.pending_days ? html`<p class="quiet" role="status">${labelOf("pending",l)}${
       row.kwh!=null?tr(l," · dernier résultat disponible"," · last available result"):""}</p>`:nothing}
     <details><summary>${tr(l,"Détails","Details")}</summary>
-      ${splitBill(row,l,decimals,fixed)}
+      ${splitBill(row,l,decimals)}
       ${definitions([
         [tr(l,"Provenance","Origin"),row.origins?.length ? row.origins.map(o=>labelOf(o,l)).join(" · ") : labelOf(row.origin,l)],
         [tr(l,"Qualité","Quality"),row.qualities?.length ? row.qualities.map(q=>labelOf(q,l)).join(" · ") : labelOf(row.quality,l)],
         ...coverageDetails(row,l),
-        ...(monthly && fixed ? [[tr(l,"Total des jours clos","Closed-day total"),precision(row.closed_total,"€",l,decimals)] as [string,string]] : []),
+        ...(monthly ? [[tr(l,"Dépenses calculables des jours clos","Calculable closed-day expenses"),precision(row.closed_total,"€",l,decimals)] as [string,string]] : []),
       ])}</details>`;
 }
 export function coverageDetails(row:Row,l:string):[string,string][] {
@@ -163,9 +165,8 @@ export function splitBill(row: Row, l: string, decimals?: number, fixed = true, 
     ...(fixed ? [[labelOf("subscription",l), `${cost(row.subscription)}${
       row.subscription_complete === false || (row.subscription_complete === undefined && row.expected_days !== undefined && row.expected_days !== row.subscription_complete_days)
          ? ` · ${labelOf("partial",l)}` : ""}`]] as [string,unknown][] : []),
-    ...(fixed && row.total==null && row.energy!=null && row.subscription!=null && row.known_spending!=null ?
-        [[tr(l,"Dépenses calculables (partielles)","Calculable expenses (partial)"),cost(row.known_spending)]] as [string,unknown][] : []),
-    ...(fixed && compactUnit!=="€"?[[provisional ? tr(l,"Total TTC provisoire","Provisional total incl. tax") :
+    ...(fixed && compactUnit!=="€"?[[row.status==="partial" ? tr(l,"Dépenses calculables (partielles)","Calculable expenses (partial)") :
+          provisional ? tr(l,"Total TTC provisoire","Provisional total incl. tax") :
          estimated && row.total != null ? tr(l,"Total TTC estimé","Estimated total incl. tax") : labelOf("total",l), cost(row.total)]] as [string,unknown][] : []),
     [tr(l,"Consommation couverte","Covered consumption"), html`${precision(row.kwh,"",l,decimals)}${row.kwh!=null?html` <span class="nowrap">kWh</span>`:nothing}`],
     ...(row.kwh!=null?[[
@@ -183,18 +184,16 @@ export function splitBill(row: Row, l: string, decimals?: number, fixed = true, 
   ]);
   const metric = compactUnit ? metricFor(compactUnit,fixed) : undefined;
   const status = metric && metricStatus(row,metric);
-  const subtotal=metric==="total" && row.total==null && row.energy!=null;
-  return html`${metric?html`<div class="amount">${precision(subtotal?row.energy:row[metric],compactUnit!,l,decimals)}</div>
+  return html`${metric?html`<div class="amount">${precision(row[metric],compactUnit!,l,decimals)}</div>
     <p class="quiet">${metric==="energy"?tr(l,"Coût de l’énergie, hors abonnement","Energy cost excluding subscription"):
-       subtotal?tr(l,"Coût énergétique connu, hors abonnement","Known energy cost, excluding subscription"):
        metric==="total"?(provisional?tr(l,"Total TTC provisoire","Provisional total incl. tax"):
         estimated&&row.total!=null?tr(l,"Total TTC estimé","Estimated total incl. tax"):labelOf("total",l)):
         tr(l,"Consommation couverte","Covered consumption")}
-      ${!row.open&&status&&!(metric==="total"&&status==="estimated")?html` · ${labelOf(status,l)}`:nothing}</p>`:nothing}
+       ${!row.open&&status&&!(metric==="total"&&status==="estimated")?html` · ${metric==="total"?expenseStatus(row,l):labelOf(status,l)}`:nothing}</p>`:nothing}
     ${row.open && zone ? html`<p class="quiet">${metric==="kwh" ? (status==="provisional"?
       tr(l,"Consommation provisoire","Provisional consumption"):labelOf(status,l)):
       provisional ? tr(l,"Cumul provisoire","Provisional total") :
-      tr(l,"Données partielles","Incomplete data")}${row.through != null ? html` · ${tr(l,"Relevés jusqu’à","Readings through")}
+       expenseStatus(row,l)}${row.through != null ? html` · ${tr(l,"Relevés jusqu’à","Readings through")}
     ${clock(row.through,l,zone,true,true)}` : nothing}</p>` : nothing}
     ${estimated && zone ? html`<p class="quiet">${powerEstimate ?
     tr(l,"Inclut des estimations par intégration de puissance","Includes estimates from power integration") :
@@ -248,29 +247,35 @@ export function power(live: Live, samples: Sample[], l: string, zone: string, mi
 }
 export function graph(result: Timeline, l: string, unit: Unit, fixed: boolean, labels: Labels,
                       orientation: Orientation, decimals?: number, palette?: Record<string,string>) {
-  const unavailableTotal=unit==="€"&&fixed&&result.resolution!=="half"&&result.bars.some(r=>r.total==null&&r.energy!=null);
   const crossings=result.summary.trans_civil;
   return html`${crossings?.length?html`<p class="quiet">${tr(l,
     "Relevés traversant minuit inclus dans le bilan de la période, sans répartition par jour.",
     "Readings spanning midnight are included in the period report, without splitting them into days.")}</p>`:nothing}
-    ${unavailableTotal?html`<p class="quiet">${tr(l,"Totaux incomplets : graphique hors abonnement",
-     "Incomplete totals: chart excludes subscription")}</p>`:nothing}
-     <eleconomy-bars .rows=${result.bars} .lang=${l} .unit=${unit} .fixed=${fixed && !unavailableTotal && result.resolution !== "half"}
+     <eleconomy-bars .rows=${result.bars} .lang=${l} .unit=${unit} .fixed=${fixed}
        .labels=${labels} .orientation=${orientation} .decimals=${decimals} .palette=${palette ?? {}}></eleconomy-bars>`;
 }
 export function forecast(data: Forecast | null, l: string, decimals?: number) {
   if (!data) return html`<p class="quiet">${missing(l)}</p>`;
   return html`<div class="amount">${precision(data.total,"€",l,decimals)}</div>
     <p class="quiet">${labelOf(data.status,l)} · ${civilLabel({start:data.start,end:data.end_exclusive},l)}</p>
+    ${data.reason==="observed_exceeds_forecast"?html`<p class="quiet">${tr(l,
+      "Le scénario est déjà inférieur aux dépenses observées.","The scenario is already below observed expenses.")}</p>`:nothing}
     <details><summary>${tr(l,"Constat, scénario et couverture","Actuals, scenario and coverage")}</summary>
       ${definitions([
-        [tr(l,"Total des jours clos","Closed-day total"),precision(data.actual.total,"€",l,decimals)],
-        [tr(l,"Énergie modélisée","Modelled energy cost"),precision(data.future_energy,"€",l,decimals)],
+        [tr(l,"Dépenses calculables des jours clos","Calculable closed-day expenses"),precision(data.actual.total,"€",l,decimals)],
+        [tr(l,"Abonnement des jours clos","Closed-day subscription"),precision(data.actual.subscription,"€",l,decimals)],
+        [tr(l,"Complément historique estimé (hors mesures)","Estimated historical expenses (not measurements)"),precision(data.historical_estimated_energy,"€",l,decimals)],
+        [tr(l,"Énergie future modélisée","Modelled future energy cost"),precision(data.future_energy,"€",l,decimals)],
         [tr(l,"Abonnement futur","Future subscription"),precision(data.future_subscription,"€",l,decimals)],
         [tr(l,"Jours clos incomplets","Incomplete closed days"),data.historical_missing_days],
+        [tr(l,"Dont jours avec estimation","Of which estimated"),data.historical_modeled_days ?? 0],
+        ...(data.historical_modeled_days?[[tr(l,"Méthodes du complément historique","Historical estimate methods"),
+          Object.entries(data.historical_methods ?? {}).map(([m,n])=>`${labelOf(m,l)} (${n})`).join(" · ")]] as [string,unknown][]:[]),
         [tr(l,"Jours modélisés","Modelled days"),`${data.modeled_energy_days}/${data.future_days}`],
         [tr(l,"Méthodes","Methods"),Object.entries(data.methods).map(([m,n]) => `${labelOf(m,l)} (${n})`).join(" · ") || "—"],
-      ])}</details>`;
+      ])}${data.historical_modeled_days?html`<p class="quiet">${tr(l,
+        "Seules les dépenses manquantes sont estimées, d’après des jours comparables ou les bornes tarifaires. Aucune mesure n’est ajoutée.",
+        "Only missing expenses are estimated, from comparable days or tariff bounds. No readings are added.")}</p>`:nothing}</details>`;
 }
 export function budget(data: Dashboard, l: string, decimals?: number, mode = "arrows", zone = "UTC") {
   const b = data.budget;
@@ -293,14 +298,12 @@ export function budget(data: Dashboard, l: string, decimals?: number, mode = "ar
       tr(l,"Dépassement prévu","Projected overrun"))],
   ])}
   <p class="quiet">${actual.status==="provisional"?tr(l,"Aujourd’hui inclus · provisoire","Today included · provisional"):
-    tr(l,"Total indisponible : données incomplètes","Total unavailable: incomplete data")}
+     expenseStatus(actual,l)}
     ${actual.through!=null?html` · ${tr(l,"Relevés jusqu’à","Readings through")} ${clock(actual.through,l,zone,true,true)}`:nothing}
     ${actual.estimated?html` · ${tr(l,"Inclut des estimations","Includes estimates")}`:nothing}</p>
   ${decimals!=null&&decimals<2?html`<p class="quiet">${tr(l,"Seuils comparés au centime","Thresholds compared to the cent")}</p>`:nothing}
   <details><summary>${tr(l,"Détails du budget","Budget details")}</summary>${definitions([
     [tr(l,"Dépenses des jours clos","Closed-day costs"),precision(actual.closed_total,"€",l,decimals)],
-    ...(actual.total==null&&actual.energy!=null?[[tr(l,"Coût de l’énergie connu (hors abonnement)","Known energy cost (excluding subscription)"),
-      precision(actual.energy,"€",l,decimals)]] as [string,string][]:[]),
     [tr(l,"Solde provisoire du budget","Provisional budget balance"),precision(b.remaining,"€",l,decimals)],
     [tr(l,"Dépassement prévu","Projected overrun"),precision(b.projected_overrun,"€",l,decimals)],
   ])}<p class="quiet">${tr(l,"Le budget à ce jour inclut une part par jour civil, comme l’abonnement. La prévision modélise aujourd’hui en entier, sans ajouter deux fois ses dépenses.",

@@ -796,6 +796,8 @@
           "billing_period": {
             "name": "My billed consumption period",
             "data": {
+              "cycle_mode": "Billing cycle mode",
+              "next_count": "Next-cycle instalments (0: no recommendation)",
               "billing_start": "First day",
               "billing_last_day": "Last day included",
               "clear_billing": "Clear billing period dates",
@@ -995,6 +997,13 @@
         "hours": {
           "name": "Off-peak ranges"
         }
+      }
+    },
+    "cycle_mode": {
+      "options": {
+        "none": "Not configured",
+        "automatic": "Automatic indicative suggestion",
+        "manual": "Manual dates"
       }
     },
     "payment_status": {

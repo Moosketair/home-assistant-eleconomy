@@ -277,8 +277,6 @@ export class Panel extends LitElement {
   }
   private graphTools() {
     return html`<div class="tools">${this.units()}
-      ${this.prefs.unit==="€"?this.toggle(this.t("Inclure l’abonnement","Include subscription"),this.prefs.fixed,
-        fixed => this.change({fixed})):nothing}
       ${this.select(this.t("Valeurs","Values"),this.prefs.labels,[["auto",this.t("Automatique","Automatic")],["always",this.t("Toujours","Always")],["never",this.t("Jamais","Never")]],labels => this.change({labels}))}
       ${this.select(this.t("Orientation","Orientation"),this.prefs.orientation,[["auto",this.t("Adaptative","Adaptive")],["horizontal",this.t("Horizontale","Horizontal")],["tilted",this.t("Inclinée","Tilted")]],orientation => this.change({orientation}))}</div>`;
   }
@@ -286,7 +284,7 @@ export class Panel extends LitElement {
     return (["€","kWh"] as Unit[]).map(unit => html`<button aria-pressed=${this.prefs.unit === unit} @click=${() => this.change({unit})}>${unit}</button>`);
   }
   private timeline(result: Timeline) {
-    return graph(result,this.l,this.prefs.unit,this.prefs.fixed,this.prefs.labels,this.prefs.orientation);
+    return graph(result,this.l,this.prefs.unit,true,this.prefs.labels,this.prefs.orientation);
   }
   private showBlock(b: Block, c: Context) {
     const l = this.l;
@@ -459,7 +457,7 @@ export class Panel extends LitElement {
         <p class="quiet">${civilLabel(range,l)} · ${this.t("Constat, pas de prévision","Actuals, not forecast")}</p>
         ${fixedDay ? html`<p class="callout">${this.t("Demi-heures de la source retenue, si disponibles. Abonnement séparé au jour ; aucun détail recréé après purge.",
           "Half-hours of the selected source, if available. Subscription kept separate by day; purged detail is not recreated.")}</p>` : nothing}
-        ${splitBill(v.summary,l,undefined,this.prefs.fixed,c.zone)}
+        ${splitBill(v.summary,l,undefined,true,c.zone)}
          ${this.breakdown(v.summary)}
          ${curveView(v.curve,l,c.zone,fixedDay&&c.mode!=="local"&&span.start<c.today)}
       `):html`<p class="quiet">${this.t("Aucune période constatée disponible pour ce choix.","No observed period available for this choice.")}</p>`}
@@ -916,17 +914,31 @@ export class Panel extends LitElement {
     return html`<div class="section-stack">
       ${wait(this.reads.read<Dashboard>("dashboard"),l,d=>html`
          ${tile(this.t("Mon cycle de facturation","My billing cycle"),"mdi:scale-balance",html`
-          <p class="quiet">${d.plan.start&&d.plan.end?civilLabel(d.plan as Range,l):
+          <p class="quiet">${d.cycle?.start&&d.cycle.end?html`${civilLabel(d.cycle as Range,l)} · ${
+            d.cycle.mode==="automatic"?this.t("Suggestion indicative, non confirmée","Indicative suggestion, not confirmed"):
+            d.cycle.confirmed?this.t("Association aux versements confirmée","Payment association confirmed"):
+            this.t("Dates manuelles, versements à associer","Manual dates, payments not linked")}`:
+            d.cycle?.reason==="conflicting_cycle_dates"?this.t("Les dates du contrat et de l’échéancier ne concordent pas.","Contract and schedule dates are inconsistent."):
+            d.cycle?.reason==="missing_contract_start"?this.t("Début de contrat inconnu : pas de proposition.","Contract start unknown: no suggestion."):
             this.t("Période de consommation facturée non renseignée","Billed consumption period not entered")}</p>
           <div class="price-grid">${[
             [this.t("Total estimé du cycle","Estimated billing cycle total"),precision(d.billing?.total,"€",l)],
              [this.t("Mensualité actuelle","Current instalment"),precision(d.plan.schedule?.amount??d.plan.monthly,"€",l)],
             [this.t("Régularisation estimée (mensualité inchangée)","Estimated settlement (unchanged payments)"),this.balanceText(d.settlement)],
-            [this.t("Mensualité conseillée","Suggested instalment"),precision(d.settlement.replacement,"€",l)],
+             [this.t("Ajustement des échéances restantes","Adjustment of remaining instalments"),precision(d.settlement.replacement,"€",l)],
+             [this.t("Solde estimé à ce jour","Estimated balance to date"),`${precision(d.settlement.balance_to_date,"€",l)}${
+               d.settlement.balance_to_date_status==="partial"?` · ${labelOf("partial",l)}`:""}`],
           ].map(([label,value])=>html`<div class="price-tile"><small>${label}</small><b>${value}</b></div>`)}</div>
           <p class="quiet">${this.t("Estimation Eleconomy, pas une facture officielle.",
              "Eleconomy estimate, not an official bill.")}</p>
-          ${d.settlement.cycle_not_linked?unlinkedPayments(l):nothing}
+           ${d.settlement.cycle_not_linked?unlinkedPayments(l):nothing}
+           ${d.settlement.remaining_installments===0?html`<p class="quiet">${this.t(
+             "Aucune échéance restante à ajuster.","No remaining instalments to adjust.")}</p>`:nothing}
+           ${d.next_cycle?html`<p class="quiet">${this.t("Prochain cycle","Next cycle")}${
+             d.next_cycle.start&&d.next_cycle.end?` · ${civilLabel(d.next_cycle as Range,l)}`:""} · ${
+             d.next_cycle.count} ${this.t("versements choisis","chosen instalments")} · ${
+             d.next_cycle.monthly==null?this.t("Projection saisonnière non disponible","Seasonal projection unavailable"):
+             precision(d.next_cycle.monthly,"€",l)}</p>`:nothing}
            ${d.plan.schedule?html`<section class="payment-summary">
            <h3>${this.t("Mon échéancier","My payment schedule")}</h3>
            ${definitions([

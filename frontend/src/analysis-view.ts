@@ -6,7 +6,7 @@ import { definitions, precision } from "./views.ts";
 type Delta = {difference: Decimal; percent: Decimal; direction: "higher"|"lower"|"equal"|"unknown"};
 export type Comparison = {
   start:string; end:string; reference_start:string; reference_end:string;
-  through:number|null; reference_through:number|null; method:string; estimated:boolean; kwh:Delta; eur:Delta;
+  through:number|null; reference_through:number|null; method:string; estimated:boolean; kwh:Delta; eur:Delta; eur_status?:string;
 };
 export type IndicatorMode = "amounts"|"arrows"|"neutral";
 export type CalendarRow = Row & {label:string; outdoor_c?:Decimal};
@@ -31,11 +31,12 @@ export function comparisonView(value:Comparison,l:string,zone:string,mode:Indica
       ${d.percent == null ? "" : precision(d.percent,"%",l)}</b> ${precision(d.difference,unit,l)}</span>`;
   };
   return html`<div class="comparison-result"><p class="quiet">${tr(l,"Référence","Reference")} : ${ranges}
-    · ${prefix ? tr(l,"même heure, énergie hors abonnement","same time, energy cost without subscription")
+    · ${prefix ? tr(l,"même heure, part journalière d’abonnement comprise","same time, including the daily subscription share")
        : tr(l,"jours clos","closed days")}
     ${value.estimated ? ` · ${tr(l,"estimé","estimated")}` : ""}</p>
     ${definitions([[tr(l,"Écart de consommation","Consumption change"),delta(value.kwh,"kWh",false)],
-      [tr(l,"Écart de dépenses","Cost change"),delta(value.eur,"€",true)]])}</div>`;
+      [tr(l,"Écart de dépenses","Cost change"),html`${delta(value.eur,"€",value.eur_status!=="partial")}${
+        value.eur_status==="partial"?` · ${labelOf("partial",l)}`:""}`]])}</div>`;
 }
 
 export function backgroundView(data:Background,l:string) {

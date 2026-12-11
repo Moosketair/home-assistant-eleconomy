@@ -307,16 +307,18 @@ class Catalog:
         self._windows[day] = tuple(result)
         return self._windows[day]
 
-    def subscription(self, day):
+    def subscription(self, day, *, window=None):
         left, right = bounds(day, self.zone)
+        start, end = window or (left, right)
         known = Fraction()
         covered = 0
         for a, b, rate in self.slices(day):
+            duration = min(end, b) - max(start, a)
             contract = rate.contract
-            if contract and contract.monthly is not None:
-                covered += b - a
-                known += Fraction(contract.monthly) * (b-a) / (right-left) / monthrange(day.year, day.month)[1]
-        return (known if covered else None), covered == right-left
+            if duration > 0 and contract and contract.monthly is not None:
+                covered += duration
+                known += Fraction(contract.monthly) * duration / (right-left) / monthrange(day.year, day.month)[1]
+        return (known if covered else None), covered == end-start
 
     def live(self, at, watts, observed=None, *, prefer_observed=False):
         rate = self.rate(at, observed, prefer_observed=prefer_observed)

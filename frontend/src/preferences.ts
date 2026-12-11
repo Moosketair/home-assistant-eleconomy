@@ -7,13 +7,13 @@ export const blocks = ["power","today","month","tariff","history","devices","mon
 export type Block = typeof blocks[number];
 export const minuteOptions = [15,30,60,180,360,1440];
 export interface Preferences {
-  period: Period; unit: Unit; fixed: boolean; labels: Labels; orientation: Orientation;
+  period: Period; unit: Unit; labels: Labels; orientation: Orientation;
   power: number; devices: Display; group: Group; rank: Rank; summary: Block[];
   appearance: Record<string, Appearance>; custom?: Range;
   equipmentPeriod: "day" | "week" | "month"; reliabilityPeriod: "week" | "month";
   indicators: IndicatorMode;
 }
-const defaults: Preferences = {period:"week", unit:"€", fixed:true, labels:"auto", orientation:"auto", power:60,
+const defaults: Preferences = {period:"week", unit:"€", labels:"auto", orientation:"auto", power:60,
   devices:"bars", group:"device", rank:"auto", summary:[...blocks], appearance:{},
   equipmentPeriod:"month", reliabilityPeriod:"week", indicators:"arrows"};
 function oneOf<T>(value: unknown, values: readonly T[], fallback: T): T {
@@ -30,7 +30,6 @@ export function sanitizePrefs(value: unknown): Preferences {
   }
   return {
     period: oneOf(p.period,periods,defaults.period), unit: oneOf(p.unit,["€","kWh"],defaults.unit),
-    fixed: typeof p.fixed === "boolean" ? p.fixed : defaults.fixed,
     labels: oneOf(p.labels,["auto","always","never"],defaults.labels),
     orientation: oneOf(p.orientation,["auto","horizontal","tilted"],defaults.orientation),
     power: oneOf(p.power,minuteOptions,defaults.power),

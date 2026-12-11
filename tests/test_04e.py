@@ -196,7 +196,8 @@ def test_irregular_boundary_remains_unpriced_and_fine_detail_expires(tmp_path):
     add_curve(store,watts=1001,step="PT5M")
     row=report(finance)
     assert row["kwh"]==Decimal("24.024") and row["energy_status"]=="partial"
-    assert row["total"] is None and row["priced_kwh"]<row["kwh"]
+    assert row["total"] == row["energy"] + row["subscription"] and row["status"] == "partial"
+    assert row["priced_kwh"]<row["kwh"]
     before=row["energy"]
     store.maintain(NOW+4*24*HOUR)
     curve=timeline(finance,SCOPE,DAY,NEXT,"half")["curve"]

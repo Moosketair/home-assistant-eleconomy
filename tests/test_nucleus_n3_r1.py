@@ -49,11 +49,10 @@ def test_crossing_needs_counting_identity_not_just_adjacent_support(tmp_path, ci
 
     outcome = finance.history("grid_import", DAY, STOP)
     assert [r["kwh"] for r in outcome["days"]] == [1, 1]
-    assert all(r["total"] is None for r in outcome["days"])
+    assert all(r["total"] == F(".30") and r["status"] == "partial" for r in outcome["days"])
     row = outcome["summary"]
     assert row["kwh"] == (3 if allowed else 2)
-    assert row["energy"] == row["known_spending"] == (F(".90") if allowed else F(".60"))
-    assert row["total"] == (F(".90") if allowed else None)
+    assert row["energy"] == row["total"] == (F(".90") if allowed else F(".60"))
     assert row["status"] == ("complete" if allowed else "partial")
     assert bool(store.history_range("grid_import", DAY, STOP)["trans_civil"]) is allowed
     with store.transaction(write=False) as db:
@@ -83,13 +82,14 @@ def test_supported_fractions_priced_once_in_any_order(tmp_path, order, gap):
     expected_kwh = F(2, 3) if gap == "overlap" else F(23, 30)
     expected_cost = {"none": ".23", "time": ".23", "price": ".30", "overlap": ".20"}[gap]
     assert row["kwh"] == expected_kwh and row["energy"] == F(expected_cost)
-    assert row["total"] == (F(".23") if gap == "none" else None)
+    assert row["total"] == F(expected_cost)
+    assert row["status"] == ("complete" if gap == "none" else "partial")
     assert row.get("period_support_complete", False) is (gap in ("none", "price"))
     assert finance.history("grid_import", DAY, END)["summary"]["kwh"] == F(1, 3)
     year = finance.history("grid_import", DAY.replace(month=1, day=1),
                            DAY.replace(year=DAY.year+1, month=1, day=1))["summary"]
     assert year["kwh"] == expected_kwh and year["energy"] == F(expected_cost)
-    assert year["total"] is None and year["status"] == "partial"
+    assert year["total"] == F(expected_cost) and year["status"] == "partial"
 
 
 def test_expenses_known_despite_missing_consumption(tmp_path):
@@ -104,7 +104,7 @@ def test_expenses_known_despite_missing_consumption(tmp_path):
     report = finance.history("grid_import", first, end)
     month = report["summary"]
     assert month["kwh"] == 300 and month["energy"] == 60 and month["subscription"] == F("23.39")
-    assert month["known_spending"] == F("83.39") and month["total"] is None and month["status"] == "partial"
+    assert month["total"] == F("83.39") and month["status"] == "partial"
     assert report["days"][0]["kwh"] is None and report["days"][0]["energy"] is None
 
 
@@ -134,7 +134,7 @@ def test_equipment_list_and_detail_include_same_indivisible_cost(tmp_path):
     detail = device_period(finance, "grid_import", DEVICE, [], END, {})["month"]
     for row in (detail, listed):
         assert row["kwh"] == 1 and row["energy"] == F(".20")
-        assert row["subscription"] is None and row["total"] is None and row["status"] == "partial"
+        assert row["subscription"] is None and row["total"] == F(".20") and row["status"] == "partial"
     assert finance.history(DEVICE, DAY, END)["summary"]["kwh"] is None
     assert finance.history(DEVICE, END, STOP)["summary"]["kwh"] is None
 
@@ -155,8 +155,7 @@ def test_disjoint_support_ignores_envelope_only_day(tmp_path):
     assert [row["kwh"] for row in report["days"]] == [1, 1, 1]
     period = report["summary"]
     assert period["trans_civil"][0]["support"] == support
-    assert period["kwh"] == 4 and period["known_spending"] == F(".80")
-    assert period["total"] is None and period["status"] == "partial"
+    assert period["kwh"] == 4 and period["total"] == F(".80") and period["status"] == "partial"
 
 
 @pytest.mark.parametrize("amount", ("0", "23.39"))
@@ -168,5 +167,5 @@ def test_open_period_with_known_fixed_cost_only_is_partial(tmp_path, amount):
         catalog = store._catalog(db)
         current = finance.day_row(db, catalog, "grid_import", DAY, open_at=A+HOUR)
         row = finance.period_summary(db, catalog, "grid_import", [current], now=A+HOUR)
-    assert row["subscription"] == row["known_spending"] == F(amount)/30
-    assert row["total"] is None and row["status"] == "partial"
+    assert row["subscription"] == row["total"] == F(amount)/30
+    assert row["status"] == "partial" and row["energy"] is None

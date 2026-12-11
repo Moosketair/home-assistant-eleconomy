@@ -47,10 +47,11 @@ def test_observed_today_and_midnight(tmp_path, price, monthly, gap):
         closed=timeline(finance,scope,yesterday,today+timedelta(days=1),"day",end)
         assert closed["summary"]["total"]==7 and closed["summary"]["subscription"]==2
         new=dashboard(finance,scope,today+timedelta(days=1),{},end)["observed"]["today"]
-        assert new["total"] is None and new["kwh"] is None
+        assert new["total"] == Fraction(29,31) and new["status"] == "partial" and new["kwh"] is None
     else:
-        assert result["summary"]["total"] is None
-        assert result["bars"][-1]["total"] is None
+        expected = (2 if price else 0) + (1 if monthly else 0)
+        assert result["summary"]["total"] == 2*expected and result["summary"]["status"] == "partial"
+        assert result["bars"][-1]["total"] == expected and result["bars"][-1]["status"] == "partial"
 
 
 @pytest.mark.parametrize("date_label,utc_hour", [("2026-07-10",20),("2026-12-02",21)])
@@ -129,7 +130,8 @@ def test_partial_summary_keeps_closed_power_estimate_and_simulation_basis(tmp_pa
         assert replace_day(store,epochs["power"],closed,"recorder",[Span(a,b,Decimal(kwh),"estimated_power")])
         data = dashboard(finance,scope,today,plan,b+HOUR)
         month = data["observed"]["month"]
-        assert month["total"] is None and month["energy"] == Fraction(kwh,4)
+        assert month["total"] == Fraction(kwh,4)+2 and month["status"] == "partial"
+        assert month["energy"] == Fraction(kwh,4)
         assert month["estimated"] and month["qualities"] == ["estimated_power"]
         assert month["origins"] == ["recorder"]
         trial = simulation(finance,scope,today,plan,"80")

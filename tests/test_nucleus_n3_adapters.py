@@ -80,7 +80,7 @@ def test_linked_material_overclaim_survives_purge_and_blocks_ttc(tmp_path):
     store.close(B, era=0)
     before, = finance.history("grid_import", DAY, END)["days"]
     assert before["kwh"] == 10 and before["justified_energy"] == 2
-    assert before["total"] is None and before["partition_excess_kwh"] == 3
+    assert before["total"] == 2 and before["status"] == "partial" and before["partition_excess_kwh"] == 3
     store.purge(B+100*24*HOUR, era=0)
     assert finance.history("grid_import", DAY, END)["days"] == [before]
 

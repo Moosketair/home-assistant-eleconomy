@@ -150,7 +150,7 @@ export class Card extends LitElement {
     const money=(data:Dashboard)=>{
       if(key==="today"||key==="month")return observedBill(
         key==="today"?(this.reads.read<Live>("live").data?.today??data.observed.today):data.observed.month,
-        l,ctx.zone,key==="month",c.subscription,c.decimals);
+        l,ctx.zone,key==="month",c.decimals);
       if(key==="budget")return budget(data,l,c.decimals,c.indicators,ctx.zone);
       if(key==="forecast")return forecast(data.month,l,c.decimals);
       if(data.settlement.cycle_not_linked)return unlinkedPayments(l);
@@ -172,8 +172,8 @@ export class Card extends LitElement {
         ${devices(x,ctx,this.hass,l,{unit:c.unit,
            view:c.graph?c.device_view:"list",decimals:c.decimals,filter:c.devices,palette:appliedPalette(c),compact:true})}`;}):
       key==="history"?wait(this.reads.read<Timeline>("history"),l,x=>html`
-          ${c.graph?graph(x,l,c.unit,c.subscription,c.labels,c.orientation,c.decimals,appliedPalette(c)):nothing}
-          ${splitBill(x.summary,l,c.decimals,c.subscription,ctx.zone,c.unit)}
+          ${c.graph?graph(x,l,c.unit,true,c.labels,c.orientation,c.decimals,appliedPalette(c)):nothing}
+          ${splitBill(x.summary,l,c.decimals,true,ctx.zone,c.unit)}
           ${c.style==="technical"?html`<p class="technical-note">${x.bars.length} ${tr(l,"points affichés","displayed points")}
             · ${x.summary.origins?.map(o=>labelOf(o,l)).join(" / ")||tr(l,"Source non déterminée","Source not established")}
             ${x.summary.expected_days?html` · ${x.summary.complete_days??0}/${x.summary.expected_days} ${tr(l,"jours de coût complet","days with complete cost")}`:nothing}
@@ -332,7 +332,6 @@ export class CardEditor extends LitElement {
       {name:"devices",selector:{entity:{multiple:true,filter:[{domain:"sensor",device_class:["energy","power"]}]}}},
       ]:[]),
       ...(hasChart?[bool("graph")]:[]),
-      ...(cfg.unit==="€"&&cfg.blocks.some(b=>["history","today","month"].includes(b))?[bool("subscription")]:[]),
       ...(cfg.graph&&cfg.blocks.includes("power")?[picker("summary_period",minuteOptions.map(String),minuteOptions.map(n=>n<60?`${n} min`:`${n/60} h`)),
         bool("show_power_picker")]:[]),
       ...(cfg.graph&&cfg.blocks.includes("history")?[
@@ -360,7 +359,7 @@ export class CardEditor extends LitElement {
       unit:t("Unité","Unit"),columns:t("Organisation interne","Internal layout"),device_view:t("Présentation des équipements","Device presentation"),
       devices:t("Filtrer les équipements configurés","Filter configured devices"),graph:t("Afficher les graphiques","Show charts"),
       show_power_picker:t("Afficher le sélecteur de relevé","Show sample picker"),
-      subscription:t("Inclure l’abonnement","Include subscription"),summary_period:t("Fenêtre de puissance","Power window"),
+      summary_period:t("Fenêtre de puissance","Power window"),
       labels:t("Valeurs au-dessus des barres","Values above bars"),orientation:t("Orientation des valeurs","Label orientation"),
       indicators:t("Couleurs des comparaisons","Comparison colors"),
       decimals:t("Décimales (affichage seul)","Decimals (display only)"),font_size:t("Taille du texte (px)","Text size (px)"),
@@ -381,7 +380,7 @@ export class CardEditor extends LitElement {
     const series=paletteKeys.filter(key=>cfg.graph && (
       (key==="power"&&cfg.blocks.includes("power")) || (key==="base"&&cfg.blocks.includes("devices")) ||
       (cfg.blocks.includes("history")&&(key==="kwh"?cfg.unit==="kWh":key==="energy"?cfg.unit==="€":
-        key==="subscription"?cfg.unit==="€"&&cfg.subscription:key!=="power"))
+        key==="subscription"?cfg.unit==="€":key!=="power"))
     ));
      const editColor=(keys:string[],mode:"default"|"theme"|"custom",value?:string)=>{
        const palette={...(this.raw.palette && typeof this.raw.palette==="object"?this.raw.palette:{})} as Record<string,unknown>;
@@ -394,11 +393,10 @@ export class CardEditor extends LitElement {
        }
        this.emit({palette,palette_theme:[...theme]});
      };
-     const fixed=cfg.subscription && this.reads.read<Timeline>("color-timeline").data?.resolution!=="half";
      const realized=new Set([
        ...Object.keys(this.reads.read<Live>("color-live").data?.tariff.contract?.prices??{}),
        ...(this.reads.read<Timeline>("color-timeline").data?.bars??[]).flatMap(
-         row=>(row.segments?.[metricFor(cfg.unit,fixed)]??[]).map(s=>s.key)),
+          row=>(row.segments?.[metricFor(cfg.unit,true)]??[]).map(s=>s.key)),
      ]);
      const tariffColors=new Set(paletteKeys.slice(0,9));
      const primary=series.filter(key=>!tariffColors.has(key)||realized.has(key)||key==="base"&&cfg.blocks.includes("devices"));

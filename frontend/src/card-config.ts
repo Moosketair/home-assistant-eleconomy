@@ -20,7 +20,7 @@ export type CardPeriod = "day" | "week" | "month" | "year";
 export const cardStyles = ["legacy","classic","premium","minimal","technical"] as const;
 export interface CardConfig {
   preset: Model; blocks: CardBlock[]; title: string; icon: string; period: CardPeriod; period_offset: number; summary_period: number;
-  devices: string[]; device_view: Display; unit: Unit; subscription: boolean; graph: boolean;
+  devices: string[]; device_view: Display; unit: Unit; graph: boolean;
   palette: Record<string,string>; columns: "grid"|"list"; labels: Labels; orientation: Orientation;
   decimals: number | undefined; text_size: number; padding: number; gap: number; transparent: boolean;
   action: "none"|"navigate"; tab: Tab; refresh: number;
@@ -48,7 +48,7 @@ export function configOf(raw:Record<string,unknown>):CardConfig {
     summary_period:allowed(raw.summary_period,minuteOptions,60),
     devices:Array.isArray(raw.devices)?[...new Set(raw.devices.filter((x):x is string=>typeof x==="string"&&x.length<=255))].slice(0,64):[],
     device_view:allowed(raw.device_view,["bars","list","ring"],"bars"),
-    unit:allowed(raw.unit,["€","kWh"],"€"), subscription:raw.subscription!==false,graph:raw.graph!==false,palette,
+    unit:allowed(raw.unit,["€","kWh"],"€"), graph:raw.graph!==false,palette,
     columns:allowed(raw.columns,["grid","list"],"list"),
     labels:allowed(raw.labels,["auto","always","never"],"auto"), orientation:allowed(raw.orientation,["auto","horizontal","tilted"],"auto"),
     decimals:typeof raw.decimals==="number"?number(raw.decimals,0,6,2):undefined,

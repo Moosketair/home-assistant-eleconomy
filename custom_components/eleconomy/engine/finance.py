@@ -106,7 +106,7 @@ def summarize(rows):
     sums = evidence_sums(rows)
     good = sum(r["status"] in ("complete", "estimated") for r in rows)
     complete = bool(rows) and good == len(rows)
-    sums["total"] = sum(r["total"] for r in rows) if complete else None
+    sums["total"] = known_spending(sums["energy"], sums["subscription"])
     sums["status"] = ("estimated" if any(r["status"] == "estimated" for r in rows) else "complete"
                       ) if complete else ("partial" if sums["energy"] is not None or
                                            sums["subscription"] is not None else "unavailable")
@@ -124,7 +124,7 @@ def summarize(rows):
 def observed_summary(closed, current):
     """Combine exact closed aggregates and one open day, never a forecast."""
     data = {**closed, "open": True, "through": current["through"],
-            "closed_total": closed["total"], "includes_today": False,
+            "closed_total": closed["total"], "includes_today": current["total"] is not None,
             "status": "partial", "total": None,
             "origin": current["origin"], "quality": current["quality"],
             "coverage_us": current["coverage_us"], "day_us": current["day_us"],
@@ -135,17 +135,17 @@ def observed_summary(closed, current):
         data[plural] = sorted(set(closed[plural]) | ({current[key]} if current[key] else set()))
     data["estimated"] = any(q.startswith("estimated") for q in data["qualities"])
     data.update(evidence_sums((closed, current)))
+    data["total"] = known_spending(data["energy"], data["subscription"])
     data["subscription_complete"] = (closed["expected_days"] == closed["subscription_complete_days"]
                                      and current["subscription_complete"])
     data["pending_days"] += int(current["pending"])
     data["subscription_complete_days"] += int(current["subscription_complete"])
     data["tariff_conflict_days"] += int(current["tariff_conflict"] is not None)
     data["expected_days"] += 1
-    if data["energy"] is None and data["kwh"] is None and data["subscription"] is None:
+    if data["total"] is None:
         data["status"] = "unavailable"
-    if current["status"] == "provisional" and (closed["total"] is not None or data["expected_days"] == 1):
-        data.update(total=(closed["total"] or Fraction()) + current["total"],
-                    status="provisional", includes_today=True)
+    if current["status"] == "provisional" and closed["expected_days"] == closed["complete_days"]:
+        data.update(status="provisional", includes_today=True)
     return data
 
 

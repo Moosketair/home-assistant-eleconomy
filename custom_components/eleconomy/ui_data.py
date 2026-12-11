@@ -17,9 +17,10 @@ def consumption_status(row):
     """Coverage of kWh is independent of prices and subscription."""
     if row["kwh"] is None:
         return "pending" if row.get("pending") else "unavailable"
-    if row.get("open") and row["through"] is not None and row["coverage_us"] == row["through"]-row["since"] > 0:
+    covered = row["coverage_us"] + row.get("statistical_coverage_us", 0)
+    if row.get("open") and row["through"] is not None and covered == row["through"]-row["since"] > 0:
         return "provisional"
-    if row["coverage_us"] != row["day_us"]:
+    if covered != row["day_us"]:
         return "partial"
     return "estimated" if (row.get("quality") or "").startswith("estimated") else "complete"
 
@@ -127,6 +128,7 @@ def dashboard(finance, scope, today, plan, now):
     data["plan"] = {k: v for k, v in plan.items() if k not in PLAN_METADATA}
     data["simulation_basis"] = _simulation_basis(today, plan, data["billing"])
     current = data["budget"]
+    actual = data["observed"]["month"]
     goal = current["goal"]
     through = (today - today.replace(day=1)).days
     span = (date.fromisoformat(data["month"]["end_exclusive"]) - today.replace(day=1)).days
@@ -139,7 +141,9 @@ def dashboard(finance, scope, today, plan, now):
             return "over"
         return "near" if value >= limit * 9 / 10 else "under"
     dated_level = level(current["actual"], dated_goal)
-    current.update(dated_goal=dated_goal, dated_level="under_provisional" if dated_level == "under" else dated_level,
+    current.update(dated_goal=dated_goal, dated_level=(
+                       "unknown" if actual["status"] == "partial" and dated_level != "over" else
+                       "under_provisional" if dated_level == "under" else dated_level),
                    monthly_exceeded=level(current["actual"], projection_goal) == "over",
                    projected_level=level(data["month"]["total"], projection_goal))
     return data
@@ -151,9 +155,9 @@ def _simulation_basis(today, plan, billing):
     return sha256(dump([today.isoformat(), plan, str(total)]).encode()).hexdigest()
 
 
-def simulation(finance, scope, today, plan, monthly):
+def simulation(finance, scope, today, plan, monthly, now=None):
     candidate = str(amount(monthly))
-    data = overview(finance, scope, today, plan)
+    data = overview(finance, scope, today, plan, open_at=now)
     billing = data["billing"]
     trial = {**plan}
     if "payments" in plan:
@@ -163,7 +167,8 @@ def simulation(finance, scope, today, plan, monthly):
             for p in plan["payments"]
         ]
     return {"unchanged": data["settlement"], "simulation_basis": _simulation_basis(today, plan, billing),
-            "trial": settlement(billing["total"] if billing else None, trial, today)}
+            "trial": settlement(billing["total"] if billing else None, trial, today,
+                                billing.get("observed", billing["actual"]) if billing else None)}
 
 
 def chart_row(row, label):
@@ -175,9 +180,11 @@ def chart_row(row, label):
     else:
         kwh_stack = quantities if kwh is not None and sum(quantities.values()) == kwh else {}
     cost_stack = costs if energy is not None and sum(costs.values()) == energy else {}
-    total_stack = ({**(cost_stack or {"energy": energy}), "subscription": fixed}
-                   if total is not None and energy is not None and fixed is not None
-                   and energy + fixed == total else {})
+    total_stack = (cost_stack or ({"energy": energy} if energy is not None else {})).copy()
+    if fixed is not None:
+        total_stack["subscription"] = fixed
+    if total is None or sum(total_stack.values()) != total:
+        total_stack = {}
 
     def segments(group):
         # Geometry only: money strings still go through the established exact
@@ -194,7 +201,7 @@ def chart_row(row, label):
 def _half_hours(store, db, catalog, scope, day, now=None):
     return [chart_row({**row, "kwh_status": consumption_status(row)},
                       instant(row["at"]).astimezone(store.zone).isoformat())
-            for row in store.half_rows(db, catalog, scope, day, now)]
+             for row in store.half_rows(db, catalog, scope, day, now, expenses=True)]
 
 
 def _timeline_rows(rows, resolution, summarize):

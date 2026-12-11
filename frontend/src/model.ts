@@ -5,7 +5,6 @@ export type Metric = "kwh" | "total" | "energy";
 export type Decimal = string | number | null | undefined;
 export type Segment = { key: string; ratio: number; value: Decimal };
 export interface Row {
-  known_spending?: Decimal;
   trans_civil?: {kwh: Decimal; energy: Decimal}[];
   label?: string; day?: string; at?: number; kwh?: Decimal; total?: Decimal; energy?: Decimal;
   subscription?: Decimal; status?: string; energy_status?: string; kwh_status?: string; quality?: string;
@@ -77,10 +76,14 @@ export interface Forecast {
   total: Decimal; start: string; end_exclusive: string; as_of: string; status: string; actual: Row;
   historical_missing_days: number; future_days: number; modeled_energy_days: number;
   future_energy: Decimal; future_subscription: Decimal; methods: Record<string, number>;
+  historical_modeled_days: number; historical_estimated_energy: Decimal;
+  historical_methods: Record<string, number>;
+  reason?: string;
 }
 export interface Settlement {
   status: string; settlement: Decimal; paid: Decimal; planned: Decimal; replacement: Decimal;
   rounding_balance: Decimal; remaining_installments: number|null;
+  balance_to_date?: Decimal; balance_to_date_status?: string|null;
   confirmed_paid?:Decimal; future_planned?:Decimal; unresolved_past?:boolean; cycle_not_linked?:boolean;
   presumed_paid?:Decimal; next_payment?:string|null; payment_states?:Record<string,string>;
 }
@@ -88,6 +91,8 @@ export interface Dashboard {
   simulation_basis: string;
   observed: Record<"today"|"month"|"year",Row>;
   today: Row; month: Forecast; year: Forecast; billing: Forecast|null; settlement: Settlement;
+  cycle: Partial<Range> & {mode:string; confirmed:boolean; reason?:string};
+  next_cycle: (Partial<Range> & {count:number; monthly:Decimal; total?:Decimal})|null;
   budget: {goal: Decimal; actual: Decimal; remaining: Decimal; projected_overrun: Decimal;
     dated_goal:Decimal; dated_level:string; monthly_exceeded:boolean; projected_level:string};
   plan: Partial<Range> & {monthly?: string; payments?: {date: string; status: string; amount: Decimal; keep: boolean; modified?:boolean}[];
@@ -286,6 +291,7 @@ const labels: Record<string, [string,string]> = {
   due: ["À payer", "Due"], credit: ["Crédit théorique", "Estimated credit"], balanced: ["Équilibré", "Balanced"],
   ha_snapshot: ["Instantané HA", "HA snapshot"], manual: ["Saisie manuelle", "Manual entry"],
   prior_year: ["Profil N−1", "Prior year"], recent_day_type: ["Jours récents comparables", "Recent comparable days"],
+  bounded_price: ["Bornes tarifaires", "Tariff bounds"], comparable_month: ["Jours comparables du mois", "Comparable days of the month"],
   recent_days: ["Moyenne récente", "Recent average"], grid_import: ["Soutirage réseau", "Grid import"], site_load: ["Charges du site", "Site loads"],
 };
 export function labelOf(key: string | null | undefined, lang: string): string {

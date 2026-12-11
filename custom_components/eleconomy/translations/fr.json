@@ -796,6 +796,8 @@
           "billing_period": {
             "name": "Ma période de consommation facturée",
             "data": {
+              "cycle_mode": "Mode du cycle de facturation",
+              "next_count": "Versements du prochain cycle (0 : pas de recommandation)",
               "billing_start": "Premier jour",
               "billing_last_day": "Dernier jour inclus",
               "clear_billing": "Retirer les dates de facturation",
@@ -995,6 +997,13 @@
         "hours": {
           "name": "Plages d’heures creuses"
         }
+      }
+    },
+    "cycle_mode": {
+      "options": {
+        "none": "Non configuré",
+        "automatic": "Proposition automatique indicative",
+        "manual": "Dates manuelles"
       }
     },
     "payment_status": {

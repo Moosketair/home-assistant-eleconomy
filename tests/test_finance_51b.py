@@ -1,0 +1,166 @@
+"""Financial expenses and scenarios on disposable Nucleus histories."""
+
+from calendar import monthrange
+from datetime import date, timedelta
+from decimal import Decimal
+from fractions import Fraction as F
+import os
+
+import pytest
+
+from custom_components.eleconomy.engine.finance import days
+from custom_components.eleconomy.engine.forecast import overview, plan_settings, predict, settlement, update_payment_plan
+from custom_components.eleconomy.engine.model import HOUR, Span, bounds
+from custom_components.eleconomy.ui_analysis import comparison
+from custom_components.eleconomy.ui_data import dashboard, timeline
+from tests.nucleus_fixture import publish_day
+from tests.test_finance import build, contract, import_day, point
+
+ONE = timedelta(days=1)
+
+
+@pytest.mark.parametrize("severe", [False, True])
+def test_real_shape_of_blocked_cycle_on_synthetic_evidence(tmp_path, severe):
+    store, fin, epoch = build(tmp_path)
+    year_start, today, end = date(2026, 2, 7), date(2026, 12, 11), date(2027, 2, 7)
+    hp, hc, monthly = F(".175680"), F(".135828"), F("23.39")
+    contract(fin, label=str(year_start), regime="hphc", monthly="23.39",
+             prices={"hp": ".175680", "hc": ".135828"}, hc="22:00-06:00")
+    gaps = 0
+    absent = next(days(year_start+3*ONE, today))
+    for i, day in enumerate(days(year_start, today)):
+        thin = (day.month == 6 and gaps < 24) if severe else i % 7 == 3 and gaps < 40
+        if thin:
+            gaps += 1
+            if gaps % 5 == 1:
+                continue
+        a, b = bounds(day, store.zone)
+        morning, evening = point(day, "06:00"), point(day, "22:00")
+        thirds = [Span(a, morning, Decimal(7)), Span(morning, evening, Decimal(24)),
+                  Span(evening, b, Decimal(3))]
+        publish_day(store, epoch["energy"], day, "statistics", thirds[1:2] if thin else thirds)
+    publish_day(store, epoch["energy"], today, "direct", [
+        Span(bounds(today, store.zone)[0], point(today, "06:00"), Decimal(1)),
+    ])
+    raw = {"start": str(year_start), "end": str(end), "schedule": {
+        "amount": "150", "first": "2026-03-07", "day": 7, "count": 11, "balance_date": "2027-02-05",
+    }}
+    plan = plan_settings(update_payment_plan({}, raw, confirm=True))
+    out = dashboard(fin, "grid", today, plan, point(today, "08:00"))
+    bill = out["billing"]
+    assert bill["future_days"] == bill["modeled_energy_days"] == 58
+    assert bill["historical_missing_days"] == gaps
+    assert bill["future_energy"] == 58*(24*hp + 10*hc)
+    assert bill["future_subscription"] == sum(monthly / monthrange(d.year, d.month)[1] for d in days(today, end))
+    if severe or os.getenv("ELECONOMY_51B_PARENT"):
+        assert bill["total"] is None and out["settlement"]["settlement"] is None
+        assert out["settlement"]["replacement"] is None
+        return
+    assert gaps == bill["historical_modeled_days"] == 40
+    assert bill["historical_estimated_energy"] == (40*10*hc + 8*24*hp)
+    oracle = (end-year_start).days*(24*hp + 10*hc) + sum(
+        monthly/monthrange(d.year, d.month)[1] for d in days(year_start, end))
+    assert bill["total"] == oracle
+    balance = out["settlement"]
+    assert balance["presumed_paid"] == balance["paid"] == 1500
+    assert balance["planned"] == 150 and balance["remaining_installments"] == 1
+    assert balance["settlement"] == oracle - 1650 and balance["replacement"] == oracle - 1500
+    assert balance["balance_to_date"] == bill["observed"]["total"] - 1500
+    assert bill["observed"]["total"] - bill["actual"]["total"] == hc + monthly/31
+    assert balance["balance_to_date_status"] == "partial"
+    row = fin.history("grid", absent, absent+ONE)["days"][0]
+    assert row["energy"] is None and row["kwh"] is None and row["total"] == monthly/28
+    assert row["status"] == "partial"
+
+
+def test_cycle_proposal_does_not_bind_payments_and_rejects_conflicts(tmp_path):
+    _, fin, _ = build(tmp_path)
+    start, end, today = "2024-02-29", "2025-02-28", date(2024, 12, 11)
+    contract(fin, label=start)
+    raw = {"schedule": {"first": "2024-03-07", "day": 7, "count": 12, "amount": "150",
+                        "balance_date": "2025-02-28"}}
+    none = overview(fin, "grid", today, plan_settings(raw))
+    assert none["cycle"] == {"mode": "none", "confirmed": False} and none["billing"] is None
+    auto = overview(fin, "grid", today, plan_settings({**raw, "cycle_mode": "automatic"}))
+    assert auto["cycle"] == {"mode": "automatic", "start": start, "end": end,
+                             "confirmed": False, "basis": "contract_anniversary"}
+    assert auto["settlement"]["cycle_not_linked"] and auto["settlement"]["settlement"] is None
+    manual = plan_settings(update_payment_plan({}, {**raw, "start": "2024-03-02", "end": "2025-03-02"},
+                                               confirm=True))
+    assert overview(fin, "grid", today, manual)["cycle"] == {
+        "mode": "manual", "start": "2024-03-02", "end": "2025-03-02", "confirmed": True,
+    }
+    contract(fin, label="2025-02-04", supplier="Different")
+    conflict = overview(fin, "grid", today, plan_settings({**raw, "cycle_mode": "automatic"}))
+    assert conflict["cycle"]["reason"] == "conflicting_cycle_dates" and conflict["billing"] is None
+
+
+def test_financial_half_hours_and_days_agree_through_spring_dst(tmp_path):
+    store, fin, epoch = build(tmp_path)
+    day = date(2026, 3, 29)
+    contract(fin, monthly="31")
+    a, b = bounds(day, store.zone)
+    publish_day(store, epoch["energy"], day, "direct", [Span(a, a+HOUR//2, Decimal(2))])
+    data = timeline(fin, "grid", day, day+ONE, "half", now=a+HOUR)
+    assert len(data["bars"]) == 46 and data["summary"]["total"] == F("1.40")
+    assert sum(r["subscription"] for r in data["bars"]) == 1
+    assert sum(r["total"] for r in data["bars"]) == data["summary"]["total"]
+    assert all(r["kwh"] is None for r in data["bars"][1:])
+    assert b-a == 23*HOUR
+
+
+def test_equal_periods_compare_subscription_even_without_energy_price(tmp_path):
+    store, fin, epoch = build(tmp_path)
+    day = date(2026, 11, 12)
+    contract(fin, monthly="30", prices={})
+    for label in (day-ONE, day):
+        import_day(store, epoch["energy"], label, [(None, None, "8")])
+    result = comparison(fin, "grid", day, day+ONE, bounds(day+ONE, store.zone)[0], "day")
+    assert result["eur"]["difference"] == 0 and result["eur_status"] == "partial"
+
+
+@pytest.mark.parametrize("total,settled,adjusted", [("1800", 150, 300), ("1400", -250, 0)])
+def test_settlement_uses_planned_and_paid_once_and_replacement_handles_credit(total, settled, adjusted):
+    raw = {"start": "2026-01-01", "end": "2027-01-01", "schedule": {
+        "first": "2026-01-07", "day": 7, "count": 11, "amount": "150", "balance_date": "2026-12-07",
+    }}
+    plan = plan_settings(update_payment_plan({}, raw, confirm=True))
+    result = settlement(F(total), plan, date(2026, 10, 8))
+    assert result["settlement"] == settled and result["replacement"] == adjusted
+    assert result["remaining_installments"] == 1
+    final = settlement(F(total), plan, date(2026, 11, 9))
+    assert final["settlement"] == settled and final["replacement"] is None and final["remaining_installments"] == 0
+
+
+@pytest.mark.parametrize("quantity,expected", [(".20", F(".04")), ("4", None)])
+def test_small_unpriced_quantity_is_valued_as_a_scenario_not_redistributed(tmp_path, quantity, expected):
+    store, fin, epoch = build(tmp_path)
+    day = date(2026, 11, 12)
+    contract(fin, regime="hphc", prices={"hc":".10","hp":".30"}, monthly="30", hc="22:00-06:00")
+    import_day(store, epoch["energy"], day, [
+        (None, "05:45", "2"), ("05:45", "06:15", quantity), ("06:15", "22:00", "6"), ("22:00", None, "2"),
+    ])
+    with store.transaction(write=False) as db:
+        catalog = store._catalog(db)
+        result = predict(db, fin, catalog, "grid", day, day+ONE, day+ONE, seasonal=False)
+    assert result["actual"]["total"] == F("3.20")
+    assert result["historical_estimated_energy"] == expected
+    assert result["total"] == (F("3.20")+expected if expected is not None else None)
+    row = fin.history("grid", day, day+ONE)["days"][0]
+    assert row["categories_kwh"] == {"hp": F(6), "hc": F(4)} and row["unpriced_kwh"] == F(quantity)
+
+
+def test_next_cycle_uses_seasonal_projection_and_explicit_instalment_count(tmp_path):
+    store, fin, epoch = build(tmp_path)
+    a, b = date(2025, 1, 1), date(2026, 1, 1)
+    contract(fin, label=str(a), prices={"base": ".20"}, monthly="10")
+    for day in days(a, b):
+        import_day(store, epoch["energy"], day, [(None, None, "5")])
+    raw = update_payment_plan({}, {"start": str(a), "end": str(b), "payments": []}, confirm=True)
+    assert overview(fin, "grid", b, plan_settings(raw))["next_cycle"] is None
+    for count in (11, 12):
+        suggested = overview(fin, "grid", b, plan_settings({**raw, "next_count": count}))["next_cycle"]
+        assert suggested["total"] == 365 + 120 and suggested["monthly"] == F(485, count)
+        assert suggested["basis"] == "prior_year"
+    contract(fin, label="2026-03-01", supplier="Different")
+    assert overview(fin, "grid", b, plan_settings({**raw, "next_count": 11}))["next_cycle"]["monthly"] is None

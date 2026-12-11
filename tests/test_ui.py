@@ -57,12 +57,14 @@ def test_half_hours_follow_selected_origin_and_are_not_rebuilt_after_purge(tmp_p
         "supplier":"Fixture","monthly":"31","prices":{"base":".25"},
     }}})
     store.import_day(epoch,day,"recorder",[Span(a,b,Decimal("23"))])
-    assert not timeline(finance,"grid_import",day,day+timedelta(days=1),"half")["bars"]
+    unsliced = timeline(finance,"grid_import",day,day+timedelta(days=1),"half")["bars"]
+    assert all(r["kwh"] is None and r["energy"] is None for r in unsliced)
+    assert sum(r["total"] for r in unsliced) == 1
     replace_day(store,epoch,day,"recorder",[Span(x,x+HALF,Decimal(".5")) for x in range(a,b,HALF)])
     view = timeline(finance,"grid_import",day,day+timedelta(days=1),"half")
     assert len(view["bars"]) == 50 and view["summary"]["kwh"] == Decimal("25")
     assert [r["label"][-6:] for r in view["bars"] if "T02:00" in r["label"]] == ["+02:00","+01:00"]
-    assert all(r["subscription"] is None for r in view["bars"])
+    assert sum(r["subscription"] for r in view["bars"]) == 1
     store.maintain(b + 95 * 24 * HOUR)
     view = timeline(finance,"grid_import",day,day+timedelta(days=1),"half", b + 95 * 24 * HOUR)
     assert view["bars"] == [] and view["summary"]["subscription"] == Fraction(1)

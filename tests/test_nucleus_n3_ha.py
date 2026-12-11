@@ -63,7 +63,7 @@ async def test_native_ranges_keep_crossing_once_and_out_of_days(setup_ha):
             assert [r["kwh"] for r in result[key]] == [None, None]
             assert result["summary"]["kwh"] == "1" and result["summary"]["energy"] == "0.20"
             assert [p["kwh"] for p in result["summary"]["trans_civil"]] == ["1"]
-            assert result["summary"]["total"] is None
+            assert result["summary"]["total"] == "0.20" and result["summary"]["status"] == "partial"
 
 
 async def test_equipment_period_and_tariff_residual_over_native_ws(setup_ha, monkeypatch):
@@ -110,7 +110,8 @@ async def test_equipment_period_and_tariff_residual_over_native_ws(setup_ha, mon
         assert listing["unidentified"][str(closed)]["status"] == "inconsistent_tariff"
         detail = await read("device", asset=asset)
         for row in (listing["devices"][asset], detail["month"]):
-            assert (row["kwh"], row["energy"], row["total"], row["status"]) == ("1.5", "0.30", None, "partial")
+            assert (row["kwh"], row["energy"], row["total"], row["status"]) == ("1.5", "0.30", "0.30", "partial")
+            assert row["subscription"] is None
 
 
 async def test_exact_crossing_completes_history_calendar_and_closed_cycle(setup_ha):
@@ -167,7 +168,8 @@ async def test_exact_crossing_completes_history_calendar_and_closed_cycle(setup_
             crossed = [r for r in rows if (r.get("day") or r["label"]) in
                        (str(boundary-timedelta(days=1)), str(boundary))]
             assert len(crossed) == 2
-            assert all(Decimal(r["kwh"]) == Decimal(".5") and r["total"] is None for r in crossed)
+            assert all(Decimal(r["kwh"]) == Decimal(".5") and r["total"] == "1.10" and r["status"] == "partial"
+                       for r in crossed)
 
 
 @pytest.mark.parametrize("route", ("single", "batch", "automatic"))

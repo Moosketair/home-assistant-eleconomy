@@ -14,7 +14,8 @@ from .onboarding import choices, entities
 
 PAYMENT_SECTIONS = {
     "schedule_settings": ("monthly", "schedule"),
-    "billing_period": ("billing_start", "billing_last_day", "preview_annual", "confirm_billing_link", "clear_billing"),
+    "billing_period": ("cycle_mode", "billing_start", "billing_last_day", "preview_annual",
+                       "confirm_billing_link", "clear_billing", "next_count"),
     "payment_exceptions": ("payments", "clear_schedule"),
 }
 
@@ -24,6 +25,8 @@ def payments_fields():
     date = selector.DateSelector()
     return {
         "monthly": text, "billing_start": date, "billing_last_day": date,
+        "cycle_mode": choices(("none", "automatic", "manual"), "cycle_mode"),
+        "next_count": selector.NumberSelector({"min": 0, "max": 24, "mode": "box", "step": 1}),
         "clear_billing": selector.BooleanSelector(),
         "preview_annual": selector.BooleanSelector(),
         "confirm_billing_link": selector.BooleanSelector(),
@@ -45,6 +48,7 @@ def payment_suggestions(settings):
     out = {k: v for k, v in stored.items() if k not in ({"start", "end"} | PLAN_METADATA)}
     if "start" in stored:
         out["billing_start"] = stored["start"]
+        out.setdefault("cycle_mode", "manual")
     if "end" in stored:
         out["billing_last_day"] = (date_value(stored["end"]) - ONE_DAY).isoformat()
     return out
@@ -63,11 +67,24 @@ def payment_changes(user_input, settings, today):
     if user_input.get("clear_billing"):
         raw.pop("start", None)
         raw.pop("end", None)
+        raw.pop("cycle_mode", None)
     else:
         for form_key, key in (("billing_start", "start"), ("billing_last_day", "end")):
             if value := user_input.get(form_key):
                 day = date_value(value)
                 raw[key] = (day + ONE_DAY if key == "end" else day).isoformat()
+    if "cycle_mode" in user_input:
+        mode = user_input["cycle_mode"]
+        if not (user_input.get("clear_billing") and mode == "manual"):
+            raw["cycle_mode"] = mode
+    if "next_count" in user_input:
+        count = user_input["next_count"]
+        if type(count) not in (int, float) or not float(count).is_integer():
+            raise ValueError("Expected whole instalment count")
+        if count:
+            raw["next_count"] = int(count)
+        else:
+            raw.pop("next_count", None)
     if user_input.get("clear_schedule"):
         raw.pop("schedule", None)
     elif schedule := user_input.get("schedule"):

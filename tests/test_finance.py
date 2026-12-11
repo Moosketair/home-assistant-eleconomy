@@ -77,7 +77,7 @@ def test_base_amount_and_snapshot_idempotence(tmp_path):
 
 @pytest.mark.parametrize("quantity,begin,expected", [
     ("5", None, Fraction(5)), ("0", None, Fraction(4)),
-    ("5", "06:00", None), (None, None, None),
+    ("5", "06:00", Fraction(5)), (None, None, Fraction(4)),
 ])
 def test_current_budget_uses_same_actual_as_month_history(tmp_path, quantity, begin, expected):
     from custom_components.eleconomy.ui_analysis import calendar_month
@@ -96,8 +96,9 @@ def test_current_budget_uses_same_actual_as_month_history(tmp_path, quantity, be
     assert data["budget"]["actual"] == expected
     assert data["month"]["actual"]["total"] == 3
     assert data["budget"]["remaining"] == (60 - expected if expected is not None else None)
-    if expected is None:
-        assert data["budget"]["dated_level"] == "unknown"
+    if begin is not None or quantity is None:
+        assert data["budget"]["actual_status"] == "partial"
+        assert dashboard(fin,"grid",today,{"budget":"600"},now)["budget"]["dated_level"] == "unknown"
     else:
         assert dashboard(fin,"grid",today,{"budget":"600"},now)["budget"]["dated_level"] == "under_provisional"
     assert timeline(fin, "grid", first, today + ONE, "day", now)["summary"]["total"] == expected
@@ -140,7 +141,8 @@ def test_budget_single_subscription_across_tariff_change_and_midnight(tmp_path, 
     assert data["month"]["total"] is None  # never build a forecast across an ambiguous price scenario
     publish(b)
     following=dashboard(fin,"grid",today+ONE,plan,b)
-    assert following["budget"]["actual"] is None
+    expected_next = Fraction(2*length, 31) if today.day==length else total+2
+    assert following["budget"]["actual"] == expected_next and following["budget"]["actual_status"] == "partial"
     assert following["observed"]["month"]["closed_total"]==(None if today.day==length else total)
 
 
@@ -156,17 +158,18 @@ def test_zero_open_across_regime_switch_is_not_unknown(tmp_path, gap):
     assert import_day(db,epoch["energy"],first,[(None,None,"10")])
     assert import_day(db,epoch["energy"],today,[("01:00" if gap else None,"12:00","0")])
     now = point(today,"13:00")
-    expected = None if gap else 4  # 3 € first day + 1 € subscription + 0 kWh × any price
+    expected = 4  # 3 € first day + 1 € subscription + 0 kWh × any price
     data = dashboard(fin,"grid",today,{"budget":"60"},now)
     assert data["budget"]["actual"] == expected
-    assert data["budget"]["remaining"] == (None if gap else 56)
+    assert data["budget"]["remaining"] == 56
+    assert data["budget"]["actual_status"] == ("partial" if gap else "provisional")
     assert timeline(fin,"grid",first,today+ONE,"day",now)["summary"]["total"] == expected
     assert calendar_month(fin,"grid",first,now,{},"60")["budget_actual"] == expected
     if not gap:
         assert import_day(db,epoch["energy"],today,[(None,None,"0")], correct=True)
         following = dashboard(fin,"grid",today+ONE,{"budget":"60"},bounds(today,PARIS)[1])
         assert following["observed"]["month"]["closed_total"] == 4
-        assert following["budget"]["actual"] is None
+        assert following["budget"]["actual"] == 5 and following["budget"]["actual_status"] == "partial"
 
 
 def test_budget_does_not_flag_overrun_invisible_at_cent_precision(tmp_path):
@@ -202,8 +205,8 @@ def test_budget_does_not_add_open_amount_to_prediction_or_enedis_total(tmp_path)
     assert official(db, today, 15)
     next_day=dashboard(fin,"grid",today+ONE,{"budget":"16"},end)
     assert next_day["observed"]["month"]["closed_total"]==18  # replaced 10 kWh, not added to 15 kWh.
-    assert next_day["budget"]["actual"] is None  # no new-day reading, no favorable color
-    assert next_day["budget"]["dated_level"]=="unknown"
+    assert next_day["budget"]["actual"] == 19 and next_day["budget"]["actual_status"] == "partial"
+    assert next_day["budget"]["dated_level"] == "over"  # known expenses alone exceed the goal
 
 
 def test_hphc_seasons_multiple_ranges_and_imprecise_span(tmp_path):
@@ -223,7 +226,7 @@ def test_hphc_seasons_multiple_ranges_and_imprecise_span(tmp_path):
     assert fin.live(point(june, "13:30"), "1000")["category"] == "hp"
     assert fin.live(point(june, "14:30"), "1000")["category"] == "hc"
     assert import_day(db, ids["energy"], DAY+ONE, [(None, None, "9")])
-    assert read(fin, DAY+ONE)["total"] is None
+    assert read(fin, DAY+ONE)["total"] == Fraction(".65") and read(fin, DAY+ONE)["status"] == "partial"
     with pytest.raises(ValueError):
         windows("23:00-07:00,06:00-07:00")
 
@@ -271,11 +274,11 @@ def test_unknown_price_known_category_and_subscription(tmp_path):
     assert import_day(db, ids["energy"], DAY, [(None, None, "4")])
     result = read(fin)
     assert result["categories_kwh"] == {"base": 4}
-    assert result["energy"] is None and result["total"] is None
+    assert result["energy"] is None and result["total"] == 1 and result["status"] == "partial"
     assert result["unpriced_kwh"] == 4 and result["unallocated_kwh"] == 0
     assert result["subscription"] == 1
     missing = read(fin, DAY+ONE)
-    assert missing["kwh"] is None and missing["total"] is None and missing["subscription"] == 1
+    assert missing["kwh"] is None and missing["energy"] is None and missing["total"] == missing["subscription"] == 1
 
 
 def test_change_dated_and_explicit_retroactive_revision(tmp_path):
@@ -315,7 +318,7 @@ def test_subscription_exact_month_even_without_consumption(tmp_path, start, end,
     result = fin.history("grid", start, end)
     assert result["days"][0]["subscription"] == first
     assert result["summary"]["subscription"] == Fraction("19.50")
-    assert result["summary"]["total"] is None
+    assert result["summary"]["total"] == Fraction("19.50") and result["summary"]["status"] == "partial"
     assert read(fin, end)["subscription"] is None
     assert import_day(db, ids["energy"], start, [(None, None, "0")])
     assert read(fin, start)["energy"] == 0
@@ -376,7 +379,7 @@ def test_official_revision_snapshot_and_unventilated_total(tmp_path):
     meter = db.epochs_by_id[ids["energy"]]["meter"]
     official(db, DAY, 10, version=0, meter=meter)
     row = read(fin)
-    assert row["kwh"] == 10 and row["energy"] is None and row["total"] is None
+    assert row["kwh"] == 10 and row["energy"] is None and row["total"] == 1 and row["status"] == "partial"
     assert row["local_reference"]["energy"] == Fraction("1.98")
     assert row["local_reference"]["difference_kwh"] == 1
 
@@ -412,7 +415,7 @@ def test_unrounded_durable_tariff_evidence_replay_and_new_boundary(tmp_path):
     assert read(fin)["energy"] == Fraction("1.60")
     contract(fin, "2026-11-12T10:00", regime="hphc", prices={"hc": ".15", "hp": ".50"}, hc="22:00-06:15")
     row = read(fin)
-    assert row["energy_status"] == "partial" and row["priced_kwh"] == 4 and row["total"] is None
+    assert row["energy_status"] == "partial" and row["priced_kwh"] == 4 and row["total"] == Fraction("1.25")
 
 
 def test_monthly_forecast_misses_closed_days_but_models_future(tmp_path):
@@ -428,7 +431,8 @@ def test_monthly_forecast_misses_closed_days_but_models_future(tmp_path):
     assert monthly["actual"]["energy"] == 45 and monthly["actual"]["subscription"] == 10
     assert monthly["historical_missing_days"] == 1 and monthly["future_days"] == 20
     assert monthly["future_energy"] == 100 and monthly["future_subscription"] == 20
-    assert monthly["total"] is None and row["budget"]["remaining"] is None
+    assert monthly["total"] == 180 and monthly["historical_estimated_energy"] == 5
+    assert row["budget"]["remaining"] == 45 and row["budget"]["actual_status"] == "partial"
     import_day(db, ids["energy"], first+ONE*3, [(None, None, "10")])
     row = overview(fin, "grid", date(2026, 11, 11), {"budget": "100"})
     assert row["month"]["total"] == 180
@@ -488,7 +492,7 @@ def test_live_writes_survive_purge_and_restart(tmp_path):
     restarted.initialize()
     row = read(Finance(restarted))
     assert row["energy"] == Fraction(".95") and row["status"] == "partial"
-    assert row["coverage_us"] == 2 * HOUR // 3 and row["total"] is None
+    assert row["coverage_us"] == 2 * HOUR // 3 and row["total"] == Fraction("1.60") and row["status"] == "partial"
     with restarted.transaction(write=False) as cx:
         assert not cx.execute("SELECT 1 FROM detail WHERE at>=? AND at<?", bounds(DAY, PARIS)).fetchone()
         assert catalog_from(cx, PARIS).contract(point(DAY, "12:00")).supplier == "Synthetic A"
@@ -516,7 +520,8 @@ def test_local_measured_indexes_without_schedule_and_price_change(tmp_path):
     assert read(fin)["energy"] == Fraction("1.98")
     contract(fin, "2026-11-12T12:00", regime="hphc", prices={"hc": ".16", "hp": ".30"})
     row = read(fin)
-    assert row["energy"] == Fraction(".48") and row["unpriced_kwh"] == 6 and row["total"] is None
+    assert row["energy"] == Fraction(".48") and row["unpriced_kwh"] == 6
+    assert row["total"] == Fraction("1.13") and row["status"] == "partial"
 
 
 def test_site_load_not_mistaken_for_bought_energy(tmp_path):
@@ -525,7 +530,7 @@ def test_site_load_not_mistaken_for_bought_energy(tmp_path):
     contract(fin, prices={"base": ".20"}, monthly="30")
     import_day(db, ids[other.role], DAY, [(None, None, "10")])
     result = read(fin, scope="site_load")
-    assert result["kwh"] == 10 and result["subscription"] is None
+    assert result["kwh"] == 10 and result["total"] == result["subscription"] == 1 and result["status"] == "partial"
     assert result["energy"] is None and result["valuation"] == "site_load_not_grid_import"
 
 
@@ -554,7 +559,7 @@ def test_contradictory_measured_tariff_indexes_are_not_substituted(tmp_path):
     import_day(db, ids["tariff:hp"], DAY, [(None, None, "0")])
     import_day(db, ids["tariff:hc"], DAY, [(None, None, "9")])
     row = read(fin)
-    assert row["energy"] == Fraction("2.25") and row["total"] is None
+    assert row["energy"] == Fraction("2.25") and row["total"] == Fraction("2.90") and row["status"] == "partial"
     assert row["energy_status"] == "conflict" and row["tariff_conflict"]["excess_kwh"] == 9
 
 
