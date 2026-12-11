@@ -275,25 +275,6 @@ def _admitted_history(old):
     return admitted
 
 
-def admitted_after_transition(path, candidates):
-    """Read only attestations on matching active v10 roles, never old energy."""
-    with catalogue_snapshot(path) as old:
-        admitted = _admitted_history(old)
-        result = {}
-        for role, epoch, raw in old.execute("SELECT role,id,source FROM epochs WHERE closed IS NULL "
-                                            "AND suspended IS NULL"):
-            if (candidate := candidates.get(role)) is None:
-                continue
-            src, binding, signature = candidate
-            if json.loads(raw) != src:
-                continue
-            matches = [p for p in admitted.get(epoch, ()) if _admitted_continuity(p, src, epoch)
-                       and p["binding"] == list(binding) and p["series"] == signature]
-            if matches:
-                result[role] = min(p["since"] for p in matches)
-    return result
-
-
 def initialize(store, path, config, meter, request):
     """Commit parameters and the receipt in the same initial SQLite transaction."""
     recovered = recover(path, config, meter, store.zone.key)

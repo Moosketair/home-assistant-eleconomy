@@ -3,6 +3,7 @@
 import asyncio
 from datetime import timedelta
 from decimal import Decimal
+from fractions import Fraction
 from hashlib import sha256
 import io
 import json
@@ -10,6 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import socket
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -18,6 +20,8 @@ import pytest
 
 pytest.importorskip("homeassistant")
 
+from aiohttp import ClientSession
+from homeassistant.auth.const import GROUP_ID_ADMIN
 from homeassistant.components.recorder.statistics import (
     StatisticMeanType, async_import_statistics, async_update_statistics_metadata,
 )
@@ -25,11 +29,11 @@ from homeassistant.config_entries import ConfigEntryState
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from custom_components.eleconomy.engine.model import HOUR
+from custom_components.eleconomy.engine.model import HOUR, bounds
 from custom_components.eleconomy.engine.tariffs import date_value
 from custom_components.eleconomy.recorder_port import statistical_spans
 from tests.test_beta4_ha import _flush_recorder, _history_done, _repair
-from tests.test_ha import ENERGY, POWER, complete, init, setup_ha
+from tests.test_ha import ENERGY, POWER, command, complete, init, setup_ha, token
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.ha]
 ROOT = Path(__file__).resolve().parents[1]
@@ -75,7 +79,7 @@ async def _kwh(hass, runtime, day, scope="grid_import"):
 
 
 async def test_valid_attestation_survives_repair_of_another_source(setup_ha, monkeypatch):
-    hass, _ = await setup_ha(recorder=True)
+    hass, url = await setup_ha(recorder=True)
     meter, first = await _source(hass, monkeypatch, "fixture_grid", edited=True)
     device, _ = await _source(hass, monkeypatch, "fixture_device", edited=True)
     entry = await _install(hass, {"energy": meter, "equipment": [device]})
@@ -90,6 +94,17 @@ async def test_valid_attestation_survives_repair_of_another_source(setup_ha, mon
     assert (await _repair(hass, entry, device, first))["type"] == "create_entry"
     runtime = await _done(hass, entry)
     assert await _kwh(hass, runtime, first, kind) == 23
+    admin = await token(hass, "Historique synthétique", GROUP_ID_ADMIN)
+    async with ClientSession() as session:
+        response = await command(session, url, admin, {"type": "eleconomy/ui", "view": "reliability",
+                                                      "entry_id": entry.entry_id, "start": str(first),
+                                                      "end": str(late+timedelta(days=1))})
+    assert response["success"], response
+    status = response["result"]["ha_history"]
+    kept = status["previous_sources"]
+    assert kept[f"{runtime.epochs['energy']}:0"]["retained_first"] == str(late)
+    assert [row["role"] for row in status["sources"].values()] == [runtime.sources[device].role]
+    assert all("binding" not in row and "series" not in row for row in kept.values())
 
     hass, _ = await setup_ha(restart_from=hass, recorder=True)
     entry = hass.config_entries.async_get_entry(entry.entry_id)
@@ -160,29 +175,69 @@ async def test_old_proof_never_authorizes_incompatible_recorder_history(setup_ha
     assert await _kwh(hass, previous, late) == 24
 
 
-async def test_new_statistic_series_cannot_inherit_an_unchanged_registry_boundary(setup_ha, monkeypatch):
+@pytest.mark.parametrize("event", ["new_signature", "after_replacement", "absent_at_inventory"])
+async def test_new_statistic_series_cannot_inherit_an_unchanged_registry_boundary(setup_ha, monkeypatch, event):
+    from custom_components.eleconomy.nucleus.imports import Imports
+    from custom_components.eleconomy.runtime import Runtime
+
     hass, _ = await setup_ha(recorder=True)
     meter, first = await _source(hass, monkeypatch, "fixture_grid")
-    entry = await _install(hass, {"energy": meter})
+    plug, _ = await _source(hass, monkeypatch, "fixture_plug")
+    entry = await _install(hass, {"energy": meter, "equipment": [plug]})
+    initial = entry.runtime_data
+    await hass.async_add_executor_job(initial.finance.apply, {
+        "id": "test-history-rate",
+        "contract": {"effective": bounds(first, initial.store.zone)[0], "regime": "base",
+                     "payload": {"supplier": "Barème synthétique", "monthly": "12", "prices": {"base": ".20"}}},
+    })
     late = first+timedelta(days=3)
+    if event == "after_replacement":
+        assert (await _repair(hass, entry, meter, first-timedelta(days=1), history_identity="replaced",
+                              history_range="custom", history_start=str(late)))["type"] == "create_entry"
+        await _done(hass, entry)
     assert (await _repair(hass, entry, meter, first, history_identity="unknown", history_range="custom",
                           history_start=str(late)))["type"] == "create_entry"
-    await _done(hass, entry)
+    old = await _done(hass, entry)
+    before = await hass.async_add_executor_job(old.store.day, late, old.scope)
+    assert Decimal(before["total"]["value"]) == 24
+    finance = await hass.async_add_executor_job(old.finance.history, old.scope, late, late+timedelta(days=1))
+    assert finance["days"][0]["justified_energy"] == Fraction(24, 5)
     async_update_statistics_metadata(hass, meter, new_statistic_id="sensor.detached_history")
     await _flush_recorder(hass)
     start = dt_util.as_utc(dt_util.parse_datetime(f"{first}T00:00:00+00:00"))
-    async_import_statistics(hass, {
-        "has_sum": True, "mean_type": StatisticMeanType.NONE, "name": None, "source": "recorder",
-        "statistic_id": meter, "unit_of_measurement": "kWh", "unit_class": "energy",
-    }, [{"start": start+timedelta(hours=h), "sum": h*2, "state": 10+h*2} for h in range(24)])
-    await _flush_recorder(hass)
+
+    async def insert_new_series(core):
+        async_import_statistics(core, {
+            "has_sum": True, "mean_type": StatisticMeanType.NONE, "name": None, "source": "recorder",
+            "statistic_id": meter, "unit_of_measurement": "kWh", "unit_class": "energy",
+        }, [{"start": start+timedelta(hours=h), "sum": h*2, "state": 10+h*2} for h in range(5*24)])
+        await _flush_recorder(core)
+
+    if event == "absent_at_inventory":
+        commit = Runtime.commit_history
+        inserted = False
+
+        async def change_after_inventory(self, op, *args):
+            nonlocal inserted
+            if not inserted and getattr(getattr(op, "func", op), "__func__", None) is Imports.plan:
+                await insert_new_series(self.hass)
+                inserted = True
+            return await commit(self, op, *args)
+
+        monkeypatch.setattr(Runtime, "commit_history", change_after_inventory)
+    else:
+        await insert_new_series(hass)
     hass, _ = await setup_ha(restart_from=hass, recorder=True)
     entry = hass.config_entries.async_get_entry(entry.entry_id)
-    assert (await _repair(hass, entry, meter, first, history_identity="unknown"))["type"] == "create_entry"
+    assert (await _repair(hass, entry, meter, first, history_identity="unknown",
+                          history_sources=[meter, plug]))["type"] == "create_entry"
     current = await _done(hass, entry)
-    assert next(iter(current.history_status["sources"].values()))["reason"] == "identity_changed"
+    assert current.history_status["sources"][f"{current.epochs['energy']}:0"]["reason"] == "identity_changed"
     assert await _kwh(hass, current, first) is None
-    assert await _kwh(hass, current, late) == 24
+    assert await hass.async_add_executor_job(current.store.day, late, current.scope) == before
+    assert await hass.async_add_executor_job(current.finance.history, current.scope, late,
+                                             late+timedelta(days=1)) == finance
+    assert await _kwh(hass, current, first, current.sources[plug].scope) == 24
 
 
 async def test_hourly_anomalies_are_not_synthetic_energy():
@@ -298,7 +353,7 @@ def _replace(lab, package, name):
     shutil.copytree(package, installed, ignore=shutil.ignore_patterns("__pycache__"))
 
 
-@pytest.mark.parametrize("route", ["beta5", "beta4-beta5", "beta4"])
+@pytest.mark.parametrize("route", ["beta5", "beta4-beta5", "beta4-beta5-foreign", "beta4"])
 async def test_exact_history_upgrade(setup_ha, monkeypatch, tmp_path, route):
     assert {name for _, name in socket.if_nameindex()} == {"lo"}, "Use a dedicated loopback-only namespace"
     if action := os.environ.get(HANDOFF):
@@ -334,6 +389,13 @@ async def test_exact_history_upgrade(setup_ha, monkeypatch, tmp_path, route):
             await _child(lab/"beta5", lab, "transition")
     _replace(lab, ROOT/"custom_components"/"eleconomy", "retired-final")
     expected = json.loads((lab/"case.json").read_text())
+    legacy = lab/"ha"/".storage"/"eleconomy"/f"{expected['id']}.sqlite"
+    if route == "beta4-beta5-foreign":
+        # A foreign v10 with the same entity/series binding must never unlock
+        # the previous beta.5 catalogue. Only this disposable fixture is edited.
+        with sqlite3.connect(legacy) as db:
+            db.execute("UPDATE epochs SET confirmation = ?", ("a"*32,))
+    legacy_hash = sha256(legacy.read_bytes()).hexdigest() if legacy.is_file() else None
     hass, url = await setup_ha(fixture_dir=lab/"ha", recorder=True)
     entry = hass.config_entries.async_get_entry(expected["id"])
     first = date_value(expected["first"])
@@ -345,12 +407,21 @@ async def test_exact_history_upgrade(setup_ha, monkeypatch, tmp_path, route):
     elif route == "beta5":
         assert await _kwh(hass, entry.runtime_data, first) is None
         assert (await _repair(hass, entry, expected["meter"], first, history_identity="unknown"))["type"] == "create_entry"
+    else:
+        old = await _done(hass, entry)
+        assert await _kwh(hass, old, first) is None
+        assert {row["role"] for row in old.history_status["sources"].values()
+                if row["identity_proof"] == "administrator"} == {"tariff:hp", "tariff:hc"}
+        # The public beta.5 receipt cannot by itself prove the identity of
+        # the old v10 file today. Ask for the missing source only.
+        assert (await _repair(hass, entry, expected["meter"], first))["type"] == "create_entry"
     runtime = await _done(hass, entry)
     assert await _kwh(hass, runtime, first) == 23
     assert await _kwh(hass, runtime, date_value(expected["late"])) == 24
     if route != "beta5":
-        legacy = lab/"ha"/".storage"/"eleconomy"/f"{entry.entry_id}.sqlite"
-        assert sha256(legacy.read_bytes()).hexdigest() == (lab/"v10.sha").read_text()
+        assert sha256(legacy.read_bytes()).hexdigest() == legacy_hash
+        if route != "beta4-beta5-foreign":
+            assert legacy_hash == (lab/"v10.sha").read_text()
     request = runtime.history_request
     hass, _ = await setup_ha(restart_from=hass, recorder=True)
     current = await _done(hass, hass.config_entries.async_get_entry(expected["id"]))

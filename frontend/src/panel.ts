@@ -358,7 +358,7 @@ export class Panel extends LitElement {
       partial:this.t("Terminé avec des données partielles","Finished with partial data"),
     } as Record<string,string>)[status] ?? missing(this.l);
   }
-  private historyDetails(rows:Record<string,HistorySource>, c:Context) {
+  private historyDetails(rows:Record<string,HistorySource>, c:Context, previous=false) {
     const l=this.l, reasons:Record<string,string>={
       not_selected:this.t("Non sélectionnée","Not selected"),
       unsupported_measurement:this.t("Type de mesure non importé","Measurement type not imported"),
@@ -407,7 +407,8 @@ export class Panel extends LitElement {
              ${r.gaps_truncated?" …":nothing}</small>`:nothing}</details></div>`;
     };
     const unselected=ordered.filter(([,r])=>r.reason==="not_selected");
-    return html`<details><summary>${this.t("Bilan par source","Report by source")}</summary>
+    return html`<details><summary>${previous?this.t("Bilans conservés des autres sources","Retained reports for other sources"):
+      this.t("Bilan par source","Report by source")}</summary>
       <p class="quiet">${this.t("Les jours statistiques complets ne sont pas des jours de mesure vérifiée. Le calcul du total peut encore être en attente.",
         "Complete statistical days are not verified measurement days. The combined total may still be recalculating.")}</p>
       <p>${manageLink(l,this.t("Relancer la récupération par source","Retry recovery by source"))}</p>
@@ -1084,7 +1085,7 @@ export class Panel extends LitElement {
          ${this.dateControls(this.reliableOffset,v=>{this.reliableOffset=v;this.selectedReliability="";void this.fetchPage();},civilLabel({start,end},l))}</div>
           ${wait(this.reads.read<{days:ReliabilityDay[];ha_history?:{
             status?:string;done?:number;total?:number;covered?:number;missing?:number;unsupported?:number;
-            sources?:Record<string,HistorySource>;
+             sources?:Record<string,HistorySource>; previous_sources?:Record<string,HistorySource>;
          }}>("reliable"),l,v=>{
           const d=v.days.find(r=>r.day===this.selectedReliability)??[...v.days].reverse().find(r=>r.reference)??v.days.at(-1);
           const lookup=(epoch:number)=>sourceName(c.sources.find(s=>s.epoch===epoch),l);
@@ -1107,7 +1108,9 @@ export class Panel extends LitElement {
                <b>${this.t("Import Home Assistant","Home Assistant import")}:</b> ${this.historyState(history.status)} ·
                ${c.history_attention?this.t(" · Des périodes restent à vérifier"," · Some periods need review"):nothing}
                <button @click=${()=>void this.fetchPage(true)}>${this.t("Actualiser","Refresh")}</button></p>`:nothing}
-             ${history?.sources?this.historyDetails(history.sources,c):nothing}
+              ${history?.sources?this.historyDetails(history.sources,c):nothing}
+              ${history?.previous_sources&&Object.keys(history.previous_sources).length?
+                this.historyDetails(history.previous_sources,c,true):nothing}
             <div class="chips">${chip(comparisons.length
              ? comparisons.some(x=>x.concordance==="divergent")?this.t("Divergence observée","Difference observed"):this.t("Concordance des comparaisons","Comparisons agree")
              :this.t("Aucune comparaison possible","No comparison available"))}</div>

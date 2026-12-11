@@ -19,7 +19,7 @@ from .engine.finance import Finance, days, evidence_sums, known_spending
 from .engine.model import HALF, HOUR, TEMPO_ZONE, Reading, Source, advance, bounds, day_at, instant
 from .engine.schema import CATALOG_DDL
 from .nucleus.proofs import Group, Series, View, cell, coverage, duration, group, local_views, overlaps, union, unpack
-from .nucleus.imports import Imports
+from .nucleus.imports import Imports, recorder_report
 from .nucleus.store import Change, Store, dump
 from .nucleus.valuation import Tariffs, value
 
@@ -493,6 +493,38 @@ class HAStore(Store):
                     "percent": 100 if terminal else min(99, 100*status["cursor"]//total) if total else None,
                 })
             return output
+
+    def previous_recorder_reports(self, request, epochs):
+        """One retained report per active epoch outside the current selection."""
+        selected = request.get("roles")
+        others = epochs.keys() - set(selected or ()) if selected else set()
+        if not others:
+            return {}
+        output = {}
+        with self._tx() as db:
+            for binding, reports, support in db.execute(
+                """SELECT json_extract(progress,'$.parameters.epochs'),
+                          json_extract(progress,'$.source_reports'),
+                          json_extract(progress,'$.report_by_source')
+                   FROM jobs
+                   WHERE id<>? AND json_extract(progress,'$.parameters.kind')='recorder'
+                     AND json_extract(progress,'$.status') IN ('success','partial') AND
+                         json_type(progress,'$.source_reports')='object' AND
+                         json_type(progress,'$.report_by_source')='object'""", (request["id"],)
+            ):
+                bindings, details, stats = map(json.loads, (binding, reports, support))
+                for role in others & details.keys():
+                    if bindings.get(role) != epochs[role]:
+                        continue
+                    metrics = stats.get(role, {})
+                    key = f"{epochs[role]}:0"
+                    # Preserve a report with actual retained support. Pick the
+                    # most recent covered interval, not an arbitrary job UUID.
+                    rank = (metrics.get("retained_last", ""), metrics.get("last", ""),
+                            metrics.get("complete_days", 0), metrics.get("partial_days", 0))
+                    if rank[0] and (key not in output or rank > output[key][0]):
+                        output[key] = rank, recorder_report(details[role], metrics)
+        return {key: row for key, (_, row) in output.items()}
 
     def verify_imports(self):
         with self._tx() as db:

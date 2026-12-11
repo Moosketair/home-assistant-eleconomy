@@ -1,20 +1,17 @@
 """Recorder acquisition into the common durable import flow."""
 
 import asyncio
-from dataclasses import asdict
 from datetime import date, timedelta
 from functools import partial
-from hashlib import sha256
 import logging
 import sqlite3
 
 from .engine.model import bounds, day_at
 from .history import _continuity, _series, matches_history, series_signatures
-from .nucleus.imports import Imports, TERMINAL
-from .nucleus.store import Stale, dump
+from .nucleus.imports import Imports, TERMINAL, recorder_report
+from .nucleus.store import Stale
 from .recorder_port import SeriesChanged, fetch
 from .sources import recorder_identity_binding
-from .transition import admitted_after_transition, paths
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,42 +30,34 @@ async def prepare_history(runtime):
     saved, legacy = await hass.async_add_executor_job(store.recorder_history, tuple(epochs.values()))
     for role, (source, binding, generation) in registered.items():
         key = str(epochs[role])
-        if (key in saved and tuple(saved[key]["binding"]) == binding and source.entity not in runtime.invalid
-                and generation == runtime.recorder_generation(source.entity)):
-            runtime.recorder_history[key] = saved[key]
+        prior = saved.get(key)
+        if (prior and prior["entity"] == source.entity and prior["binding"][:2] == list(binding[:2])
+                and source.entity not in runtime.invalid and generation == runtime.recorder_generation(source.entity)):
+            if prior["binding"] == list(binding):
+                runtime.recorder_history[key] = prior
+            else:
+                # Unknown registry edit: retain the known series guard, not
+                # the right to read before the newest registry revision.
+                runtime._set_recorder_history(key, {**prior, "binding": list(binding), "since": binding[2],
+                                                    "kind": "registry_boundary"})
     try:
         async with asyncio.timeout(5):
             recorded = await get_instance(hass).async_add_executor_job(
                 series_signatures, hass, tuple(s.entity for s, _, _ in registered.values()))
     except (KeyError, OSError, TimeoutError, sqlite3.Error, ValueError):
-        return
-    recoverable = {r for params, reports in legacy if params.get("reconstruction")
-                   for r in reports if params["epochs"].get(r) == epochs.get(r)}
-    archived = {}
-    if store.transitioned and recoverable and not runtime.history_reset:
-        candidates = {r: (asdict(s), binding, recorded[s.entity])
-                      for r, (s, binding, _) in registered.items()
-                      if r in recoverable and str(epochs[r]) not in saved and s.entity in recorded}
-        if candidates:
-            try:
-                archived = await hass.async_add_executor_job(
-                    admitted_after_transition, paths(hass, runtime.entry)[0], candidates)
-            except (OSError, sqlite3.Error, ValueError):
-                # The retired v10 file is not required for normal collection.
-                pass
+        recorded = {}
     for role, (source, binding, generation) in registered.items():
         epoch = epochs[role]
         signature = recorded.get(source.entity)
-        if (signature is None or source.entity in runtime.invalid
-                or generation != runtime.recorder_generation(source.entity)
+        if (source.entity in runtime.invalid or generation != runtime.recorder_generation(source.entity)
                 or binding != recorder_identity_binding(hass, source)):
             continue
-        prior = saved.get(str(epoch))
-        if prior and prior["binding"] == list(binding):
-            if prior["series"] != signature:
+        prior = runtime.recorder_history.get(str(epoch))
+        if prior:
+            if signature is not None and prior["series"] != signature:
                 runtime.mark_recorder_series_changed(source, binding)
             continue
-        recovered = [archived[role]] if role in archived else []
+        recovered = []
         for params, report in (legacy if prior is None else ()):
             if (params.get("epochs", {}).get(role) != epoch
                     or report.get(role, {}).get("identity_proof") != "administrator"):
@@ -77,50 +66,16 @@ async def prepare_history(runtime):
             proof = request.get("continuity", {}).get(role)
             if proof is None and (old := request.get("v10_continuity", {}).get(role)):
                 proof = {**old, "epoch": epoch}
-            if matches_history(proof, source, epoch, binding, signature):
-                recovered.append(proof["since"])
-        runtime.remember_recorder(source, binding, signature, min(recovered) if recovered else binding[2],
-                                  "administrator" if recovered else "registry_boundary")
-
-
-async def recover_history(runtime, parent):
-    """Resume the original job, then fill a proven v10 gap without replacing proofs."""
-    await replay(runtime, parent)
-    if ("v10_continuity" not in parent or runtime.history_reset or runtime.stopping.is_set()
-            or runtime.configured_history_request != parent):
-        return
-    try:
-        store = runtime.store
-        job = await runtime.hass.async_add_executor_job(Imports(store).status, parent["id"])
-        if job["status"] not in ("success", "partial"):
-            return
-        roles = {}
-        for source in runtime.sources.values():
-            role = source.role
-            epoch = runtime.epochs[role]
-            row = runtime.recorder_history.get(str(epoch))
-            report = job["source_reports"].get(role, {})
-            if (row and row["kind"] == "administrator" and job["parameters"]["epochs"].get(role) == epoch
-                    and source.entity not in runtime.invalid and not runtime.replacement_since(source)
-                    and row["since"] < report.get("identity_since", 0)):
-                roles[role] = (epoch, row["since"], report["identity_since"])
-        if not roles:
-            return
-        end = min(date.fromisoformat(parent["end"]),
-                  day_at(max(value[2] for value in roles.values()), store.zone)+timedelta(days=1))
-        if parent["first"] and parent["first"] >= str(end):
-            return
-        nonce = sha256(dump([parent["id"], roles]).encode()).hexdigest()[:32]
-        request = {"id": f"v10-continuity:{nonce}", "parent": parent["id"], "range": parent["range"],
-                   "first": parent["first"], "end": str(end), "roles": sorted(roles), "closed_only": True,
-                   "attested_only": True}
-        if not runtime.stopping.is_set() and runtime.configured_history_request == parent:
-            runtime.history_followup = runtime.history_request = request
-            await replay(runtime, request)
-    except (OSError, sqlite3.Error, ValueError) as err:
-        _LOGGER.warning("Eleconomy Recorder follow-up unavailable (%s)", type(err).__name__)
-
-
+            if proof and matches_history(proof, source, epoch, binding, proof["series"]):
+                recovered.append(proof)
+        if recovered:
+            proof = min(recovered, key=lambda p: p["since"])
+            expected = proof["series"]
+            runtime.remember_recorder(source, binding, expected, proof["since"], "administrator")
+            if (signature is not None and signature != expected) or any(p["series"] != expected for p in recovered):
+                runtime.mark_recorder_series_changed(source, binding)
+        elif signature is not None:
+            runtime.remember_recorder(source, binding, signature, binding[2], "registry_boundary")
 async def replay(runtime, request):
     from homeassistant.components.recorder import get_instance
 
@@ -151,11 +106,10 @@ async def replay(runtime, request):
             progress = status.get("report_by_source", {})
             by_epoch = {}
             for role, details in (reports or status.get("source_reports", {})).items():
-                stats = progress.get(role, {})
-                row = {**details, **stats}
-                if stats.get("retained_first") and row["reason"] not in ("identity_changed", "identity_limit"):
-                    row["reason"] = "partial" if stats["partial_days"] or stats["missing_days"] else "imported"
-                by_epoch[f"{runtime.epochs[role]}:0"] = row
+                epoch = runtime.epochs[role]
+                if runtime.recorder_history.get(str(epoch), {}).get("series_changed"):
+                    details = {**details, "reason": "identity_changed"}
+                by_epoch[f"{epoch}:0"] = recorder_report(details, progress.get(role, {}))
             runtime.history_status = {**status, "id": job, "done": status["cursor"], "covered": status["published"],
                                       "sources": by_epoch}
             runtime.notify("import")
@@ -184,6 +138,7 @@ async def replay(runtime, request):
                     if instance is not None and sources else {})
         bindings = {r: recorder_identity_binding(hass, s) for r, s in sources.items()}
         fences = {}
+        expected_series = {}
         for role, source in sources.items():
             binding = bindings[role]
             if not binding or source.entity in runtime.invalid:
@@ -193,9 +148,16 @@ async def replay(runtime, request):
             epoch = runtime.epochs[role]
             attested = _continuity({"continuity": proofs}, source, epoch, binding, signature)
             prior = runtime.recorder_history.get(str(epoch))
-            if prior and signature is not None and prior["series"] != signature:
+            if prior and prior["binding"][:2] == list(binding[:2]) and signature is not None and prior["series"] != signature:
                 runtime.mark_recorder_series_changed(source, binding)
-                prior = runtime.recorder_history[str(epoch)]
+                reports[role] = {"role": role, "reason": "identity_changed"}
+                continue
+            if prior and prior.get("series_changed"):
+                reports[role] = {"role": role, "reason": "identity_changed"}
+                continue
+            # A known series remains the expectation when temporarily absent
+            # from the inventory. A replacement date only tightens bounds.
+            expected_series[role] = prior["series"] if prior else signature
             authority = prior if matches_history(prior, source, epoch, binding, signature) else None
             # A paused job can keep an already admitted authority after a
             # witnessed cosmetic revision. Never widen its explicit interval.
@@ -216,10 +178,6 @@ async def replay(runtime, request):
                     attested = None
                 if authority and authority["since"] < replacement:
                     authority = None
-            if ((request.get("attested_only") and not authority)
-                    or (prior and prior.get("series_changed") and attested is None and not replacement)):
-                reports[role] = {"role": role, "reason": "identity_changed"}
-                continue
             if signature is not None and prior is None and valid():
                 runtime.remember_recorder(source, binding, signature, binding[2], "registry_boundary")
             if attested is not None and valid():
@@ -238,7 +196,7 @@ async def replay(runtime, request):
         if remaining is None:
             today = date.fromisoformat(request["end"])
             units = ([(today, store.series(runtime.epochs[role])[0], role) for role in sources]
-                     if not request.get("correct") and not request.get("closed_only") else [])
+                     if not request.get("correct") else [])
             for role in sources:
                 start = (date.fromisoformat(request["first"]) if request["first"] else
                          day_at(fences[role], store.zone) if role in fences else today)
@@ -264,8 +222,10 @@ async def replay(runtime, request):
             now = runtime.now()
             if instance is None or role not in fences or not admitted(role):
                 return {}, "excluded", generation
+            if runtime.recorder_history.get(str(runtime.epochs[role]), {}).get("series_changed"):
+                return {}, "excluded", generation
             raw = not instance.auto_purge or (now-day_start) <= (instance.keep_days+1)*86_400_000_000
-            expected = recorded[source.entity][1]
+            expected = expected_series[role]
             try:
                 options = {"expected_series": expected} if expected is not None else {}
                 result = await instance.async_add_executor_job(
@@ -274,7 +234,7 @@ async def replay(runtime, request):
             except SeriesChanged as err:
                 if err.present and admitted(role):
                     runtime.mark_recorder_series_changed(source, bindings[role])
-                reports[role]["reason"] = "identity_changed"
+                    reports[role]["reason"] = "identity_changed"
                 return {}, "excluded", generation
             if not admitted(role) or runtime.recorder_generation(source.entity) != generation:
                 return {}, "excluded", generation

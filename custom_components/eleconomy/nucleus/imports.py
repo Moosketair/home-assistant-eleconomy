@@ -13,6 +13,13 @@ TERMINAL = ("success", "partial", "failed", "cancelled")
 PHASES = ("verify", "recover", "validate", "publish", "costs", "final")
 
 
+def recorder_report(details, stats):
+    row = {**details, **stats}
+    if stats.get("retained_first") and row["reason"] not in ("identity_changed", "identity_limit"):
+        row["reason"] = "partial" if stats["partial_days"] or stats["missing_days"] else "imported"
+    return row
+
+
 class Imports:
     def __init__(self, store):
         self.store = store

@@ -71,17 +71,19 @@ local restent distincts.
 - Une attestation committée de beta.4 est attachée à la source qui l’a reçue,
   pas à la dernière demande. Le rôle, l’époque active, l’identité et les dates
   du registre, ainsi que l’identifiant et l’unité statistiques, doivent
-  concorder. L’ancien v10 n’est jamais utilisé pour ses consommations. Lors
-  d’une mise à niveau d’une entrée déjà reconstruite par beta.5, seules les
-  attestations dont l’attribution est encore vérifiable peuvent servir à
-  compléter les trous de la reconstruction déjà demandée, sans remplacer ses
-  preuves publiées. Un vieux fichier indisponible ne bloque pas la collecte.
+  concorder. L’ancien v10 n’est jamais utilisé pour ses consommations. Le
+  candidat réutilise les attestations déjà admises dans Nucleus. Une transition
+  beta.5 terminée n’a pas conservé les éléments permettant de rattacher de
+  nouveau un v10 au reçu de reconstruction. Un ancien v10 simplement présent
+  au bon chemin ne peut donc pas rouvrir l’historique : si une attestation
+  n’a jamais été transférée, confirmer uniquement la source concernée.
 - **Un nom convivial ou une icône n’est pas un remplacement.** Un changement
   purement descriptif observé par Eleconomy peut conserver la borne de registre
   précédemment connue si la série est toujours la même. La date de modification
   seule ne permet pas de reconnaître le contenu d’une édition hors ligne. Un
   renommage d’identifiant, une réaffectation, une suspension ou une série
-  incompatible n’hérite pas automatiquement du passé. Un nouvel équipement
+  incompatible n’hérite pas du passé. Une date de remplacement ne peut pas
+  autoriser une autre série sous l’époque actuelle. Un nouvel équipement
   indépendant, sans affectation antérieure connue dans une base native, conserve
   la borne de son propre registre ; un changement de rôle ne l’efface pas.
 - Dans **Paramètres → Appareils et services → Eleconomy → Configurer →

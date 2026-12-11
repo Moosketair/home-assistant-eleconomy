@@ -24,7 +24,7 @@ from .history import history_request
 from .incarnations import incarnations
 from .nucleus_ha import HAFinance, HAStore
 from .nucleus_file import NucleusFile
-from .nucleus_recorder import prepare_history, recover_history
+from .nucleus_recorder import prepare_history, replay
 from .nucleus.store import Stale
 from .recorder_port import SeriesChanged, fetch, fetch_current
 from .remote_port import RemoteSync, tempo_schedule
@@ -51,7 +51,6 @@ class Runtime:
         self.scope = config["scope"]
         self.history_days = config["history_days"]
         self.history_request = config.get("history_request")
-        self.history_followup = None
         self.initial_history = None
         self.history_reset = {}
         self.offpeak_method = config.get("offpeak_method")
@@ -147,8 +146,6 @@ class Runtime:
     def configured_history_request(self):
         current = (self.entry.options or self.entry.data).get("history_request")
         if current and current["id"] != self.history_reset.get("retired"):
-            if self.history_followup and self.history_followup["parent"] == current["id"]:
-                return self.history_followup
             return current
         return self.history_reset.get("rebuild") if self.history_reset else self.initial_history
 
@@ -262,7 +259,7 @@ class Runtime:
         requested = self.configured_history_request
         if requested and self.history_request == requested:
             self.history_task = self.entry.async_create_background_task(
-                self.hass, recover_history(self, self.history_request), "Eleconomy historical statistics",
+                self.hass, replay(self, self.history_request), "Eleconomy historical statistics",
             )
         elif requested:
             # Unload failed and this runtime resumed collection. A fresh setup
@@ -309,6 +306,9 @@ class Runtime:
                         and changes and changes <= {"name", "icon", "labels", "aliases", "area_id"}
                         and binding and list(binding[:2]) == previous[:2] and previous[2] < binding[2] <= at):
                     self._set_recorder_history(epoch, {**prior, "binding": list(binding)})
+                elif entity not in self.invalid and binding and list(binding[:2]) == previous[:2]:
+                    self._set_recorder_history(epoch, {**prior, "binding": list(binding), "since": binding[2],
+                                                       "kind": "registry_boundary"})
                 else:
                     self.recorder_history.pop(epoch, None)
                     self.recorder_history_dirty = True
@@ -601,9 +601,9 @@ class Runtime:
             epoch = self.epochs[source.role]
             row = self.recorder_history.get(str(epoch))
             row = row if row and row["binding"] == list(binding) else None
-            if row and row.get("series_changed") and not replacement:
+            if row and row.get("series_changed"):
                 return
-            expected = {"expected_series": row["series"]} if row and not replacement else {}
+            expected = {"expected_series": row["series"]} if row else {}
             since = await self.hass.async_add_executor_job(self.store.history_fence, epoch,
                                                             max(registered, replacement))
             args = (self.hass, source, self.store.policy, day, zone, raw, since)
@@ -711,7 +711,6 @@ class Runtime:
             self.history_reset = await self.hass.async_add_executor_job(
                 self.store.erase_energy, at, operation, retired, rebuilt,
             )
-            self.history_followup = None
             if operation != "erase_rebuild":
                 self.recorder_history.clear()
                 self.recorder_history_dirty = False

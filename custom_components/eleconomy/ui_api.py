@@ -277,12 +277,17 @@ async def interface(hass, connection, msg):
                     power = live = None
                 result.update(power=power, eur_per_hour=live["eur_per_hour"] if live else None)
         elif view == "reliability":
+            request = runtime.configured_history_request or {}
             result = {"days": await execute(reliability, runtime.store, scope, start, end),
-                      "imports": await execute(runtime.store.import_statuses,
-                                               (runtime.configured_history_request or {}).get("id")),
+                      "imports": await execute(runtime.store.import_statuses, request.get("id")),
                       "ha_history": {key: value for key, value in runtime.history_status.items()
                                       if key in ("status", "done", "total", "covered", "missing", "unsupported",
-                                                 "sources")}}
+                                                  "sources")}}
+            if request.get("roles"):
+                result["ha_history"]["previous_sources"] = await execute(
+                    runtime.store.previous_recorder_reports, request,
+                    {s.role: runtime.epochs[s.role] for s in runtime.sources.values() if s.kind == "energy"},
+                )
         elif view == "comparison":
             result = await execute(comparison, runtime.finance, scope, start, end, now, msg["lag"])
         elif view == "background":
