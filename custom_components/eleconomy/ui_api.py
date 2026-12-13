@@ -18,15 +18,20 @@ from .engine.model import HOUR, day_at, stamp
 from .engine.tariffs import ONE_DAY, date_value, effective_at
 from .recorder_port import power_samples
 from .runtime import UPDATE_EVENT
-from .sources import DOMAIN, reading, recorder_identity_since
-from .ui_analysis import background, calendar_detail, calendar_month, comparison, export_csv
-from .ui_data import current_terms, dashboard, device_period, reliability, simulation, timeline
+from .sources import DOMAIN, reading, recorder_identity_since, state_kind
+from .ui_analysis import (background, calendar_detail, calendar_month, compare_series, comparison,
+                          equipment_report, export_csv)
+from .ui_data import annual_trial, current_terms, dashboard, device_period, reliability, simulation, timeline
 
-VIEWS = ("context", "live", "power", "dashboard", "timeline", "equipment", "device",
+VIEWS = ("context", "live", "power", "dashboard", "timeline", "equipment", "device", "annual_trial",
+         "compare_series", "equipment_report",
          "reliability", "simulate", "comparison", "calendar", "calendar_detail", "background", "csv",
          "remote_status", "remote_sync", "remote_index", "remote_contract", "rate_edit")
 DATE = vol.All(str, vol.Match(r"^\d{4}-\d{2}-\d{2}$"))
 PARAMETERS = {
+    "annual_trial": {"monthly", "count"},
+    "compare_series": {"start", "end", "resolution", "lag", "reference"},
+    "equipment_report": {"start", "end", "resolution", "lag", "detail"},
     "context": set(), "live": set(), "power": {"minutes"}, "dashboard": set(),
     "timeline": {"start", "end", "resolution"}, "equipment": {"start", "end"},
     "device": {"asset"}, "reliability": {"start", "end"}, "simulate": {"monthly"},
@@ -85,12 +90,16 @@ def _context(runtime, now):
         at = stamp(state.last_reported) if state else None
         period = runtime.period_status(src, now) if src.kind == "period" else None
         stale = src.kind == "power" and at is not None and not 0 <= now-at <= runtime.store.policy.power_gap
+        incompatible = (state is not None and state.state not in ("unknown", "unavailable")
+                        and src.kind != "period" and (state_kind(state) != src.kind or (
+                            src.kind == "energy" and state.attributes.get("state_class") != src.semantics)))
         status = ("reconfirm" if watch and not runtime._proof_matches(entity) else
                   "suspended" if not _safe_source(runtime, src) else
                   ("available" if period["category"] else "unavailable") if period is not None else
                   "available" if not stale and reading(state, src, now).value is not None else "unavailable")
         sources.append({
             "role": src.role, "scope": src.scope, "entity": entity, "kind": src.kind,
+            "issue": "incompatible" if incompatible else "stale" if stale else None,
             "epoch": runtime.epochs[src.role], "status": status, "last_report": at if status == "available" else None,
             "name": runtime.equipment_aliases.get(src.scope) or (state.name if state else entity),
             **(period or {}),
@@ -158,7 +167,10 @@ def _equipment_graph(runtime):
     vol.Optional("start"): DATE,
     vol.Optional("end"): DATE,
     vol.Optional("day"): DATE,
-    vol.Optional("lag"): vol.In(("day", "week", "month", "year")),
+    vol.Optional("lag"): vol.In(("day", "week", "month", "year", "custom")),
+    vol.Optional("reference"): vol.Any(None, DATE),
+    vol.Optional("count"): vol.All(int, vol.Range(min=1, max=24)),
+    vol.Optional("detail"): vol.All(str, vol.Length(max=96)),
     vol.Optional("language"): vol.In(("fr", "en")),
     vol.Optional("rate_edit"): {
         vol.Required("action"): vol.In(("prices", "contract", "correct", "reschedule", "cancel")),
@@ -178,7 +190,7 @@ def _equipment_graph(runtime):
     },
     vol.Optional("resolution"): vol.In(("half", "day", "month")),
     vol.Optional("asset"): vol.All(str, vol.Match(r"^equipment:[a-f0-9]{24}$")),
-    vol.Optional("monthly"): vol.All(str, vol.Match(r"^\d{1,7}(\.\d{1,2})?$")),
+    vol.Optional("monthly"): vol.All(str, vol.Match(r"^\d{1,7}(\.\d{1,8})?$")),
 })
 @ws.async_response
 async def interface(hass, connection, msg):
@@ -210,11 +222,12 @@ async def interface(hass, connection, msg):
         if "start" in msg:
             start, end = date_value(msg["start"]), date_value(msg["end"])
             span = (end-start).days
-            if not 0 < span <= (366 if view in ("timeline", "comparison", "csv") else 31):
+            extended = view in ("timeline", "comparison", "csv", "compare_series", "equipment_report")
+            if not 0 < span <= (366 if extended else 31):
                 raise ValueError
-            if view == "timeline" and msg["resolution"] == "half" and span != 1:
+            if msg.get("resolution") == "half" and span != 1:
                 raise ValueError
-            if view in ("timeline", "comparison", "csv") and end > today + ONE_DAY:
+            if extended and end > today + ONE_DAY:
                 raise ValueError
         if "day" in msg:
             day = date_value(msg["day"])
@@ -251,6 +264,11 @@ async def interface(hass, connection, msg):
             result = await execute(dashboard, runtime.finance, scope, today, runtime.finance_plan, now)
         elif view == "timeline":
             result = await execute(timeline, runtime.finance, scope, start, end, msg["resolution"], now)
+        elif view == "equipment_report":
+            graph = _equipment_graph(runtime)
+            result = await execute(equipment_report, runtime.finance, scope, start, end, *graph,
+                                   now, msg["lag"], msg["detail"], msg["resolution"])
+            result["metadata"] = graph[0]["devices"]
         elif view == "equipment":
             graph = _equipment_graph(runtime)
             result = await execute(partial(analysis, runtime.finance, scope, start, end, graph[0],
@@ -288,7 +306,18 @@ async def interface(hass, connection, msg):
                     runtime.store.previous_recorder_reports, request,
                     {s.role: runtime.epochs[s.role] for s in runtime.sources.values() if s.kind == "energy"},
                 )
+        elif view == "annual_trial":
+            result = await execute(annual_trial, runtime.finance, scope, today, runtime.finance_plan,
+                                   now, msg["monthly"], msg["count"])
+        elif view == "compare_series":
+            reference = date_value(msg["reference"]) if msg["reference"] else None
+            if (msg["lag"] == "custom") != bool(reference) or (reference and reference + span*ONE_DAY > start):
+                raise ValueError
+            result = await execute(compare_series, runtime.finance, scope, start, end, now, msg["lag"],
+                                   msg["resolution"], reference)
         elif view == "comparison":
+            if msg["lag"] == "custom":
+                raise ValueError
             result = await execute(comparison, runtime.finance, scope, start, end, now, msg["lag"])
         elif view == "background":
             result = await execute(background, runtime.finance, scope, now)
@@ -326,6 +355,8 @@ async def interface(hass, connection, msg):
                                         list(edit["expected"]), edit["fields"], edit["confirmed"], runtime.now())
             runtime.notify("plan")
         else:
+            if len(msg["monthly"].partition(".")[2]) > 2:
+                raise ValueError
             result = await execute(simulation, runtime.finance, scope, today, runtime.finance_plan, msg["monthly"], now)
     except (ValueError, OverflowError):
         connection.send_error(msg["id"], const.ERR_INVALID_FORMAT, "Invalid or oversized UI query")

@@ -5,6 +5,7 @@ export type Metric = "kwh" | "total" | "energy";
 export type Decimal = string | number | null | undefined;
 export type Segment = { key: string; ratio: number; value: Decimal };
 export interface Row {
+  enedis?:boolean; daily_total?:Decimal; daily_kwh?:Decimal; average?:Decimal; last?:string;
   trans_civil?: {kwh: Decimal; energy: Decimal}[];
   label?: string; day?: string; at?: number; kwh?: Decimal; total?: Decimal; energy?: Decimal;
   subscription?: Decimal; status?: string; energy_status?: string; kwh_status?: string; quality?: string;
@@ -20,6 +21,7 @@ export interface Row {
   segments?: Partial<Record<Metric, Segment[]>>;
 }
 export interface Source {
+  issue?:"stale"|"incompatible"|null;
   role: string; scope: string; entity: string; kind: string; epoch: number;
   name: string; status: string; last_report: number | null;
   period_status?: string; last_change?: number | null;
@@ -61,7 +63,7 @@ export interface Live {
   today?: Row;
   tariff: {
     day: string; as_of: number; regime: string|null; category: string|null; price_eur_per_kwh: Decimal;
-    eur_per_hour: Decimal; next_at: number|null; next_category: string|null; tempo_today: string|null;
+    eur_per_hour: Decimal; next_at: number|null; next_category: string|null; next_price?:Decimal; tempo_today: string|null;
     tempo_tomorrow: string|null; tempo_day?: string; contract: Contract|null;
     subscription_day: Decimal; subscription_day_complete: boolean;
     tariff_zone: string;
@@ -73,6 +75,7 @@ export interface Live {
   };
 }
 export interface Forecast {
+  observed?:Row;
   total: Decimal; start: string; end_exclusive: string; as_of: string; status: string; actual: Row;
   historical_missing_days: number; future_days: number; modeled_energy_days: number;
   future_energy: Decimal; future_subscription: Decimal; methods: Record<string, number>;
@@ -87,7 +90,13 @@ export interface Settlement {
   confirmed_paid?:Decimal; future_planned?:Decimal; unresolved_past?:boolean; cycle_not_linked?:boolean;
   presumed_paid?:Decimal; next_payment?:string|null; payment_states?:Record<string,string>;
 }
+export type Annual = Range & {total:Decimal; current:Decimal; recommended:Decimal; count:number|null; monthly:Decimal;
+  payments:Decimal; settlement:Decimal; difference:Decimal; basis:string};
 export interface Dashboard {
+  remaining?:Decimal;next_amount?:Decimal;
+  annual:Annual;
+  cycle_lines?:{costs:{day:string; known?:Decimal; estimated?:Decimal; modeled?:boolean; future?:Decimal}[];
+    payments:{day:string; paid:Decimal; state:string}[]; past:Decimal};
   simulation_basis: string;
   observed: Record<"today"|"month"|"year",Row>;
   today: Row; month: Forecast; year: Forecast; billing: Forecast|null; settlement: Settlement;
@@ -99,6 +108,8 @@ export interface Dashboard {
     schedule?:{amount:string;first:string;day:number;count:number;balance_date:string|null};scheduled_fixed_total?:string};
 }
 export interface Equipment {
+  tracked?:Row; share?:Decimal; untracked_kwh?:Decimal; detail?:Timeline;
+  comparisons?:Record<string,import("./analysis-view.ts").Comparison>; comparison?:import("./analysis-view.ts").Comparison;
   devices: Record<string, Row>; metadata: Record<string, {room: string; category: string; parent: string|null; include: boolean}>;
   groups: Record<"room" | "category", Record<string, {summary: Row|null; status: string; members: string[]}>>;
   attribution_status: string; unidentified: Record<string, Row & {overlap_kwh?: Decimal}>|null;
@@ -125,7 +136,7 @@ export interface Hass {
   connection: {subscribeMessage?: <T>(callback:(event:T)=>void, message:object)=>Promise<()=>void>};
   connected?: boolean; language?: string; locale?: {language?: string};
   user?: {id: string; is_admin: boolean}; panels?: Record<string, unknown>;
-  states?: Record<string, {attributes: {icon?: string; friendly_name?: string}}>;
+  states?: Record<string, {attributes: {icon?: string; friendly_name?: string; unit_of_measurement?:string}}>;
   callWS<T>(message: object): Promise<T>;
   callApi?<T>(method:string, path:string, data:object): Promise<T>;
 }
@@ -133,9 +144,9 @@ export type Period = "day" | "week" | "month" | "year" | "custom" | "billing";
 export type Resolution = "half" | "day" | "month";
 export interface Range { start: string; end: string }
 export const periods = ["day", "week", "month", "year", "custom", "billing"] as const;
-export const tabs = ["resume", "historique", "equipements", "contrat", "fiabilite"] as const;
+export const tabs = ["resume", "historique", "equipements", "contrat", "fiabilite","configuration"] as const;
 export type Tab = typeof tabs[number];
-export const tabIcons = ["mdi:home-analytics", "mdi:chart-bar", "mdi:layers-triple-outline", "mdi:file-document-outline", "mdi:shield-check-outline"];
+export const tabIcons = ["mdi:home-outline", "mdi:chart-bar", "mdi:power-plug-outline", "mdi:wallet-outline", "mdi:shield-check-outline","mdi:cog-outline"];
 
 const DAY = 86400000;
 export const civil = (value: string) => new Date(`${value}T00:00:00Z`);
@@ -260,6 +271,9 @@ export const tone: Record<string, string> = {
   red_hp: "#D04755", red_hc: "#F28A94", forecast: "#A78BFA",
 };
 const labels: Record<string, [string,string]> = {
+  power:["Puissance","Power"], period:["Période tarifaire","Tariff period"],temperature:["Température","Temperature"],
+  stale:["Relevé trop ancien","Reading too old"],incompatible:["Capteur incompatible","Incompatible sensor"],
+  local:["Local","Local"],hybrid:["Hybride","Hybrid"],enedis:["Enedis","Enedis"],
   provisional: ["Provisoire", "Provisional"],
   complete: ["Complet", "Complete"], estimated: ["Estimé", "Estimated"], partial: ["Partiel", "Partial"],
   unavailable: ["Indisponible", "Unavailable"], insufficient_data: ["Données insuffisantes", "Insufficient data"],

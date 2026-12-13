@@ -1,0 +1,85 @@
+import {html, nothing, svg} from "lit";
+import {addDays, civil, civilDate, civilLabel, clock, fmt, labelOf, num, tr} from "./model.ts";
+import type {Context, Dashboard, Decimal, Row, Unit} from "./model.ts";
+import type {Comparison} from "./analysis-view.ts";
+import {icon, precision, missing} from "./views.ts";
+
+function tip(text:string, body:unknown, kind:string) {
+  return html`<button type="button" class="tip ${kind}" aria-label=${text}
+    @click=${(e:Event)=>{e.stopPropagation();(e.currentTarget as HTMLElement).focus();}}
+    @keydown=${(e:KeyboardEvent)=>{if(e.key==="Escape")(e.currentTarget as HTMLElement).blur();}}>
+    ${body}<span role="tooltip">${text}</span></button>`;
+}
+
+export function indicator(cmp:Comparison|undefined, unit:Unit, c:Context, l:string) {
+  const delta=unit==="€"?cmp?.eur:cmp?.kwh;
+  const percent=num(delta?.percent);
+  if(!cmp||!delta||percent===null||!num(delta.reference)||unit==="€"&&cmp.eur_status==="partial")return nothing;
+  const when=(start:string,end:string,until:number|null)=>civilLabel({start,end},l)+(until?` · ${clock(until,l,c.zone,false,true)}`:"");
+  const text=`${when(cmp.start,cmp.end,cmp.through)} : ${precision(delta.current,unit,l)} / ${
+    when(cmp.reference_start,cmp.reference_end,cmp.reference_through)} : ${precision(delta.reference,unit,l)} · ${
+    precision(delta.difference,unit,l)} (${fmt(percent,"%",l,2)})${cmp.estimated||cmp.eur_status==="estimated"?" · "+labelOf("estimated",l):""}`;
+  const arrow={higher:"↑",lower:"↓",equal:"→",unknown:""}[delta.direction];
+  return tip(text,`${arrow} ${fmt(Math.abs(percent),"%",l,1)}`,`variation ${delta.direction}`);
+}
+
+export function metric(title:string, ico:string, row:Row, cmp:Comparison|undefined,c:Context,l:string,
+                       unit:Unit="€",secondary=true,device=false,href?:string) {
+  const key=unit==="kWh"?"kwh":device?"energy":"total";
+  const status=row.pending||row.pending_days?"pending":key==="kwh"?row.kwh_status:row.status;
+  const provenance=row.enedis&&tip(tr(l,"Consommation entièrement issue d’Enedis. Le montant reste une estimation.",
+    "All consumption comes from Enedis. Cost is still an estimate."),"✓","check");
+  return html`<section class="tile metric">
+    <h3>${icon(ico)}${title}${provenance||nothing}</h3>
+    <div class="money"><strong class="amount">${row[key]==null?missing(l):precision(row[key],unit,l)}</strong>${indicator(cmp,unit,c,l)}</div>
+    <p class="quiet">${secondary?html`${precision(row.kwh,"kWh",l)} `:nothing}
+      ${status&&status!=="complete"?html`${secondary?" · ":""}${status==="partial"&&row.energy==null&&key==="total"
+        ?tr(l,"Partiel · coût énergétique indisponible","Partial · energy cost unavailable"):labelOf(status,l)}`:nothing}
+      ${row.estimated&&status!=="estimated"?html` · ${labelOf("estimated",l)}`:nothing}</p>
+    ${href?html`<a class="open-card" aria-label=${title} href=${href}></a>`:nothing}
+  </section>`;
+}
+
+export function balance(value:Decimal,l:string) {
+  const n=num(value);
+  return n===null?missing(l):n===0?tr(l,"Équilibre estimé","Estimated balance"):
+    `${precision(Math.abs(n),"€",l)} ${n>0?tr(l,"à payer","to pay"):tr(l,"à récupérer","to receive")}`;
+}
+
+export function cycleChart(d:Dashboard,c:Context,l:string) {
+  const lines=d.cycle_lines,bill=d.billing;
+  if(!bill||!lines)return nothing;
+  const t=(fr:string,en:string)=>tr(l,fr,en);
+  const start=[bill.start,...lines.payments.map(p=>p.day)].sort()[0];
+  const end=[bill.end_exclusive,...lines.payments.map(p=>p.day)].sort().at(-1)!;
+  const x=(day:string)=>Math.max(0,Math.min(800,800*(+civil(day)-+civil(start))/(+civil(end)-+civil(start))));
+  const max=Math.max(1,num(bill.total)!,num(lines.payments.at(-1)?.paid)??0);
+  const y=(value:Decimal)=>200-190*num(value)!/max;
+  const cut=x(c.today), past=lines.costs.filter(p=>p.known!=null);
+  const future=lines.costs.filter(p=>p.future!=null);
+  const expenses=(key:"known"|"estimated"|"future")=>
+    (key==="future"?`M${x(future[0]?.day??bill.end_exclusive)},${y(lines.past)}`:"M0,200")+
+      (key==="future"?future:past).map(p=>`L${x(addDays(p.day,1))},${y(p[key])}`).join("");
+  const payments=(future:boolean)=>{
+    const paid=lines.payments.filter(p=>["confirmed","presumed"].includes(p.state)===!future);
+    return (future?`M${cut},${y(d.settlement.paid)}`:"M0,200")+paid.map(p=>`H${x(p.day)}V${y(p.paid)}`).join("")+`H${future?800:cut}`;
+  };
+  const showEstimates=past.some(p=>p.modeled);
+  return html`<div class="cycle">
+    <div class="ends"><small>${precision(max,"€",l)}</small><b>${t("Aujourd’hui","Today")} · ${civilDate(c.today,l)}</b></div>
+    <svg viewBox="0 0 800 205" preserveAspectRatio="none" role="img" aria-label=${t("Dépenses et versements cumulés","Cumulative expenses and payments")}>
+      ${[10,105,200].map(h=>svg`<path class="guide" d="M0,${h}H800"/>`)}
+      <path class="today" d="M${cut},0V205"/>
+      <path d=${expenses("known")}/>
+      ${showEstimates?svg`<path class="estimate" d=${expenses("estimated")}/>`:nothing}
+      <path class="future" d=${expenses("future")}/>
+      <path class="paid" d=${payments(false)}/><path class="paid future" d=${payments(true)}/>
+    </svg>
+    <div class="ends"><small>${civilDate(start,l)}</small><small>${civilDate(end,l)}</small></div>
+    <div class="tools keys"><span>${t("Dépenses calculables","Calculable expenses")}</span>
+      ${showEstimates?html`<span class="estimate">${t("Avec estimations historiques","With historical estimates")}</span>`:nothing}
+      <span class="paid">${t("Versements présumés ou confirmés","Presumed or confirmed payments")}</span>
+      <span class="future">${t("Prévision et versements programmés","Forecast and scheduled payments")}</span></div>
+    ${bill.actual.trans_civil?.length?html`<small>${t("Historique indivisible : seul le cumul est disponible.","Indivisible history: only the total is available.")}</small>`:nothing}
+  </div>`;
+}

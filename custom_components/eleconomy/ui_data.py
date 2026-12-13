@@ -2,12 +2,13 @@
 
 from collections import Counter
 from datetime import date
+from fractions import Fraction
 from hashlib import sha256
 
 from .engine.equipment import shares
 from .engine.evidence import catalog_from
 from .engine.finance import days, rounded
-from .engine.forecast import PLAN_METADATA, overview, settlement
+from .engine.forecast import MAX_GENERATED_ROWS, PLAN_METADATA, overview, settlement
 from .engine.model import TEMPO_ZONE, day_at, instant
 from .engine.tariffs import ONE_DAY, amount
 from .nucleus.store import dump
@@ -117,14 +118,24 @@ def current_terms(catalog, now, watts, observed, *, prefer_observed=False):
             if other.category is None:
                 return result
             if (other.category, other.price) != (rate.category, rate.price):
-                result.update(next_at=left, next_category=other.category)
+                result.update(next_at=left, next_category=other.category, next_price=other.price)
                 return result
     return result
 
 
 def dashboard(finance, scope, today, plan, now):
     """Keep overview/forecast and short histories separate from fast live reads."""
-    data = overview(finance, scope, today, plan, open_at=now)
+    trace = {"adjustments": {}, "future": []}
+    data = overview(finance, scope, today, plan, open_at=now, cycle_trace=trace)
+    data["annual"] = annual_scenario(data, plan)
+    data["cycle_lines"] = cycle_lines(data, plan, trace)
+    bill = data["billing"]
+    spent = bill.get("observed", bill["actual"])["total"] if bill else None
+    data["remaining"] = (bill["total"] - spent if bill and bill["total"] is not None
+                         and spent is not None else None)
+    data["next_amount"] = next((p["amount"] if p["amount"] is not None else plan.get("monthly")
+                                for p in plan.get("payments", [])
+                                if p["date"] == data["settlement"].get("next_payment")), None)
     data["plan"] = {k: v for k, v in plan.items() if k not in PLAN_METADATA}
     data["simulation_basis"] = _simulation_basis(today, plan, data["billing"])
     current = data["budget"]
@@ -147,6 +158,62 @@ def dashboard(finance, scope, today, plan, now):
                    monthly_exceeded=level(current["actual"], projection_goal) == "over",
                    projected_level=level(data["month"]["total"], projection_goal))
     return data
+
+
+def annual_scenario(data, plan, monthly=None, count=None):
+    """A complete modelled year, never the remaining portion of a cycle."""
+    schedule = plan.get("schedule", {})
+    following = data.get("next_cycle") or {}
+    period = following if following.get("total") is not None else data["year"]
+    total = period["total"]
+    configured = plan.get("next_count") or schedule.get("count")
+    current = schedule.get("amount", plan.get("monthly"))
+    count = configured if count is None else count
+    if count is not None and (type(count) is not int or not 1 <= count <= MAX_GENERATED_ROWS):
+        raise ValueError("Invalid annual instalment count")
+    monthly = current if monthly is None else monthly
+    trial = Fraction(amount(monthly)) if monthly is not None else None
+    paid = trial * count if trial is not None and count else None
+    end = period.get("end", period.get("end_exclusive"))
+    start = period.get("start")
+    return {
+        "start": start, "end": end, "total": total, "count": count, "current": current,
+        "monthly": trial, "payments": paid,
+        "difference": trial - Fraction(current) if trial is not None and current is not None else None,
+        "settlement": total - paid if total is not None and paid is not None else None,
+        "recommended": total / count if total is not None and count else None,
+        "basis": sha256(dump([start, end, str(total), current, configured]).encode()).hexdigest(),
+    }
+
+
+def annual_trial(finance, scope, today, plan, now, monthly, count):
+    data = overview(finance, scope, today, plan, open_at=now)
+    return annual_scenario(data, plan, monthly, count)
+
+
+def cycle_lines(data, plan, trace):
+    """Only expose cumulative points justified by the exact forecast inputs."""
+    bill, balance = data["billing"], data["settlement"]
+    if not bill or balance["settlement"] is None:
+        return None
+    known = estimated = paid = Fraction()
+    costs, payments = [], []
+    if not bill["actual"].get("trans_civil"):
+        for row in trace["closed"]:
+            known += row["total"] or Fraction()
+            estimated += trace["adjustments"].get(row["day"], 0)
+            costs.append({"day": row["day"], "known": known, "estimated": known + estimated,
+                          "modeled": row["day"] in trace["adjustments"] or row["status"] == "estimated"})
+    # Indivisible cross-midnight blocks are never apportioned to days.
+    past = (bill["actual"]["total"] or Fraction()) + (bill["historical_estimated_energy"] or Fraction())
+    for day, subtotal in trace["future"]:
+        costs.append({"day": day, "future": past + subtotal})
+    for row in sorted(plan["payments"], key=lambda r: r["date"]):
+        state = balance["payment_states"][row["date"]]
+        if state in ("confirmed", "presumed", "today", "scheduled"):
+            paid += Fraction(row["amount"] if row["amount"] is not None else plan["monthly"])
+            payments.append({"day": row["date"], "paid": paid, "state": state})
+    return {"costs": costs, "payments": payments, "past": past}
 
 
 def _simulation_basis(today, plan, billing):
@@ -193,7 +260,7 @@ def chart_row(row, label):
         return [{"key": cat, "value": val, "ratio": float(val / summed)}
                 for cat, val in sorted(group.items()) if val > 0] if summed > 0 else []
 
-    return {**row, "label": label, "segments": {"kwh": segments(kwh_stack),
+    return {**row, "label": label, "enedis": row.get("enedis") or all_remote([row]), "segments": {"kwh": segments(kwh_stack),
                                                "energy": segments(cost_stack),
                                                "total": segments(total_stack)}}
 
@@ -229,7 +296,19 @@ def _summary(finance, db, catalog, scope, rows, now=None):
         result["kwh_status"] = ("estimated" if "estimated_power" in result.get("qualities", ()) else "complete"
                                 ) if cost["period_support_complete"] else (
                                     "provisional" if cost["status"] == "provisional" else "partial")
+    result["enedis"] = all_remote(rows)
+    if result["kwh_status"] in ("estimated", "complete") and rows:
+        result["daily_kwh"] = result["kwh"] / len(rows)
+        if result["status"] in ("estimated", "complete"):
+            result["daily_total"] = result["total"] / len(rows)
     return result
+
+
+def all_remote(rows):
+    return bool(rows) and all(
+        r.get("origin") in {"myelectricaldata", "conso_api", "myelectricaldata_curve", "conso_api_curve"}
+        and not r.get("pending") and not r.get("open") and consumption_status(r) == "complete"
+        for r in rows)
 
 
 def timeline(finance, scope, start, end, resolution, now=None):

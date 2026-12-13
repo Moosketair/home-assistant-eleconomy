@@ -524,6 +524,7 @@
     "step": {
       "init": {
         "title": "Eleconomy options",
+        "description": "[Open Eleconomy settings](/eleconomy/configuration). If the panel is unavailable, use the fallback controls below.",
         "menu_options": {
           "sources": "Mode and Enedis connection (full setup)",
           "meter_only": "Electricity meter",

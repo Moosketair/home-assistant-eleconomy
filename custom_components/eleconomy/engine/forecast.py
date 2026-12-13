@@ -313,7 +313,7 @@ def _crossing_support(parts, zone):
     return touched, uncertain
 
 
-def _historical_gaps(closed, catalog, thresholds, crossings=()):
+def _historical_gaps(closed, catalog, thresholds, crossings=(), adjustments=None):
     """Estimate *expenses only*. Affected months need the existing 80% seasonal coverage standard."""
     months = defaultdict(list)
     for row in closed:
@@ -354,7 +354,10 @@ def _historical_gaps(closed, catalog, thresholds, crossings=()):
         prices = set(contract.prices.values())
         if (full and unpriced is not None and unpriced >= 0 and (row["energy"] is not None or unpriced)
                 and not _significant(unpriced, quantity, thresholds) and None not in prices):
-            complement += unpriced * (Fraction(min(prices)) + Fraction(max(prices))) / 2
+            adjustment = unpriced * (Fraction(min(prices)) + Fraction(max(prices))) / 2
+            complement += adjustment
+            if adjustments is not None:
+                adjustments[label] = adjustment
             modeled += 1
             methods["bounded_price"] += 1
             continue
@@ -374,13 +377,15 @@ def _historical_gaps(closed, catalog, thresholds, crossings=()):
         if expected is None or quantity > ceiling or cost > expected:
             continue
         complement += expected - cost
+        if adjustments is not None:
+            adjustments[label] = expected - cost
         modeled += 1
         methods["comparable_month"] += 1
     return modeled, missing, complement, methods
 
 
 def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current=None, open_at=None,
-            reference_cycle=None, sample_before=None, series_cache=None):
+            reference_cycle=None, sample_before=None, series_cache=None, trace=None):
     # as_of is the current (open) civil day. Model it as a whole; exclude
     # its potentially partial measured value so it cannot be counted twice.
     closed_end = min(end, max(start, as_of))
@@ -460,11 +465,16 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current
         if cost is None:
             continue
         future_energy += cost
+        if trace is not None:
+            trace["future"].append((str(day), future_energy + future_fixed))
         by_method[method] += 1
     future = (end - closed_end).days
     known_future = sum(by_method.values())
     modeled, missing, complement, historical_methods = _historical_gaps(
-        closed, catalog, finance.store.thresholds, actual.get("trans_civil", ()))
+        closed, catalog, finance.store.thresholds, actual.get("trans_civil", ()),
+        trace["adjustments"] if trace is not None else None)
+    if trace is not None:
+        trace["closed"] = closed
     past_total_known = actual["status"] in ("complete", "estimated") or modeled == missing
     complete = known_future == fixed_days == future and past_total_known and start < end and scope != "site_load"
     result = {
@@ -528,7 +538,7 @@ def billing_cycle(catalog, plan, today):
     return {**result, "start": start.isoformat(), "end": end.isoformat(), "basis": "contract_anniversary"}
 
 
-def overview(finance, scope, today, plan, *, live=None, open_at=None):
+def overview(finance, scope, today, plan, *, live=None, open_at=None, cycle_trace=None):
     first = today.replace(day=1)
     next_month = (first.replace(day=28) + ONE_DAY * 4).replace(day=1)
     year = today.replace(month=1, day=1)
@@ -548,7 +558,7 @@ def overview(finance, scope, today, plan, *, live=None, open_at=None):
             start, end = date.fromisoformat(reference["start"]), date.fromisoformat(reference["end"])
             cycle = predict(db, finance, catalog, scope, start, end, today, seasonal=True,
                             current=observed_day if start <= today < end else None, open_at=open_at,
-                            series_cache=series_cache)
+                            series_cache=series_cache, trace=cycle_trace)
             if count := plan.get("next_count"):
                 next_cycle = {"count": count, "monthly": None}
                 if end == _anniversary(start, start.year + 1) and reference["confirmed"]:

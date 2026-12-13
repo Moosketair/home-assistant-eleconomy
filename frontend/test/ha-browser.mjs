@@ -77,6 +77,14 @@ const clearErrors=()=>{
 try {
   const {c,page}=await contextFor(admin,{width:1520,height:1080},"dark");
   witness=page;
+  if(process.env.ELECONOMY_51C_GALLERY){
+    const {gallery}=await import("./gallery.mjs");
+    const demo=await contextFor(admin,{width:1366,height:768},"light");
+    witness=demo.page;
+    await gallery(demo.page,url,process.env.ELECONOMY_51C_GALLERY);
+    await demo.c.close();
+    witness=page;
+  }
   let started=performance.now();
   await page.goto(`${url}/eleconomy-recette/recette`);
   const dashboard=page.locator("hui-root");
@@ -101,7 +109,10 @@ try {
   assert.ok(d?.startsWith("M18 5.2"),"HA sidebar did not render the custom icon path");
   await screenshot(page,"01-resume");
   await panel.locator(".slot.power").screenshot({path:resolve(target,"20-puissance-lissee.png")});
-  await panel.locator(".slot.month").getByText(/Aujourd’hui inclus|Today included/).waitFor();
+  await panel.locator(".slot.month").getByText(/Provisoire|Provisional/).waitFor();
+  await panel.locator(".personalize summary").click();
+  for(const name of ["budget","background"])await panel.locator(`[data-block=${name}] input`).check();
+  await panel.locator(".personalize summary").click();
   const budgetTile=panel.locator(".slot.budget");
   await budgetTile.getByText("Aujourd’hui inclus · provisoire",{exact:false}).waitFor();
   const actual = await panel.locator(".slot.month .amount").innerText();
@@ -119,7 +130,7 @@ try {
   assert.notEqual(currentMonth.budget.actual,currentMonth.month.actual.total);
   const colors=panel.locator(".personalize summary");
   await colors.click();
-  const indicator=panel.locator(".personalize select");
+  const indicator=panel.locator(".personalize select").last();
   for(const [mode,tag] of [["amounts","span"],["arrows","b"],["neutral",null]]) {
     await indicator.selectOption(mode);
     if(tag) assert.ok(await budgetTile.locator(`${tag}.bad,${tag}.good,${tag}.near`).count()>=1);
@@ -133,7 +144,8 @@ try {
   await screenshot(page,"21-depenses-provisoires");
   await panel.locator(".slot.background .amount").waitFor();
   await panel.locator(".slot.background").screenshot({path:resolve(target,"04-consommation-fond.png")});
-  await panel.locator(".slot.today .comparison-result").waitFor();
+  assert.ok(await ws(page,{type:"eleconomy/ui",view:"comparison",start:today,end:dateOffset(1),lag:"day"}));
+  assert.ok(await panel.locator(".slot.today .variation").count()<=1);
   await screenshot(page,"04-resume-comparaisons");
   await panel.locator("nav a[href='/eleconomy/historique']").click();
   await panel.locator("label").filter({hasText:/^(Période|Period)/}).locator("select").first().selectOption("day");
@@ -146,6 +158,7 @@ try {
   await period.selectOption("month");
   await panel.getByRole("button",{name:/^Période précédente$|^Previous period$/}).click();
   await panel.locator("eleconomy-bars .stack").first().waitFor();
+  await panel.getByText("Présentation du graphique",{exact:true}).click();
   await panel.locator("label").filter({hasText:/^(Valeurs|Values)/}).locator("select").selectOption("always");
   await panel.locator("label").filter({hasText:/^(Orientation)/}).locator("select").selectOption("tilted");
   await panel.getByRole("button",{name:"kWh",exact:true}).click();
@@ -243,7 +256,7 @@ try {
   await panel.locator("nav a[href='/eleconomy/contrat']").click();
   await panelReady(page,"contrat");
   await panel.getByText("Fournisseur synthétique",{exact:true}).waitFor();
-  await panel.getByText(/Simuler une autre mensualité|Try another instalment/).waitFor();
+  await panel.getByText(/Simulateur annuel|Annual simulator/).waitFor();
   const contractBudget=panel.locator(".tile").filter({has:page.getByRole("heading",{name:"Budget mensuel",exact:true})});
   assert.ok((await budgetActual(contractBudget).innerText()).startsWith(actual));
   await validated(page,"02-contrat-budget",contractBudget);
@@ -267,12 +280,13 @@ try {
   await panel.getByText(/Enregistré\. Les périodes concernées sont recalculées/).waitFor();
   await screenshot(page,"04-tarif-programme");
   const before=await ws(page,{type:"eleconomy/ui",view:"dashboard"});
-  await panel.getByText(/Simuler une autre mensualité|Try another instalment/).click();
+  await panel.locator(".simulator input[name=count]").fill("11");
   await panel.locator(".simulator input[type=range]").fill("70");
   await panel.locator(".simulator input[type=range]").fill("75");
   await panel.locator("input[name=trial]").fill("77.50");
   await panel.getByRole("button",{name:/Simuler sans enregistrer|Simulate without saving/}).click();
-  await panel.getByText(/Régularisation avec montant saisi|Balance with trial amount/).waitFor();
+  await panel.getByText(/Régularisation annuelle estimée|Estimated annual settlement/).waitFor();
+  assert.match(await panel.locator(".simulator").innerText(),/852,50/);
   const after=await ws(page,{type:"eleconomy/ui",view:"dashboard"});
   assert.deepEqual(before.plan,after.plan);
   assert.deepEqual(before.settlement,after.settlement);
@@ -285,12 +299,12 @@ try {
     const state=window.r1Trial={held:false,delivered:false};
     conn.sendMessagePromise=async msg=>{
       const response=await send(msg);
-      if(msg.type==="eleconomy/ui"&&msg.view==="simulate") {
+      if(msg.type==="eleconomy/ui"&&msg.view==="annual_trial") {
         await new Promise(resolve=>{state.release=resolve;state.held=true;});
         state.delivered=true;
-        return {...response,trial:{...response.trial,settlement:"-10.00",status:"credit"}};
+        return {...response,settlement:"-10.00"};
       }
-      if(msg.type==="eleconomy/ui"&&msg.view==="dashboard")return {...response,simulation_basis:"corrected-fixture",
+      if(msg.type==="eleconomy/ui"&&msg.view==="dashboard")return {...response,annual:{...response.annual,basis:"corrected-fixture"},
         settlement:{...response.settlement,settlement:"10.00",status:"due"}};
       return response;
     };
@@ -316,6 +330,10 @@ try {
   const integration=page.locator("ha-config-integration-page");
   const configure=integration.getByRole("button",{name:/^(Configurer|Configure)$/}).first();
   await configure.click();
+  await page.locator("dialog-data-entry-flow").getByText(/Réglages avancés|Advanced settings/).waitFor();
+  const optionsLink=page.locator('dialog-data-entry-flow a[href="/eleconomy/configuration"]');
+  metrics.nativeOptionsLink=await optionsLink.count();
+  await screenshot(page,"configuration-native-secours");
   await page.locator("dialog-data-entry-flow").getByText(/Réglages avancés|Advanced settings/).click();
   await page.locator("dialog-data-entry-flow ha-form").first().waitFor();
   await screenshot(page,"12-options-ha");

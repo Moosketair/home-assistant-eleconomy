@@ -22,12 +22,12 @@ try {
   },{url,admin});
   await page.goto(`${url}/eleconomy/contrat`);
   const panel=page.locator("eleconomy-panel");
-  await panel.getByText(paused?/Estimation suspendue/:/Situation équilibrée/).waitFor();
-  const balance=panel.getByText("Ajustement des échéances restantes",{exact:true}).locator("+ b");
+  await panel.getByText(paused?/Estimation suspendue/:/Équilibre estimé/).first().waitFor();
+  const balance=panel.getByText(/Ajustement théorique des échéances restantes/);
   assert.equal((await balance.textContent()).includes("150"),!paused);
   if(paused){
-    assert.equal(await panel.getByText("Situation équilibrée").count(),0);
-    assert.equal(await panel.getByText("Simuler une autre mensualité",{exact:true}).count(),0);
+    assert.equal(await panel.locator(".section-stack>.tile").first().getByText("Équilibre estimé").count(),0);
+    assert.equal(await panel.locator(".cycle").count(),0);
   }
   await panel.getByText("Versements, hypothèses et couverture").click();
   await panel.getByText("Échéancier",{exact:true}).click();

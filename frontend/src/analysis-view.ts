@@ -3,8 +3,9 @@ import { civil, civilLabel, clock, labelDate, labelOf, num, tr } from "./model.t
 import type { Context, Decimal, Row, Unit } from "./model.ts";
 import { definitions, precision } from "./views.ts";
 
-type Delta = {difference: Decimal; percent: Decimal; direction: "higher"|"lower"|"equal"|"unknown"};
+type Delta = {difference: Decimal; current?:Decimal; reference?:Decimal; percent: Decimal; direction: "higher"|"lower"|"equal"|"unknown"};
 export type Comparison = {
+  points?:Row[];
   start:string; end:string; reference_start:string; reference_end:string;
   through:number|null; reference_through:number|null; method:string; estimated:boolean; kwh:Delta; eur:Delta; eur_status?:string;
 };
@@ -28,7 +29,8 @@ export function comparisonView(value:Comparison,l:string,zone:string,mode:Indica
     if(partial) return precision(d.difference,unit,l);
     const tone = semantic && mode!=="neutral" ? ({higher:"bad",lower:"good",equal:"",unknown:""}[d.direction]) : "";
     const arrow = {higher:"↑",lower:"↓",equal:"→",unknown:""}[d.direction];
-    return html`<span class=${mode==="amounts"?tone:""}><b class=${mode==="arrows"?tone:""}>${arrow}
+    return html`${d.current!=null&&d.reference!=null?html`${precision(d.current,unit,l)} / ${precision(d.reference,unit,l)} · `:nothing}
+      <span class=${mode==="amounts"?tone:""}><b class=${mode==="arrows"?tone:""}>${arrow}
       ${d.percent == null ? "" : precision(d.percent,"%",l)}</b> ${precision(d.difference,unit,l)}</span>`;
   };
   return html`<div class="comparison-result"><p class="quiet">${tr(l,"Référence","Reference")} : ${ranges}

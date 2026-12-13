@@ -19,6 +19,8 @@ The optional HA dark-theme brand PNG uses the same silhouette and alpha channel 
 
 ## Python and browser checks
 
+For the 5.1.C panel, run `tests/test_ui_51c.py` and the native `tests/test_ui.py::test_real_browser` witness. With `ELECONOMY_51C_GALLERY` set to an external directory, the latter also runs `frontend/test/gallery.mjs`: the installed bundle in Chromium, two themes, six viewport sizes, geometry assertions and interactions on disposable synthetic data. Only distribute selected screenshots and sanitized results, never a HA configuration directory. `compare_series`, `equipment_report` and `annual_trial` use the admin-only UI adapter. The browser does not submit reference prices or forecast totals. Settings use HA's admin options flow, not a second settings store.
+
 Use separate virtual environments for Python 3.13.5 with `tests/requirements-engine.txt` and Python 3.14.10 with `tests/requirements-ha.txt`. Run the commands in [CI](../.github/workflows/ci.yml). The Core suite uses Home Assistant 2026.11.1, the pinned frontend, compatible SQLite, Recorder and thirteen required Chromium witnesses, including French desktop and English mobile setup. The R1 financial witness also exercises Chromium when `CHROMIUM` is set. Set `ELECONOMY_ONBOARDING_CAPTURES` to an external directory to capture the new forms. Download the requirements and browser first, then run in a loopback-only network namespace with a disposable configuration. Never point the tests at a running personal Home Assistant or Enedis account.
 
 ## Historical tests through beta.4

@@ -18,7 +18,9 @@
 3. Choose some or all eligible devices from **Energy**, select them manually, or continue without equipment. Eleconomy does not edit your Energy preferences. Sub-meters already identified in Energy are excluded from the import list, and equipment does not add to the main total.
 4. Choose **Base**, **peak/off-peak** or **Tempo**. If you have an active tariff sensor, match its exact states to the categories, one per line. Review the suggestions and leave unknown states unmapped. A tariff register is an energy meter, not a price.
 5. If known, enter the effective date, tax-inclusive unit prices and standing charge. Use a decimal point or comma (`0.2400` or `0,2400`), not thousands separators. For peak/off-peak, use **Add** to pick each start and end time. A range can cross midnight; if the picker shows seconds, leave them at `00`. You can also add a monthly budget, outdoor temperature or comparison sensors for the same scope. Missing prices never count as zero.
-6. **Review setup** shows sensor names, rates and schedules and marks missing details. You can return to an earlier step before creating the entry. To edit one part of your setup later, open **Devices & services → Eleconomy → Configure**. Technical controls are in **Advanced settings**.
+6. **Review setup** shows sensor names, rates and schedules and marks missing details. You can return to an earlier step before creating the entry. In 5.1.C use **Eleconomy → Settings** (gear) for everyday changes. **Devices & services → Eleconomy → Configure** also provides fallback access to the same options.
+
+Open Home to customize cards and follow expenses. Select a spending card to see History. Hover or tap an arrow for the exact comparison dates. The title checkmark refers only to the origin of the entire consumption period, never to a certified cost. Device costs exclude the standing charge. The annual simulator uses the qualified next year projection or the indicated calendar year, independently of remaining instalments. It never changes your schedule. Presentation preferences are stored per user in this browser.
 
 | Quantity | What it means |
 |---|---|

@@ -9,11 +9,11 @@ from io import StringIO
 
 from .engine.evidence import catalog_from
 from .engine.curves import decimal_energy
-from .engine.finance import days, known_spending, rounded
+from .engine.finance import days, known_spending, rounded, summarize
 from .engine.model import HALF, HOUR, bounds, day_at, instant
 from .engine.remote_sync import GATEWAYS
 from .engine.tariffs import ONE_DAY
-from .ui_data import _half_hours, _summary, chart_row, consumption_status
+from .ui_data import _half_hours, _summary, _timeline_rows, chart_row, consumption_status
 
 TRUSTED_REMOTE = frozenset(GATEWAYS) | {f"{gateway}_curve" for gateway in GATEWAYS}
 
@@ -38,7 +38,8 @@ def _delta(left, right):
     if left is None or right is None:
         return {"difference": None, "percent": None, "direction": "unknown"}
     diff = left - right
-    return {"difference": diff, "percent": Fraction(diff) * 100 / Fraction(right) if right else None,
+    return {"current": left, "reference": right,
+            "difference": diff, "percent": Fraction(diff) * 100 / Fraction(right) if right else None,
             "direction": "higher" if diff > 0 else "lower" if diff < 0 else "equal"}
 
 
@@ -51,12 +52,14 @@ def _same_perimeter(a, b, attested):
     return a["epoch"] == b["epoch"] or (a["epoch"] in attested and b["epoch"] in attested)
 
 
-def _comparison(finance, db, catalog, scope, start, end, today, now, lag):
+def _comparison(finance, db, catalog, scope, start, end, today, now, lag, reference=None):
     """Match closed days first, or two exact half-hour prefixes on an open day."""
     zone = finance.store.zone
     attested = finance.store._remote_epochs(db)
-    target = (_month(start, -1 if lag == "month" else -12) if lag in ("month", "year")
-              else start - timedelta(days=1 if lag == "day" else 7))
+    target = reference or (_month(start, -1 if lag == "month" else -12) if lag in ("month", "year")
+                           else start - timedelta(days=1 if lag == "day" else 7))
+    if target >= start or target.year < 1971:
+        raise ValueError("Invalid reference")
     closed_end = min(end, today)
     count = min(max(0, (closed_end-start).days), (start-target).days)
     if lag == "month":
@@ -71,7 +74,7 @@ def _comparison(finance, db, catalog, scope, start, end, today, now, lag):
               "reference_start": str(target), "reference_end": str(right_end),
               "through": None, "reference_through": None, "estimated": False,
               "kwh": _delta(None, None), "eur": _delta(None, None), "eur_status": "unavailable"}
-    if start == today and end == today + ONE_DAY and (target.day == start.day or lag in ("day", "week")):
+    if start == today and end == today + ONE_DAY and (target.day == start.day or lag in ("day", "week", "custom")):
         store = finance.store
         current = _rows(finance, db, catalog, scope, today, end, today, now)[0]
         reference = finance.rows(db, catalog, scope, target, target+ONE_DAY)[0]
@@ -141,6 +144,144 @@ def comparison(finance, scope, start, end, now, lag):
     with finance.store.transaction(write=False) as db:
         catalog = catalog_from(db, finance.store.zone)
         return _comparison(finance, db, catalog, scope, start, end, day_at(now, catalog.zone), now, lag)
+
+
+def _paired_rows(finance, db, catalog, scope, rows, target, lag, attested):
+    """Keep row positions even when a civil day or a perimeter cannot be paired."""
+    first = date.fromisoformat(rows[0]["day"])
+    refs = finance.rows(db, catalog, scope, target, target + len(rows)*ONE_DAY)
+    for row, ref in zip(rows, refs):
+        day = date.fromisoformat(ref["day"])
+        if (day >= first or row["day_us"] != ref["day_us"]
+                or lag == "month" and day.month != target.month
+                or lag == "year" and row["day"][5:] != ref["day"][5:]
+                or not _same_perimeter(row, ref, attested)):
+            yield None
+        else:
+            yield ref
+
+
+def compare_series(finance, scope, start, end, now, lag, resolution, reference):
+    """Produce points in the same civil bins as timeline, never pad with zeros."""
+    store = finance.store
+    with store.transaction(write=False) as db:
+        catalog = catalog_from(db, store.zone)
+        today = day_at(now, store.zone)
+        result = _comparison(finance, db, catalog, scope, start, end, today, now, lag, reference)
+        target = date.fromisoformat(result["reference_start"])
+        rows = _rows(finance, db, catalog, scope, start, end, today, now)
+        paired = list(_paired_rows(finance, db, catalog, scope, rows, target, lag, store._remote_epochs(db)))
+        points = result["points"] = []
+
+        def append(left, right, label):
+            point = {"label": label}
+            if left and right:
+                if all(r.get("kwh_status") in ("complete", "estimated") for r in (left, right)):
+                    point["kwh"] = right["kwh"]
+                if all(r["status"] in ("complete", "estimated") for r in (left, right)):
+                    point["total"] = right["total"]
+            points.append(point)
+
+        if resolution == "half":
+            if paired[0]:
+                for a, b in zip(_half_hours(store, db, catalog, scope, start, now),
+                                _half_hours(store, db, catalog, scope, target, now)):
+                    if a["label"][11:16] == b["label"][11:16]:
+                        append(a, b, b["label"])
+                    else:
+                        points.append({})
+        else:
+            groups = {}
+            for index, row in enumerate(rows):
+                groups.setdefault(row["day"][:7 if resolution == "month" else 10], []).append(index)
+            for indices in groups.values():
+                refs = [paired[i] for i in indices]
+                if None in refs:
+                    points.append({})
+                    continue
+                def summary(group):
+                    if len(group) == 1:
+                        return {**group[0], "kwh_status": consumption_status(group[0])}
+                    return _summary(finance, db, catalog, scope, group)
+                append(summary([rows[i] for i in indices]), summary(refs), refs[0]["day"])
+                points[-1]["last"] = refs[-1]["day"]
+        return result
+
+
+def equipment_report(finance, scope, start, end, graph, bindings, now, lag, detail, resolution):
+    """Compare the same attested roots; group totals never feed the site total."""
+    from .engine.equipment import analysis
+
+    today = day_at(now, finance.store.zone)
+    target = (_month(start, -1 if lag == "month" else -12) if lag in ("month", "year")
+              else start - (end-start if lag == "custom" else ONE_DAY * (7 if lag == "week" else 1)))
+
+    def enrich(db, catalog, assets, result):
+        roots = result["disjoint_roots"]
+        count = min((target.replace(day=1) + ONE_DAY*32).replace(day=1)-target,
+                    end-start) if lag == "month" else end-start
+        closed = max(0, min(count.days, (today-start).days, (start-target).days))
+        deltas = result["comparisons"] = {}
+        pairs = {}
+        for key, rows in assets.items():
+            if not closed:
+                break
+            left = rows[:closed]
+            right = list(_paired_rows(finance, db, catalog, key, left, target, lag, set()))
+            if all(b and a["epoch"] is not None and a["epoch"] == b["epoch"]
+                   and a["energy_status"] == b["energy_status"] == "complete"
+                   and a["coverage_us"] == b["coverage_us"] == a["day_us"] for a, b in zip(left, right)):
+                pairs[key] = left, right
+
+        def aggregate(keys):
+            series = [r for key in keys for r in assets[key]]
+            if series and all(r["kwh"] is None or r["epoch"] in bindings.get(r["scope"], ()) for r in series):
+                return summarize(series)
+
+        def compare(keys):
+            if keys and all(key in pairs for key in keys):
+                return {"start": str(start), "end": str(start + closed*ONE_DAY),
+                        "reference_start": str(target), "reference_end": str(target + closed*ONE_DAY),
+                        "eur": _delta(*(sum(r["energy"] for k in keys for r in pairs[k][i]) for i in (0, 1)))}
+
+        for key in pairs:
+            deltas[key] = compare([key])
+        result["tracked"] = aggregate(roots)
+        if result["tracked"]:
+            result["comparison"] = compare(roots)
+        if result["shares"] and all(r.get("kwh") is not None for r in (result["unidentified"] or {}).values()):
+            result["share"] = sum(result["shares"].values())
+        else:
+            result["shares"] = {}
+        residuals = list((result["unidentified"] or {}).values())
+        if residuals and all(r.get("kwh") is not None for r in residuals):
+            result["untracked_kwh"] = sum(r["kwh"] for r in residuals)
+        if detail in assets:
+            rows = assets[detail]
+            result["detail"] = _timeline_rows(rows, resolution,
+                lambda group: _summary(finance, db, catalog, detail, group))
+            if resolution == "half":
+                result["detail"]["bars"] = _half_hours(finance.store, db, catalog, detail, start, now)
+        elif detail:
+            field, _, name = detail.partition(":")
+            group = result["groups"].get(field, {}).get(name)
+            if group and group["summary"]:
+                members = group["disjoint_members"]
+                bars = []
+                bins = {}
+                for i, row in enumerate(assets[members[0]]):
+                    bins.setdefault(row["day"][:7 if resolution == "month" else 10], []).append(i)
+                for label, indices in bins.items():
+                    bars.append(chart_row(summarize([assets[k][i] for k in members for i in indices]), label))
+                result["detail"] = {"summary": group["summary"], "bars": bars,
+                                    "resolution": "month" if resolution == "month" else "day"}
+                deltas[detail] = compare(members)
+        if "detail" in result:
+            row = result["detail"]["summary"]
+            if row["kwh"] and row["status"] in ("complete", "estimated"):
+                row["average"] = Decimal(rounded(row["energy"] * 10000 / row["kwh"])) / 10000
+
+    return analysis(finance, scope, start, end, graph, attested_epochs=bindings, with_shares=True, enrich=enrich)
 
 
 def background(finance, scope, now):

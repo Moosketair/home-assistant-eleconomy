@@ -147,6 +147,11 @@ if find_spec("homeassistant"):
                     ("context", {}), ("live", {}), ("dashboard", {}), ("power", {"minutes": 60}),
                     ("timeline", {"start": "2026-11-01", "end": "2026-12-01", "resolution": "day"}),
                     ("equipment", {"start": "2026-11-01", "end": "2026-12-01"}),
+                    ("equipment_report", {"start":"2026-11-01","end":"2026-12-01","resolution":"day",
+                                          "detail":"","lag":"month"}),
+                    ("compare_series", {"start":"2026-11-01","end":"2026-12-01","resolution":"day",
+                                        "reference":None,"lag":"month"}),
+                    ("annual_trial", {"monthly":"75.50","count":11}),
                     ("device", {"asset": "equipment:" + "0"*24}),
                     ("reliability", {"start": "2026-11-01", "end": "2026-12-01"}), ("simulate", {"monthly": "100.00"}),
                 ]:
@@ -308,7 +313,7 @@ if find_spec("homeassistant"):
         options = hass.config_entries.options
         plan_id = (await options.async_init(entry.entry_id))["flow_id"]
         await options.async_configure(plan_id, {"next_step_id": "payments_only"})
-        confirmed = await options.async_configure(plan_id, {"billing_period": {"confirm_billing_link": True}})
+        confirmed = await options.async_configure(plan_id, {"billing_period": {"confirm_billing_link": True, "next_count":11}})
         assert confirmed["type"] == "create_entry", confirmed
         runtime = entry.runtime_data
 
@@ -432,7 +437,7 @@ if find_spec("homeassistant"):
         try:
             output, _ = await asyncio.wait_for(proc.communicate(json.dumps({
                 "url":url,"admin":admin,"viewer":viewer,"entry":entry.entry_id,"today":str(today),
-            }).encode()), timeout=95)
+            }).encode()), timeout=200 if os.getenv("ELECONOMY_51C_GALLERY") else 95)
         finally:
             if proc.returncode is None:
                 proc.kill()

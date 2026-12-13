@@ -116,13 +116,21 @@ def shares(general, assets, attested):
     return {key: 100 * sum(r["kwh"] for r in rows) / total for key, rows in assets.items()}
 
 
-def analysis(finance, scope, start, end, graph, *, attested_epochs=None, with_shares=False):
+def analysis(finance, scope, start, end, graph, *, attested_epochs=None, with_shares=False, enrich=None):
     graph_nodes = graph.get("devices", {})
     with finance.store.transaction(write=False) as db:
         catalog = catalog_from(db, finance.store.zone)
         main = finance.rows(db, catalog, scope, start, end)
         assets = {node: finance.rows(db, catalog, node, start, end) for node in graph_nodes}
         summaries = {node: finance.period_summary(db, catalog, node, series) for node, series in assets.items()}
+        result = _attribution(graph, scope, main, assets, summaries, attested_epochs, with_shares)
+        if enrich:
+            enrich(db, catalog, assets, result)
+        return result
+
+
+def _attribution(graph, scope, main, assets, summaries, attested_epochs, with_shares):
+    graph_nodes = graph.get("devices", {})
     eligible = [node for node, row in graph_nodes.items() if row["include"]]
     top = roots(eligible, graph_nodes)
     attestation = bool(top and graph.get("disjoint") and graph.get("reference") == scope)

@@ -524,6 +524,7 @@
     "step": {
       "init": {
         "title": "Options Eleconomy",
+        "description": "[Ouvrir la configuration d’Eleconomy](/eleconomy/configuration). En cas de problème avec le panneau, utilisez les réglages de secours ci-dessous.",
         "menu_options": {
           "sources": "Mode et connexion Enedis (parcours complet)",
           "meter_only": "Compteur électrique",

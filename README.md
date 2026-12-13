@@ -12,7 +12,9 @@ Suivez votre consommation d’électricité, vos dépenses TTC et votre budget d
 - **Dépenses** : Base, heures pleines/heures creuses et Tempo ; prix et abonnement TTC, tarifs historiques et changements programmés, budget et prévisions. Renseignez vos prix exacts ou utilisez une source compatible : Eleconomy ne fournit pas un catalogue universel et ne remplace pas une facture.
 - **Confidentialité** : pas de télémétrie ni de compte Eleconomy. Après installation, le mode Local fonctionne sans Internet et sans Enedis. La finance détaillée utilise les permissions administrateur de Home Assistant.
 
-![Résumé Eleconomy avec des données synthétiques](docs/design/captures-05a/01-resume.png)
+Le panneau 5.1.C est décrit dans le [guide de l’interface](docs/INTERFACE.md). Les captures intégrées à ce document illustrent les versions antérieures.
+
+![Ancien accueil Eleconomy avec des données synthétiques](docs/design/captures-05a/01-resume.png)
 
 **Local** utilise les entités HA compatibles et constitue le seul mode qualifié pour le premier pilote réel. **Enedis** utilise l’historique d’une passerelle consentie, sans mesure en direct. **Hybride** ajoute cet historique à une mesure locale sans additionner deux fois la même énergie. MyElectricalData et Conso API sont facultatifs, expérimentaux et sans garantie de disponibilité.
 

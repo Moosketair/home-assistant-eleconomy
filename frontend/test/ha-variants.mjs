@@ -87,6 +87,9 @@ try {
   const panel=p.locator("eleconomy-panel");
   const tariff=panel.locator(".slot.tariff");
   await tariff.locator(".amount").waitFor();
+  await panel.locator(".personalize summary").click();
+  await panel.locator("[data-block=monthForecast] input").check();
+  await panel.locator(".personalize summary").click();
   await panel.locator(".slot.monthForecast .amount").waitFor();
   await panel.locator(".slot.devices").getByText("Aucun équipement dans cette sélection.").waitFor();
   assert.match(await panel.locator(".slot.monthForecast").textContent(),/Données insuffisantes/);

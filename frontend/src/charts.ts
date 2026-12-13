@@ -52,7 +52,9 @@ export function niceMax(value: number) {
 
 export class Bars extends LitElement {
   static properties = {rows: {}, lang: {}, unit: {}, fixed: {}, labels: {}, orientation: {}, decimals: {},
-    palette: {}, selected: {state: true}, width: {state: true}, metric: {}};
+    palette: {}, selected: {state: true}, width: {state: true}, metric: {}, reference:{}, drill:{}};
+  reference?:Row[];
+  drill?:(label:string)=>void;
   rows: Row[] = [];
   lang = "fr";
   unit: Unit = "€";
@@ -79,7 +81,8 @@ export class Bars extends LitElement {
     const metric = this.metric ?? metricFor(this.unit, this.fixed);
     const points = this.rows.map(r => num(r[metric]));
     if (!points.some(v => v !== null)) return html`<p class="quiet">${t("Aucune valeur exploitable sur ce graphique.", "No usable values for this chart.")}</p>`;
-    const max = niceMax(Math.max(0, ...points.map(v => v ?? 0)));
+    const refs=this.rows.map((_,i)=>num(this.reference?.[i]?.[metric]));
+    const max = niceMax(Math.max(0, ...points.map(v => v ?? 0),...refs.map(v=>v??0)));
     const minVal = Math.min(0, ...points.map(v => v ?? 0));
     const min = minVal < 0 ? -niceMax(-minVal) : 0;
     const vertical = max - min;
@@ -92,6 +95,13 @@ export class Bars extends LitElement {
     const legend = new Set(this.rows.flatMap((r, i) => points[i] === null ? [] : (r.segments?.[metric] ?? []).map(s => s.key)));
     if (this.rows.some((r, i) => points[i] !== null && !(r.segments?.[metric]?.length))) legend.add(metric === "total" ? "undivided_total" : metric);
     const pick = this.rows[this.selected];
+    const ref=this.reference?.[this.selected];
+    const runs:Point[][]=[];
+    refs.forEach((v,i)=>{
+      if(v==null)return;
+      if(i===0||refs[i-1]==null)runs.push([]);
+      runs.at(-1)!.push([(i+.5)*1000/points.length,(max-v)*200/vertical]);
+    });
     const color = (key: string) => this.palette[key] ?? tone[key] ?? "var(--econ-accent, #14b8a6)";
     const keys = [...legend];
     return html`
@@ -126,16 +136,22 @@ export class Bars extends LitElement {
                 ${i % dayStep === 0 ? html`<span class="stamp">${labelDate(label, this.lang)}</span>` : nothing}
               </button>`;
             })}
+            ${this.reference?html`<svg class="reference" viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
+              ${runs.filter(run=>run.length>1).map(run=>svg`<path d=${`M${run[0]}${monotoneSegments(run).map(s=>"C"+s.join(",")).join("")}`} vector-effect="non-scaling-stroke"/>`)}
+            </svg>`:nothing}
           </div>
         </div>
       </div>
-      ${keys.length ? html`<div class="legend">${keys.map(key => html`<span><i style=${styleMap({background: color(key)})}></i>
+      ${keys.length ? html`<div class="legend">${this.reference?html`<span>┄ ${refs.some(v=>v!=null)?t("Référence","Reference"):t("Référence indisponible","Reference unavailable")}</span>`:nothing}${keys.map(key => html`<span><i style=${styleMap({background: color(key)})}></i>
         ${key === "energy" ? t("Énergie sans ventilation", "Energy without breakdown")
           : key === "undivided_total" ? t("Total TTC sans ventilation", "Total incl. tax without breakdown")
           : key === "kwh" ? t("Consommation sans ventilation", "Consumption without breakdown") : labelOf(key, this.lang)}</span>`)}</div>` : nothing}
       ${this.rows.some(r=>status(r)==="provisional") ? html`<small class="provisional-key">${t("Barre pointillée : cumul provisoire","Dashed bar: provisional total")}</small>` : nothing}
        <div class="detail" role="status">${pick ? html`<b>${chartStamp(pick.label ?? pick.day ?? "",this.lang)} · ${format(points[this.selected], true)}</b>
         · ${labelOf(status(pick), this.lang)}
+        ${this.reference?html`<span>${t("Référence","Reference")} ${chartStamp(ref?.label??"",this.lang)}
+          ${ref?.last&&ref.last!==ref.label?` – ${chartStamp(ref.last,this.lang)}`:""} : ${format(refs[this.selected],true)}</span>`:nothing}
+        ${this.drill&&pick.label&&points[this.selected]!=null?html`<button @click=${()=>this.drill!(pick.label!)}>${t("Explorer","Explore")}</button>`:nothing}
         ${pick.origin || pick.origins?.length ? html` · ${(pick.origins ?? [pick.origin!]).map(o => labelOf(o, this.lang)).join(", ")}` : nothing}
         ${pick.quality || pick.qualities?.length ? html` · ${(pick.qualities ?? [pick.quality!]).map(q => labelOf(q, this.lang)).join(", ")}` : nothing}
          ${pick.day_us ? html`
@@ -164,6 +180,9 @@ export class Bars extends LitElement {
     if (buttons[target]) { e.preventDefault(); buttons[target].focus(); }
   }
   static styles = css`
+    .reference{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;fill:none;stroke:var(--reference,#64748b);
+      stroke-width:1.5;stroke-dasharray:4 5;stroke-linecap:round;opacity:.68}
+    .detail button{min-height:36px;color:inherit;background:transparent;border:1px solid currentColor;border-radius:8px;cursor:pointer}
     :host{display:block;min-width:0;color:var(--primary-text-color);font-variant-numeric:tabular-nums}
     .chart{display:grid;grid-template-columns:48px minmax(0,1fr);margin-top:5px}
     .axis{display:flex;flex-direction:column;justify-content:space-between;padding:35px 4px 27px 0;

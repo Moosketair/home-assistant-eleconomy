@@ -62,8 +62,8 @@ export const common = css`
 `;
 
 export const tabsText = (index: number, l: string) => [
-  tr(l,"Résumé","Summary"), tr(l,"Historique","History"), tr(l,"Équipements","Devices"),
-  tr(l,"Contrat et budget","Contract and budget"), tr(l,"Fiabilité","Reliability"),
+  tr(l,"Accueil","Home"), tr(l,"Historique","History"), tr(l,"Équipements","Devices"),
+  tr(l,"Contrat et budget","Contract and budget"), tr(l,"Fiabilité","Reliability"),tr(l,"Configuration","Settings"),
 ][index];
 export const missing = (l: string) => tr(l,"Indisponible","Unavailable");
 
@@ -83,7 +83,7 @@ export const chip = (label: string, color?: string) =>
 export const icon = (value: string) => html`<ha-icon .icon=${value} aria-hidden="true"></ha-icon>`;
 export const link = (tab: Tab, label: string) => html`<a class="button" href=${tabPath(tab)}>${label}</a>`;
 export const manageLink = (l: string, title?: string) =>
-  html`<a class="button action" href="/config/integrations/integration/eleconomy">${title ?? tr(l,"Configurer dans Home Assistant","Configure in Home Assistant")}</a>`;
+  html`<a class="button action" href="/eleconomy/configuration">${title ?? tr(l,"Configuration","Settings")}</a>`;
 export function tile(title: string, ico: string, body: unknown, accent = "", extra = nothing as unknown, heading = true) {
   return html`<section class="tile ${accent}" aria-label=${title}>${heading
     ?html`<header class="tile-heading"><h3>${icon(ico)}${title}</h3>${extra}</header>`:nothing}${body}</section>`;
@@ -236,6 +236,7 @@ export function tariff(live: Live, l: string, zone: string, decimals?: number, m
         .map(([col,n])=>`${labelOf(col,l)} ${n}`).join(" · ")}</span>`:nothing}</div>` : nothing}
     ${v.next_at && next > 0 ? html`<p class="secondary-value">${tr(l,"Prévu au calendrier","Scheduled")} · ${labelOf(v.next_category,l)} · ${clock(v.next_at,l,v.tariff_zone || zone)}
       ${v.regime==="tempo"?html`<small>Europe/Paris</small>`:nothing}
+      ${v.next_price!=null?html` · ${precision(v.next_price,"€/kWh",l,8)}`:nothing}
       <span class="quiet">(${Math.floor(next / 60)} h ${next % 60} min)</span></p>` : nothing}`;
 }
 export function power(live: Live, samples: Sample[], l: string, zone: string, minutes: number, graph = true, picker = true) {
@@ -311,9 +312,9 @@ export function budget(data: Dashboard, l: string, decimals?: number, mode = "ar
     "The budget to date allocates one share per civil day, like the subscription. The forecast models all of today without adding its costs twice.")}</p></details>`;
 }
 
-export type Display = "bars" | "list" | "ring";
+export type Display = "bars" | "list" | "ring" | "cards";
 export type Group = "device" | "room" | "category";
-export type Rank = "auto" | "cost" | "energy" | "name";
+export type Rank = "auto" | "cost" | "energy" | "name" | "change";
 export type Appearance = {name?: string; icon?: string; color?: string; hidden?: boolean};
 export const sourceName = (source: Source | undefined, l: string) => source?.name || tr(l,"Source historique","Historical source");
 const deviceColors = ["#14B8A6","#5288DB","#A78BFA","#3E9F9F","#7B8FDB"];
@@ -346,9 +347,9 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
    const comparable = (row:Row|null)=>row?.energy!=null&&row.status==="complete";
    const costComparable=filtered.length>0&&filtered.every(r=>comparable(r.row));
    const actualRank = rank==="auto" ? (unit==="€"&&costComparable?"cost":"energy") : rank;
-    filtered.sort((a,b) => (actualRank === "name" ? 0 : actualRank==="cost"&&!costComparable?
-      Number(comparable(b.row))-Number(comparable(a.row)) ||
-        (comparable(a.row)&&comparable(b.row)?value(b.row,"cost")!-value(a.row,"cost")!:0)
+    const change=(id:string)=>num(data.comparisons?.[id]?.eur.percent);
+    filtered.sort((a,b) => (actualRank === "name" ? 0 : actualRank==="change"?
+      (change(b.id)??-Infinity)-(change(a.id)??-Infinity)
       : (value(b.row,actualRank) ?? -Infinity) - (value(a.row,actualRank) ?? -Infinity)) || a.name.localeCompare(b.name,l));
    const visible = filtered.slice(0,options.limit ?? filtered.length);
   const max = Math.max(0, ...visible.map(r => value(r.row,metric) ?? 0));
@@ -363,7 +364,7 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
       return `${r.color} ${start}% ${running}%`;
     }).concat(`var(--divider-color,#888) ${Math.min(100,running)}% 100%`).join(",")})` : undefined;
   const device = (r:typeof visible[number]) => html`<div class="device" style=${styleMap({"--device-color":r.color})}>
-      ${options.pick && group === "device" ? html`<button class="device-name" @click=${() => options.pick!(r.id)}>${icon(r.ico)}<span>${r.name}</span></button>` :
+      ${options.pick && (group==="device"||r.row) ? html`<button class="device-name" @click=${() => options.pick!(group==="device"?r.id:`${group}:${r.id}`)}>${icon(r.ico)}<span>${r.name}</span></button>` :
         html`<span class="device-name">${icon(r.ico)}<span>${r.name}</span></span>`}
       <div class="device-meta">
          <b>${value(r.row,metric)===null?missing(l):precision(value(r.row,metric),unit,l,decimals)}</b>
@@ -372,10 +373,12 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
             r.row.status==="estimated"?tr(l,"Coût estimé","Estimated cost"):tr(l,"Coût partiel","Partial cost")
           }${pricedShare(r.row,l)?` · ${pricedShare(r.row,l)} ${tr(l,"valorisés","priced")}`:""}</small>`:nothing}
           ${r.status&&r.status!=="complete"&&unit!=="€" ? html`<small> · ${labelOf(r.status,l)}</small>` : nothing}
+         ${group!=="device"&&!r.row?html`<small>${labelOf(r.status,l)}</small>`:nothing}
+         ${actualRank==="change"&&change(r.id)!=null?html`<small> · ${precision(change(r.id),"%",l)}</small>`:nothing}
          ${!options.compact&&r.row?.expected_days?html`<small> · ${r.row.complete_days??0}/${r.row.expected_days}
            ${tr(l,"jours avec coût complet","days with complete cost")}</small>`:nothing}
         ${num(r.share) !== null ? html`<br>${fmt(r.share,"%",l,2)} ${tr(l,"du logement","of home use")}` : nothing}</div>
-       ${view === "bars" && (unit!=="€"||costComparable) && max > 0 && value(r.row,metric) !== null ?
+       ${view === "bars" && max > 0 && value(r.row,metric) !== null ?
         html`<span class="meter" aria-hidden="true"><i style=${styleMap({width:`${value(r.row,metric)!/max*100}%`,background:r.color})}></i></span>` : nothing}
     </div>`;
   const inline=options.compact&&view!=="ring"?4:visible.length;
@@ -386,7 +389,8 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
     ${view === "ring" ? donut ? html`<div class="donut" style=${styleMap({background:donut})} aria-hidden="true"></div>
       <p class="quiet">${tr(l,"Anneau des parts de consommation attestées (gris : reste).","Verified consumption shares (grey: remaining share).")}</p>` :
       html`<p class="quiet">${tr(l,"Anneau indisponible : parts disjointes non démontrées.","Ring unavailable: disjoint shares not established.")}</p>` : nothing}
-    <div class="device-list">${visible.slice(0,inline).map(device)}
+    ${!costComparable?html`<small>${tr(l,"Couverture variable · classement indicatif","Coverage varies · indicative ranking")}</small>`:nothing}
+    <div class="device-list ${view}">${visible.slice(0,inline).map(device)}
     ${visible.length>inline?html`<details><summary>${tr(l,"Autres équipements","More devices")} (${visible.length-inline})</summary>
        ${visible.slice(inline).map(device)}</details>`:nothing}</div>`;
 }
@@ -403,7 +407,8 @@ export function sourceList(context: Context, l: string, limit = 100, includeMode
     identity_changed: tr(l,"Identité à vérifier","Check source identity"),
   };
   return html`${context.sources.slice(0,limit).map(s => html`<div class="source-line"><b>${sourceName(s,l)}</b>
-    ${chip(labelOf(s.status,l),s.status==="available"?"good":"bad")}
+    ${chip(labelOf(s.issue??s.status,l),s.status==="available"?"good":"bad")}
+    ${s.scope.startsWith("equipment:")?html`<a href="/eleconomy/equipements?asset=${encodeURIComponent(s.scope)}">${tr(l,"Fiche","Details")}</a>`:nothing}
     ${s.period_status ? html`<small>${validity[s.period_status]}</small>` : nothing}
     ${s.last_report != null ? html`<small>${tr(l,"Dernier rapport","Last report")} · ${clock(s.last_report,l,context.zone,true)}</small>` : nothing}</div>`)}
     ${context.sources.length > limit ? html`<p class="quiet">+${context.sources.length-limit}</p>` : nothing}

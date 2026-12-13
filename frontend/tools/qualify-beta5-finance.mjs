@@ -14,7 +14,7 @@ try {
   const page=await context.newPage();
   await page.goto(`${url}/eleconomy/contrat`,{waitUntil:"domcontentloaded"});
   const panel=page.locator("eleconomy-panel");
-  await panel.getByText(/Présumé versé|Presumed paid/).waitFor({timeout:14_000});
+  await panel.locator(".payment-summary").getByText(/Présumé versé|Presumed paid/).waitFor({timeout:14_000});
   const progress=panel.getByRole("progressbar");
   assert.deepEqual(await progress.evaluate(el=>[el.value,el.max]),[1500,1650]);
   assert.match(await panel.locator(".payment-summary").innerText(),/1[\s ]650[,.]00/);
@@ -31,17 +31,18 @@ try {
   await page.screenshot({path:join(captures,"paiements-formulaire-natif.png"),animations:"disabled"});
   await page.goto(`${url}/eleconomy/resume`);
   const today=panel.locator(".slot.today");
-  await today.getByText(/Relevés jusqu’à|Readings through/).first().waitFor({timeout:12_000});
+  await today.locator(".amount").waitFor({timeout:12_000});
   await today.screenshot({path:join(captures,"jour-provisoire.png")});
   assert.match(await today.innerText(),/19[,.]49/);
   assert.match(await today.locator(".amount").innerText(),/3[,.]58/);
   assert.match(await today.innerText(),/Partiel|Partial/);
-  const detail=today.locator("details").first();
-  await detail.locator("summary").click();
+  await today.locator(".open-card").click();
+  const detail=panel.locator(".section-stack");
+  await detail.getByText(/Relevés jusqu’à|Readings through/).first().waitFor({timeout:12_000});
   const spending=detail.getByText(/Dépenses calculables \(partielles\)|Calculable expenses \(partial\)/);
   await spending.waitFor();
   assert.match(await spending.locator("+ dd").innerText(),/3[,.]58/);
-  await today.screenshot({path:join(captures,"depenses-partielles-aujourdhui.png")});
+  await detail.screenshot({path:join(captures,"depenses-partielles-aujourdhui.png")});
 
   await page.evaluate(async ()=>{
     const ha=document.querySelector("home-assistant");

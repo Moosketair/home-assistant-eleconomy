@@ -1,11 +1,17 @@
 import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
+import { keyed } from "lit/directives/keyed.js";
 import { elec, onomy } from "../tools/brand.mjs";
 import { Reads, Polls, ui } from "./client.ts";
 import { addDays, civilDate, civilLabel, clock, closedRange, fmt, labelDate, labelOf, langOf, num, observedRange, periods, powerText, rangeFor, readTab, tone, wallTime,
   resolutionFor, safeColor, safeIcon, tabIcons, tabPath, tabs, tr, validRange } from "./model.ts";
 import type { Context, Contract, Contracts, Dashboard, Device, Equipment, Hass, Live, Range, ReliabilityDay, Row, Sample, Settlement, Tab, Timeline, Unit } from "./model.ts";
-import { blocks, minuteOptions, readPrefs, sanitizePrefs, writePrefs } from "./preferences.ts";
+import { available, blocks, minuteOptions, readPrefs, sanitizePrefs, sizes, writePrefs } from "./preferences.ts";
+import {dayCount, civil} from "./model.ts";
+import type {Annual,Period} from "./model.ts";
+import {metric,balance,cycleChart,indicator} from "./metrics.ts";
+import {design} from "./design.ts";
+import "./options.ts";
 import type { Block, Preferences } from "./preferences.ts";
 import { budget, chip, common, comparisonTable, definitions, devices, financeRow, forecast, graph, icon, link,
   manageLink, missing, observedBill, power, precision, sourceList, sourceName, splitBill, tabsText, tariff, tariffEvidence, tile, unlinkedPayments, wait } from "./views.ts";
@@ -17,7 +23,7 @@ import "./maintenance-view.ts";
 
 const blockTitles: Record<Block,[string,string,string]> = {
   power:["Puissance actuelle","Current power","mdi:flash-outline"], today:["Aujourd’hui","Today","mdi:calendar-today"],
-  month:["Dépenses du mois","Month-to-date costs","mdi:calendar-month-outline"], tariff:["Tarif actuel","Current tariff","mdi:cash-multiple"],
+  month:["Ce mois-ci","This month","mdi:calendar-month-outline"], tariff:["Tarif actuel","Current tariff","mdi:cash-multiple"],
   history:["Dépenses et consommation · 7 jours","Costs and consumption · 7 days","mdi:chart-bar"],
   devices:["Principaux équipements · ce mois-ci","Top devices · this month","mdi:layers-triple-outline"],
   monthForecast:["Prévision de fin de mois","Month-end forecast","mdi:chart-line"],
@@ -53,6 +59,7 @@ export class Panel extends LitElement {
     sim:{state:true}, trialRequested:{state:true}, selectedReliability:{state:true}, comparisonPair:{state:true}, past:{state:true}, archive:{state:true}, archiveCursor:{state:true},
     archivedScope:{state:true}, moreContracts:{state:true}, moreColors:{state:true},
     calendarMode:{state:true}, calendarOffset:{state:true}, calendarDay:{state:true}, historyLag:{state:true},
+    groupFilter:{state:true}, count:{state:true}, reference:{state:true},
     tariffDialog:{state:true}, tariffRegime:{state:true}, tariffDraft:{state:true}, tariffFeedback:{state:true}};
   hass?: Hass;
   narrow = false;
@@ -64,7 +71,17 @@ export class Panel extends LitElement {
   private calendarMode = false;
   private calendarOffset = 0;
   private calendarDay = "";
-  private historyLag: "day"|"week"|"month"|"year" = "week";
+  private historyLag: "previous"|"year"|"custom" = "previous";
+  private reference = "";
+  private groupFilter = "";
+  private count?: number;
+  private editOnArrival=false;
+  protected updated(){
+    if(this.editOnArrival&&this.active==="resume"){
+      const el=this.shadowRoot?.querySelector<HTMLDetailsElement>(".personalize");
+      if(el){el.open=true;this.editOnArrival=false;}
+    }
+  }
   private tariffDialog?: {action:EditAction; current:Contract|null; target:Contract|null};
   private tariffRegime:keyof typeof categories = "base";
   private tariffDraft?: object;
@@ -143,6 +160,7 @@ export class Panel extends LitElement {
   private get context() { return this.reads.read<Context>("context").data; }
   private visible() { return this.isConnected && /^\/eleconomy(?:\/|$)/.test(location.pathname); }
   private resetDetails() {
+    this.groupFilter="";this.count=undefined;
     this.deviceSearch="";
     this.deviceAvailability="all";
     window.clearTimeout(this.simTimer);
@@ -157,18 +175,31 @@ export class Panel extends LitElement {
   private onRoute = () => {
     if (!this.visible()) { this.reads.clear(); this.resetDetails(); return; }
     const active = readTab(location.pathname);
+    const url=new URL(location.href);
     if (active !== this.active) {
+      this.scrollTop=0;
       this.active = active;
       this.reads.clear();
       this.resetDetails();
     }
+    if(active==="historique"&&url.searchParams.has("period")){
+      const period=url.searchParams.get("period") as Period;
+      if(periods.includes(period)){
+        this.calendarMode=false;
+        this.offset=url.searchParams.get("previous")==="1"?-1:0;
+        this.prefs={...this.prefs,period};
+      }
+    }
+    if(active==="equipements")this.detail=url.searchParams.get("asset")||undefined;
     void this.fetchPage();
   };
   private goto(ev: MouseEvent, tab: Tab) {
     if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
     ev.preventDefault();
-    const target = tabPath(tab);
-    if (location.pathname === target) return;
+    this.navigate(tabPath(tab));
+  }
+  private navigate(target:string){
+    if (location.pathname+location.search === target) return;
     history.pushState({from:location.pathname + location.search}, "", target);
     window.dispatchEvent(new CustomEvent("location-changed",{detail:{replace:false}}));
   }
@@ -198,17 +229,13 @@ export class Panel extends LitElement {
   }
   private equipmentRange(today: string) {
     const p=this.prefs.equipmentPeriod;
-    return this.prefs.devices==="ring" ? closedRange(today,p,this.deviceOffset)
+    if(p==="custom")return observedRange(this.prefs.custom??rangeFor(today,"week"),today);
+    return this.prefs.devices==="ring"&&p!=="year" ? closedRange(today,p,this.deviceOffset)
       : observedRange(rangeFor(today,p,this.deviceOffset),today);
   }
   private async fetchPage(refresh = false, live = true) {
     if (!this.visible() || !this.hass?.user?.is_admin || this.hass.connected === false) return;
     const tab = this.active;
-    if (tab==="contrat" && refresh) {
-      window.clearTimeout(this.simTimer);
-      this.reads.drop("trial");
-      this.trialRequested=false;
-    }
     const context = (await this.reads.load<Context>("context",ui("context"),refresh)) ?? this.context;
     if (!context || this.active !== tab || !this.visible()) return;
     const {today,entry_id} = context;
@@ -216,12 +243,21 @@ export class Panel extends LitElement {
     this.detailsKey = entry_id;
     const getTimeline = (key: string, range: Range, resolution: Timeline["resolution"]) =>
       this.reads.load(key,ui("timeline",{entry_id,...range,resolution}),refresh);
+    const compare=(key:string,range:Range,period:Period,choice=this.historyLag)=>{
+      if(!this.prefs.compare){this.reads.drop(key);return;}
+      const lag=choice==="previous"?(period==="billing"?"custom":period):choice;
+      const reference=lag==="custom"?(choice==="custom"&&this.reference||addDays(range.start,-dayCount(range))):null;
+      if(reference&&reference>addDays(range.start,-dayCount(range))){this.reads.drop(key);return;}
+      void this.reads.load(key,ui("compare_series",{entry_id,...range,lag,reference,resolution:resolutionFor(period,range)}),refresh);
+    };
     if (tab === "resume") {
       const selection = this.prefs.summary;
       if (selection.some(b => ["today","month","year","monthForecast","yearForecast","budget","settlement"].includes(b)))
         void this.reads.load("dashboard",ui("dashboard",{entry_id}),refresh);
       if (selection.includes("history") || selection.includes("yesterday"))
         void getTimeline("last7",{start:addDays(today,-6),end:addDays(today,1)},"day");
+      if(selection.includes("history"))compare("last-ref",{start:addDays(today,-6),end:addDays(today,1)},"week","previous");
+      if(selection.includes("yesterday"))void this.reads.load("compare-yesterday",ui("comparison",{entry_id,start:addDays(today,-1),end:today,lag:"day"}),refresh);
       if (selection.includes("devices")) void this.reads.load("equipment",ui("equipment",{entry_id,...observedRange(rangeFor(today,"month"),today)}),refresh);
       if (selection.includes("background")) void this.reads.load("background",ui("background",{entry_id}),refresh);
       for (const [key,lag] of [["today","day"],["month","month"],["year","year"]] as const)
@@ -242,13 +278,14 @@ export class Panel extends LitElement {
         const range = observedRange(span,today);
         if (validRange(range)) {
           void getTimeline("history",range,resolutionFor(this.prefs.period,span));
-          void this.reads.load("history-comparison",ui("comparison",{entry_id,...range,lag:this.historyLag}),refresh);
+          compare("history-comparison",range,this.prefs.period);
         }
       }
     } else if (tab === "equipements") {
       const span = this.equipmentRange(today);
-      if (validRange(span,31)) void this.reads.load("equipment",ui("equipment",{entry_id,...span}),refresh);
-      if (this.detail) void this.reads.load("device",ui("device",{entry_id,asset:this.detail}),refresh);
+      if (validRange(span)) void this.reads.load("equipment",ui("equipment_report",{entry_id,...span,
+        lag:this.prefs.equipmentPeriod,resolution:resolutionFor(this.prefs.equipmentPeriod,span),detail:this.detail??""}),refresh);
+      if (this.detail?.startsWith("equipment:")) void this.reads.load("device",ui("device",{entry_id,asset:this.detail}),refresh);
       if (this.archivedScope && validRange(span,31)) void this.reads.load("archived",{
         type:"eleconomy/finance",view:"history",entry_id,scope:this.archivedScope,...span,
       },refresh);
@@ -257,7 +294,9 @@ export class Panel extends LitElement {
       void this.reads.load("contracts",{type:"eleconomy/finance",view:"contracts",entry_id},refresh);
       if (context.mode!=="local") void this.reads.load("remote",ui("remote_status",{entry_id}),refresh);
       if (live) void this.fetchLive(refresh);
-    } else {
+    } else if(tab==="fiabilite") {
+      void this.reads.load("provenance",ui("calendar",{entry_id,day:rangeFor(today,"month",this.calendarOffset).start}),refresh);
+      if(this.calendarDay)void this.reads.load("calendar_detail",ui("calendar_detail",{entry_id,day:this.calendarDay}),refresh);
       const span = this.reliabilityRange(today);
       if (validRange(span,31)) void this.reads.load("reliable",ui("reliability",{entry_id,...span}),refresh);
       if (live) void this.fetchLive(refresh);
@@ -275,16 +314,33 @@ export class Panel extends LitElement {
   private toggle(label: string, value: boolean, change: (value:boolean) => void) {
     return html`<label><input type="checkbox" .checked=${value} @change=${(e: Event) => change((e.target as HTMLInputElement).checked)}>${label}</label>`;
   }
-  private graphTools() {
-    return html`<div class="tools">${this.units()}
+  private graphTools(withUnits=true) {
+    return html`<div class="tools">${withUnits?this.units():nothing}
       ${this.select(this.t("Valeurs","Values"),this.prefs.labels,[["auto",this.t("Automatique","Automatic")],["always",this.t("Toujours","Always")],["never",this.t("Jamais","Never")]],labels => this.change({labels}))}
       ${this.select(this.t("Orientation","Orientation"),this.prefs.orientation,[["auto",this.t("Adaptative","Adaptive")],["horizontal",this.t("Horizontale","Horizontal")],["tilted",this.t("Inclinée","Tilted")]],orientation => this.change({orientation}))}</div>`;
   }
   private units() {
     return (["€","kWh"] as Unit[]).map(unit => html`<button aria-pressed=${this.prefs.unit === unit} @click=${() => this.change({unit})}>${unit}</button>`);
   }
-  private timeline(result: Timeline) {
-    return graph(result,this.l,this.prefs.unit,true,this.prefs.labels,this.prefs.orientation);
+  private timeline(result: Timeline, key?:string,device=false) {
+    const ref=key&&this.prefs.compare?this.reads.read<Comparison>(key).data:undefined;
+    const drill=(label:string)=>{
+      const month=label.length===7, day=month?label+"-01":label;
+      const period=month?"month":"day", today=this.context!.today;
+      const offset=month?(+day.slice(0,4)- +today.slice(0,4))*12+ +day.slice(5,7)- +today.slice(5,7)
+        :dayCount({start:today,end:day});
+      if(device){this.deviceOffset=offset;this.change({equipmentPeriod:period});}
+      else{
+        this.offset=offset;this.change({period});
+        if(this.active!=="historique")this.navigate(tabPath("historique"));
+      }
+    };
+    return html`<eleconomy-bars .rows=${result.bars} .lang=${this.l} .unit=${this.prefs.unit} .fixed=${!device}
+      .reference=${ref?.points} .drill=${result.resolution!=="half"&&(key||device)?drill:undefined}
+      .labels=${this.prefs.labels} .orientation=${this.prefs.orientation}></eleconomy-bars>`;
+  }
+  private compareToggle(){
+    return this.toggle(this.t("Comparer","Compare"),this.prefs.compare,compare=>this.change({compare}));
   }
   private showBlock(b: Block, c: Context) {
     const l = this.l;
@@ -303,19 +359,27 @@ export class Panel extends LitElement {
       ${wait(live,l,x => power(x,samples.data?.samples ?? [],l,c.zone,this.prefs.power))}
       ${c.recorder_ok && ["loading","error"].includes(samples.state) ? wait(samples,l,() => nothing) : nothing}`;
     } else if (b === "tariff") body = wait(live,l,v => tariff(v,l,c.zone,undefined,this.prefs.indicators));
-    else if (b === "today" || b === "month" || b === "year") body = wait(d,l,v => html`
-      ${observedBill(b==="today"?(live.data?.today??v.observed.today):v.observed[b],l,c.zone,b!=="today")}
-      ${wait(this.reads.read<Comparison>(`compare-${b}`),l,cmp=>comparisonView(cmp,l,c.zone,this.prefs.indicators))}`);
-    else if (b === "yesterday") body = wait(this.reads.read<Timeline>("last7"),l,v => financeRow(v.bars.at(-2) ?? {},l));
-    else if (b === "history") body = html`${this.graphTools()}${wait(this.reads.read<Timeline>("last7"),l,v => this.timeline(v))}`;
+    else if (b === "today" || b === "month" || b === "year" || b==="yesterday"){
+      const period=b==="today"||b==="yesterday"?"day":b;
+      const href=`${tabPath("historique")}?period=${period}${b==="yesterday"?"&previous=1":""}`;
+      const render=(r:Row)=>metric(title,ico,r,this.reads.read<Comparison>(`compare-${b}`).data,c,l,"€",true,false,href);
+      return b==="yesterday"?wait(this.reads.read<Timeline>("last7"),l,v=>render(v.bars.at(-2)??{})):wait(d,l,v=>render(v.observed[b]));
+    }
+    else if (b === "history") body = html`<div class="tools">${this.units()}${this.compareToggle()}</div>
+      ${wait(this.reads.read<Timeline>("last7"),l,v => this.timeline(v,"last-ref"))}`;
     else if (b === "devices") body = html`${wait(this.reads.read<Equipment>("equipment"),l,v => devices(v,c,this.hass,l,
-      {unit:this.prefs.unit,view:"bars",limit:4,appearance:this.prefs.appearance}))}
+      {unit:"€",view:"bars",rank:"cost",limit:3,compact:true,appearance:this.prefs.appearance,pick:id=>{
+        this.deviceOffset=0;this.change({equipmentPeriod:"month",group:"device"});
+        this.navigate(`${tabPath("equipements")}?asset=${encodeURIComponent(id)}`);
+      }}))}
       ${link("equipements",this.t("Voir les équipements","See devices"))}`;
     else if (b === "sources") body = html`${sourceList(c,l,4)}${link("fiabilite",this.t("Voir la fiabilité","See reliability"))}`;
     else if (b === "budget") body = wait(d,l,v => budget(v,l,undefined,this.prefs.indicators,c.zone));
     else if (b === "background") body = wait(this.reads.read<Background>("background"),l,v=>backgroundView(v,l));
-    else if (b === "settlement") body = wait(d,l,v => v.settlement.cycle_not_linked ? unlinkedPayments(l) : html`<div class="amount">${precision(v.settlement.settlement,"€",l)}</div>
-      <p class="quiet">${labelOf(v.settlement.status,l)} · ${this.t("À mensualité inchangée","With unchanged payments")}</p>`);
+    else if (b === "settlement") body = wait(d,l,v => html`<div class="amount">${balance(v.settlement.settlement,l)}</div>
+      ${v.settlement.settlement==null?html`<small>${v.settlement.cycle_not_linked?this.t("Échéancier à confirmer","Confirm schedule"):
+        this.t("Cycle, versements ou historique insuffisants","Missing cycle, payments or history")}</small>`:nothing}
+      <a class="open-card" href=${tabPath("contrat")} aria-label=${tabsText(3,l)}></a>`);
     else body = wait(d,l,v => forecast(b === "monthForecast" ? v.month : v.year,l));
     return tile(title,ico,body,accent);
   }
@@ -329,20 +393,22 @@ export class Panel extends LitElement {
   private summary(c: Context) {
     const title = (b: Block) => this.t(blockTitles[b][0],blockTitles[b][1]);
     const selected = this.prefs.summary;
-    return html`${c.history_status?html`<p class="callout" role="status">
+    return html`${c.history_status&&c.history_attention?html`<p class="callout" role="status">
       <a href=${tabPath("fiabilite")} @click=${(e:MouseEvent)=>this.goto(e,"fiabilite")}>${this.t("Import Home Assistant","Home Assistant import")}</a>
       · ${this.historyState(c.history_status)}${c.history_attention?html` · ${this.t("Voir les périodes à vérifier","See periods to review")}`:nothing}</p>`:nothing}
-      <details class="personalize"><summary>${this.t("Personnaliser le Résumé","Customize summary")}</summary>
-      <div class="custom-list">${repeat([...selected,...blocks.filter(b => !selected.includes(b))], b => b, (b,i) => html`
-        <div class="tools">${this.toggle(title(b),selected.includes(b),v => this.change({summary:v?[...selected,b]:selected.filter(k => k!==b)}))}
+      <details class="personalize"><summary>${icon("mdi:tune-variant")} ${this.t("Personnaliser l’accueil","Customize home")}</summary>
+      <div class="custom-list">${repeat([...selected,...available.filter(b => !selected.includes(b))], b => b, (b,i) => html`
+        <div class="tools" data-block=${b}>${this.toggle(title(b),selected.includes(b),v => this.change({summary:v?[...selected,b]:selected.filter(k => k!==b)}))}
+          ${selected.includes(b)?this.select(this.t("Largeur","Width"),this.prefs.widths[b]??sizes(b)[0],sizes(b).map(n=>[n,`${n}/12`]),
+            n=>this.change({widths:{...this.prefs.widths,[b]:n}})):nothing}
           ${selected.includes(b)?html`<button aria-label="${this.t("Monter","Move up")} ${title(b)}" ?disabled=${i===0} @click=${() => this.order(b,-1)}>↑</button>
             <button aria-label="${this.t("Descendre","Move down")} ${title(b)}" ?disabled=${i===selected.length-1} @click=${() => this.order(b,1)}>↓</button>`:nothing}</div>`)}
       </div>${this.select(this.t("Couleurs des comparaisons","Comparison colors"),this.prefs.indicators,[
         ["arrows",this.t("Flèches et pourcentages","Arrows and percentages")],
         ["amounts",this.t("Montants","Amounts")],["neutral",this.t("Neutre","Neutral")],
       ],indicators=>this.change({indicators}))}
-      <button @click=${() => this.change({summary:[...blocks]})}>${this.t("Restaurer la disposition","Restore layout")}</button></details>
-      <div class="tiles">${repeat(selected,b=>b,b=>html`<div class="slot ${b}">${this.showBlock(b,c)}</div>`)}</div>`;
+      <button @click=${() => this.change({summary:[...blocks],widths:{}})}>${this.t("Restaurer la disposition","Restore layout")}</button></details>
+      <div class="tiles">${repeat(selected,b=>b,b=>html`<div class="slot ${b}" style="--span:${this.prefs.widths[b]??sizes(b)[0]}">${this.showBlock(b,c)}</div>`)}</div>`;
   }
   private historyState(status:string) {
     return ({
@@ -419,23 +485,32 @@ export class Panel extends LitElement {
       <b class="quiet">${text}</b><button aria-label=${this.t("Période suivante","Next period")} ?disabled=${disabled||offset>=0} @click=${() => set(offset+1)}>›</button>
       <button ?disabled=${offset===0||disabled} @click=${() => set(0)}>${this.t("Période actuelle","Current period")}</button>`;
   }
-  private history(c: Context) {
-    const l = this.l;
-    if (this.calendarMode) return this.calendar(c);
-    const span = this.range(c);
-    const range = validRange(span) && observedRange(span,c.today);
-    const good = range && validRange(range);
-    const fixedDay = this.prefs.period === "day";
-    return html`<div class="section-stack"><section class="tile">
-      <h2>${tabsText(1,l)}</h2>
-      <div class="tools">
-        <button @click=${()=>{this.calendarMode=true;void this.fetchPage();}}>${this.t("Calendrier","Calendar")}</button>
-        ${this.select(this.t("Période","Period"),this.prefs.period,periods.map(k=>[k,labelOf(k,l)]),period => {
-          this.offset=0; this.reads.drop("history"); this.change({period});
-        })}
-        ${this.dateControls(this.offset,offset => {this.offset=offset;void this.fetchPage();},
-          civilLabel(span,l,this.prefs.period),["billing","custom"].includes(this.prefs.period))}
-        ${this.prefs.period === "custom" ? html`<form class="tools" @submit=${(e:SubmitEvent) => {
+  private periodTools(c:Context,device=false){
+    const l=this.l, period=device?this.prefs.equipmentPeriod:this.prefs.period;
+    const span=device?this.equipmentRange(c.today):this.range(c);
+    const offset=device?this.deviceOffset:this.offset;
+    const clear=()=>{
+      if(!device&&location.search)history.replaceState(history.state,"",location.pathname);
+      this.reference="";this.archivedScope="";
+    };
+    const choose=(p:Period)=>{
+      clear();
+      if(device&&p!=="billing"){this.deviceOffset=0;this.change({equipmentPeriod:p});}
+      else {this.offset=0;this.change({period:p});}
+    };
+    return html`<div class="tools periods">
+        ${this.select(this.t("Période","Period"),period,periods.filter(k=>k!=="billing"||(!device&&c.billing?.start)).map(k=>[k,labelOf(k,l)]),choose)}
+        ${this.dateControls(period==="custom"?(span.end>c.today?0:-1):offset,v=>{
+          clear();
+          if(period==="custom"){
+            const n=dayCount(span)*(v<(span.end>c.today?0:-1)?-1:1);
+            const start=addDays(span.start,n);
+            this.change({custom:{start:start>c.today?addDays(c.today,1-dayCount(span)):start,
+              end:start>c.today?addDays(c.today,1):addDays(span.end,n)}});
+          }else{if(device)this.deviceOffset=v;else this.offset=v;void this.fetchPage();}
+        },civilLabel(span,l),period==="billing")}
+        ${!device?html`<button @click=${()=>{this.calendarMode=true;void this.fetchPage();}}>${this.t("Calendrier","Calendar")}</button>`:nothing}
+        ${period === "custom" ? html`<form class="tools" @submit=${(e:SubmitEvent) => {
           e.preventDefault();
           const form = new FormData(e.target as HTMLFormElement);
           const next = {start:String(form.get("start")),end:String(form.get("end"))};
@@ -443,7 +518,7 @@ export class Panel extends LitElement {
             const end = (e.target as HTMLFormElement).elements.namedItem("end") as HTMLInputElement;
             end.setCustomValidity(this.t("Plage valide de 1 à 366 jours requise.","A valid 1–366 day range is required."));
             end.reportValidity();
-          } else this.change({custom:next});
+          } else {clear();this.change({custom:next});}
         }} @input=${(e:Event) => {
           ((e.currentTarget as HTMLFormElement).elements.namedItem("end") as HTMLInputElement).setCustomValidity("");
         }}>
@@ -451,22 +526,39 @@ export class Panel extends LitElement {
           <label>${this.t("Fin exclue","End excluded")}<input name="end" type="date" required .value=${span.end}></label>
           <button type="submit">${this.t("Appliquer","Apply")}</button>
         </form>` : nothing}
-      </div>
-      ${this.graphTools()}
-      ${good?wait(this.reads.read<Timeline>("history"),l,v => html`${this.timeline(v)}
-        <p class="quiet">${civilLabel(range,l)} · ${this.t("Constat, pas de prévision","Actuals, not forecast")}</p>
-        ${fixedDay ? html`<p class="callout">${this.t("Demi-heures de la source retenue, si disponibles. Abonnement séparé au jour ; aucun détail recréé après purge.",
-          "Half-hours of the selected source, if available. Subscription kept separate by day; purged detail is not recreated.")}</p>` : nothing}
-        ${splitBill(v.summary,l,undefined,true,c.zone)}
+      </div>`;
+  }
+  private history(c: Context) {
+    const l=this.l;
+    if(this.calendarMode)return this.calendar(c);
+    const span=this.range(c);
+    const range=validRange(span)&&observedRange(span,c.today);
+    const good=range&&validRange(range),fixedDay=this.prefs.period==="day";
+    const cmp=this.prefs.compare?this.reads.read<Comparison>("history-comparison").data:undefined;
+    return html`<div class="section-stack">${this.periodTools(c)}
+      ${good?wait(this.reads.read<Timeline>("history"),l,v => html`
+        <div class="split">${metric(this.t("Dépenses","Spending"),"mdi:wallet-outline",v.summary,cmp,c,l,"€",false)}
+          ${metric(this.t("Consommation","Consumption"),"mdi:flash-outline",v.summary,cmp,c,l,"kWh",false)}</div>
+        <section class="tile"><div class="tools">${this.units()}${this.compareToggle()}
+        ${this.prefs.compare?html`${this.select(this.t("Référence","Reference"),this.historyLag,[
+          ["previous",this.t("Période précédente","Previous period")],["year",this.t("Même période N−1","Same period last year")],
+          ["custom",labelOf("custom",l)]],v=>{this.historyLag=v;void this.fetchPage();})}
+          ${this.historyLag==="custom"?html`<label>${this.t("Début de référence","Reference start")}
+            <input type="date" max=${addDays(range.start,-dayCount(range))} .value=${this.reference||addDays(range.start,-dayCount(range))}
+            @change=${(e:Event)=>{const input=e.target as HTMLInputElement;if(input.reportValidity()){this.reference=input.value;void this.fetchPage();}}}></label>`:nothing}`:nothing}
+        ${this.exportButton(c,range)}</div>${this.timeline(v,"history-comparison")}
+        <details><summary>${this.t("Présentation du graphique","Chart settings")}</summary>${this.graphTools(false)}</details>
+        ${v.summary.trans_civil?.length?html`<small>${this.t("Blocs traversant minuit inclus sans ventilation journalière.","Cross-midnight blocks included without daily allocation.")}</small>`:nothing}
+        </section><div class="split"><section class="tile">
+        <h3>${civilLabel(range,l)}</h3>${splitBill(v.summary,l,undefined,true,c.zone)}
+        ${v.summary.daily_kwh!=null?html`<p>${this.t("Par jour","Daily average")} · ${precision(v.summary.daily_kwh,"kWh",l)}
+           ${v.summary.daily_total!=null?` · ${precision(v.summary.daily_total,"€",l)}`:""}</p>`:nothing}
          ${this.breakdown(v.summary)}
          ${curveView(v.curve,l,c.zone,fixedDay&&c.mode!=="local"&&span.start<c.today)}
+        </section>${this.prefs.compare?tile(this.t("Comparaison","Comparison"),"mdi:compare-horizontal",
+          wait(this.reads.read<Comparison>("history-comparison"),l,r=>comparisonView(r,l,c.zone,this.prefs.indicators))):nothing}</div>
       `):html`<p class="quiet">${this.t("Aucune période constatée disponible pour ce choix.","No observed period available for this choice.")}</p>`}
-       ${good?html`<div class="tools">${this.select(this.t("Référence","Reference"),this.historyLag,[
-         ["day",this.t("Jour précédent","Previous day")],["week",this.t("Semaine précédente","Previous week")],
-         ["month",this.t("Mois précédent","Previous month")],["year",this.t("Même période N−1","Same period last year")],
-       ],lag=>{this.historyLag=lag;void this.fetchPage();})}${this.exportButton(c,range)}</div>
-       ${wait(this.reads.read<Comparison>("history-comparison"),l,v=>comparisonView(v,l,c.zone,this.prefs.indicators))}`:nothing}
-       </section></div>`;
+       </div>`;
   }
   private exportButton(c:Context,span:Range) {
     const download=async()=>{
@@ -523,7 +615,8 @@ export class Panel extends LitElement {
   private breakdown(row: Row) {
     const cats = new Set([...Object.keys(row.categories_kwh ?? {}),...Object.keys(row.category_cost ?? {})]);
     return cats.size ? html`<details><summary>${this.t("Ventilation tarifaire connue","Known tariff breakdown")}</summary>${definitions([...cats].map(c => [
-      labelOf(c,this.l),`${precision(row.categories_kwh?.[c],"kWh",this.l)} · ${precision(row.category_cost?.[c],"€",this.l)}`,
+      labelOf(c,this.l),`${precision(row.categories_kwh?.[c],"kWh",this.l)} · ${precision(row.category_cost?.[c],"€",this.l)}${
+        num(row.kwh)&&row.categories_kwh?.[c]!=null&&!row.partition_excess_kwh?` · ${fmt(100*Number(row.categories_kwh[c])/Number(row.kwh),"%",this.l,1)}`:""}`,
     ]))}</details>` : nothing;
   }
   private cancelImport() {
@@ -664,52 +757,78 @@ export class Panel extends LitElement {
     const body = this.reads.read<Equipment>("equipment");
     const appearance = this.prefs.appearance;
     const visibleId = this.detail;
+    const data=body.data, detail=data?.detail;
+    const group=visibleId?.startsWith("room:")||visibleId?.startsWith("category:");
+    const title=visibleId&&(group?visibleId.slice(visibleId.indexOf(":")+1):appearance[visibleId]?.name || sourceName(c.sources.find(s=>s.scope===visibleId),l));
+    const members=[...Object.entries(data?.groups.room??{}),...Object.entries(data?.groups.category??{})];
+    const field=visibleId?data?.metadata[visibleId]:undefined;
     const display = (id: string, patch: Appearance) => this.change({appearance:{...appearance,[id]:{...appearance[id],...patch}}});
     const pastScope = this.archivedScope;
     return html`<div class="section-stack">
+      ${this.periodTools(c,true)}
+      ${visibleId?html`<section class="tile device-sheet"><header class="tile-heading"><h2>${icon(appearance[visibleId]?.icon??"mdi:power-plug-outline")} ${title}</h2>
+        <button @click=${()=>this.navigate(tabPath("equipements"))}>${this.t("Fermer","Close")}</button></header>
+        ${detail?html`<p class="quiet">${[field?.room,field?.category].filter(Boolean).join(" · ")}</p>
+        <div class="money"><strong class="amount">${precision(detail.summary.energy,"€",l)}</strong>
+          ${indicator(data?.comparisons?.[visibleId],"€",c,l)}</div>
+        <p>${precision(detail.summary.kwh,"kWh",l)} · ${labelOf(detail.summary.status,l)}</p>
+        ${definitions([
+          [this.t("Part du site","Site share"),fmt(data?.shares?.[visibleId],"%",l,2)],
+          [this.t("Coût moyen","Average cost"),precision(detail.summary.average,"€/kWh",l,4)],
+          [this.t("Jours avec coût complet","Days with complete cost"),`${detail.summary.complete_days}/${detail.summary.expected_days}`],
+        ])}
+        ${this.units()}${this.timeline(detail,undefined,true)}${this.breakdown(detail.summary)}`:
+          html`<p>${body.state==="loading"?this.t("Chargement…","Loading…"):missing(l)}</p>`}</section>`:nothing}
+      ${data?html`<div class="split">
+        ${metric(this.t("Équipements suivis","Tracked devices"),"mdi:power-plug-outline",data.tracked??{},data.comparison,c,l,"€",true,true)}
+        ${tile(this.t("Part de la consommation suivie","Tracked consumption share"),"mdi:chart-donut",html`
+          <div class="amount">${fmt(data.share,"%",l,1)}</div>
+          ${data.share!=null?html`<progress max="100" .value=${Number(data.share)} aria-label=${tabsText(2,l)}></progress>`:nothing}
+          <p class="quiet">${Object.keys(data.devices).length} ${tabsText(2,l).toLowerCase()} · ${data.untracked_kwh!=null?
+            `${this.t("Non suivie","Untracked")} : ${precision(data.untracked_kwh,"kWh",l)}`:
+            data.attribution_status==="attested"?this.t("Couverture incomplète ou incompatible","Incomplete or incompatible coverage"):labelOf(data.attribution_status,l)}</p>`)}
+      </div>`:nothing}
       <section class="tile"><header class="tile-heading"><h2>${tabsText(2,l)}</h2>${manageLink(l,this.t("Gérer les sources","Manage sources"))}</header>
-        <div class="tools">${this.select(this.t("Période","Period"),this.prefs.equipmentPeriod,[
-          ["day",labelOf("day",l)],["week",labelOf("week",l)],["month",labelOf("month",l)],
-        ],v=>{this.deviceOffset=0;this.change({equipmentPeriod:v});})}
-        ${this.dateControls(this.deviceOffset,v=>{this.deviceOffset=v;this.reads.drop("archived");void this.fetchPage();},civilLabel(span,l))}</div>
         <div class="tools">${this.units()}
-          ${this.select(this.t("Présentation","Presentation"),this.prefs.devices,[["bars",this.t("Barres horizontales","Horizontal bars")],["ring",this.t("Anneau","Ring")],["list",this.t("Liste compacte","Compact list")]],v=>this.change({devices:v}))}
+          ${this.select(this.t("Présentation","Presentation"),this.prefs.devices,[["bars",this.t("Barres horizontales","Horizontal bars")],["cards",this.t("Cartes","Cards")],["ring",this.t("Anneau","Ring")],["list",this.t("Liste compacte","Compact list")]],v=>this.change({devices:v}))}
           ${this.select(this.t("Regrouper par","Group by"),this.prefs.group,[["device",this.t("Appareils","Devices")],["room",this.t("Pièces","Rooms")],["category",this.t("Catégories","Categories")]],v=>this.change({group:v}))}
            ${this.select(this.t("Classer par","Sort by"),this.prefs.rank,[["auto",this.t("Automatique","Automatic")],
-              ["cost",this.t("Coût","Cost")],["energy",this.t("Consommation","Consumption")],["name",this.t("Nom","Name")]],v=>this.change({rank:v}))}</div>
+              ["cost",this.t("Coût","Cost")],["energy",this.t("Consommation","Consumption")],["name",this.t("Nom","Name")],["change",this.t("Évolution","Change")]],v=>this.change({rank:v}))}</div>
          ${c.sources.filter(s=>s.role.startsWith("equipment:")).length>1?html`<div class="tools">
            <label>${this.t("Rechercher par nom","Search by name")} <input type="search" maxlength="80"
              .value=${this.deviceSearch} @input=${(e:Event)=>{this.deviceSearch=(e.target as HTMLInputElement).value;}}></label>
-           ${this.select(this.t("Données","Data"),this.deviceAvailability,[["all",this.t("Toutes","All")],
-             ["known",this.t("Valeur connue","Known value")],["missing",this.t("Valeur inconnue","Unknown value")]],v=>this.deviceAvailability=v)}
+          ${this.select(this.t("Données","Data"),this.deviceAvailability,[["all",this.t("Toutes","All")],
+            ["known",this.t("Valeur connue","Known value")],["missing",this.t("Valeur inconnue","Unknown value")]],v=>this.deviceAvailability=v)}
+          ${members.length&&this.prefs.group==="device"?this.select(this.t("Groupe","Group"),this.groupFilter,[["",this.t("Tous","All")],
+            ...members.map(([name],i):[string,string]=>[String(i),name])],v=>this.groupFilter=v):nothing}
          </div>`:nothing}
          ${wait(body,l,v => html`${devices(v,c,this.hass,l,{unit:this.prefs.unit,view:this.prefs.devices,group:this.prefs.group,rank:this.prefs.rank,
-           appearance,search:this.deviceSearch,availability:this.deviceAvailability,pick:id=>{this.detail=id;void this.fetchPage();}})}
+           appearance,search:this.deviceSearch,availability:this.deviceAvailability,
+           filter:this.groupFilter?members[Number(this.groupFilter)]?.[1].members:undefined,pick:id=>{
+             this.navigate(`${tabPath("equipements")}?asset=${encodeURIComponent(id)}`);this.scrollTop=0;
+           }})}
           <p class="quiet">${this.t("Coûts aux tarifs du contrat, hors abonnement. Les groupes ne s’additionnent pas au général.",
             "Cost at contract rates, excluding subscription. Groups are not added to the site total.")}</p>
           ${v.unidentified ? this.unidentified(v.unidentified) : nothing}`
         )}
       </section>
-      ${visibleId ? tile(appearance[visibleId]?.name || sourceName(c.sources.find(s=>s.scope===visibleId),l),"mdi:power-plug-outline",
+      ${visibleId&&!group ? tile(appearance[visibleId]?.name || sourceName(c.sources.find(s=>s.scope===visibleId),l),"mdi:power-plug-outline",
         wait(this.reads.read<Device>("device"),l,v=>html`
           ${definitions([
             [this.t("Puissance actuelle","Current power"), powerText(v.power?.value,l)],
             [this.t("Débit de coût estimé","Estimated cost rate"), precision(v.eur_per_hour,"€/h",l)],
-            [this.t("Part du site, jours clos du mois","Site share, closed days of the month"),fmt(v.share_percent,"%",l,2)],
+            [this.t("Part sur les jours clos du mois","Share over closed days of the month"),fmt(v.share_percent,"%",l,2)],
           ])}
-          <h3>${this.t("Aujourd’hui","Today")}</h3>${financeRow(v.today,l,false)}
-          <h3>${this.t("Ce mois-ci","This month")}</h3>${financeRow(v.month,l,false)}${this.breakdown(v.month)}
-          ${graph({...v,summary:v.month,resolution:"day"},l,this.prefs.unit,false,this.prefs.labels,this.prefs.orientation)}
           <details><summary>${this.t("Apparence sur ce navigateur","Appearance in this browser")}</summary>
             <div class="tools">
               <label>${this.t("Nom affiché","Display name")}<input maxlength="80" .value=${appearance[visibleId]?.name??""} @change=${(e: Event)=>display(visibleId,{name:(e.target as HTMLInputElement).value.trim()})}></label>
               <label>${this.t("Icône MDI","MDI icon")}<input maxlength="60" .value=${appearance[visibleId]?.icon??""} @change=${(e: Event)=>display(visibleId,{icon:safeIcon((e.target as HTMLInputElement).value)})}></label>
               <label>${this.t("Couleur","Color")}<input type="color" .value=${appearance[visibleId]?.color??"#14b8a6"} @input=${(e: Event)=>display(visibleId,{color:safeColor((e.target as HTMLInputElement).value)})}></label>
               ${this.toggle(this.t("Masquer de mes vues","Hide from my views"),appearance[visibleId]?.hidden===true,hidden=>display(visibleId,{hidden}))}
-            </div></details>`),"",html`<button @click=${()=>{this.detail=undefined;this.reads.drop("device");}}>${this.t("Fermer","Close")}</button>`) : nothing}
+            </div></details>`)) : nothing}
       <section class="tile"><h3>${this.t("Configuration et archives","Configuration and archives")}</h3>
-        <p class="quiet">${this.t("Ajoutez ou retirez les sources dans les options HA. Pour pièces, catégories et parents, utilisez le graphe du formulaire financier. Un retrait conserve l’historique ; masquer ne change aucun calcul.",
-          "Add or remove sources in HA options. Set rooms, categories and parents in the financial form's equipment graph. Removal retains history; hiding never changes calculations.")}</p>
+        <p class="quiet">${this.t("Configuration → Mes équipements : capteurs, pièces et catégories. Un retrait conserve l’historique.",
+          "Settings → My devices: sensors, rooms and categories. Removing a device retains its history.")}</p>
         ${Object.entries(appearance).filter(([,v])=>v.hidden).map(([id])=>html`<button @click=${()=>display(id,{hidden:false})}>${this.t("Réafficher","Show")} ${appearance[id]?.name||sourceName(c.sources.find(s=>s.scope===id),l)}</button>`)}
         <div class="tools">${manageLink(l)}
           <button @click=${()=>{this.past=!this.past;if(this.past&&this.archiveCursor===undefined)void this.archivePage(c);}}>${this.past?this.t("Fermer les archives","Close archive"):this.t("Voir les archives","Browse archive")}</button></div>
@@ -738,29 +857,55 @@ export class Panel extends LitElement {
          ${definitions(known.map(([day,r])=>[civilDate(day,l),`${precision(r.kwh,"kWh",l)} · ${precision(r.energy,"€",l)} · ${labelOf(r.status,l)}`]))}
       </details>`:nothing}`;
   }
-  private balanceText(s:Settlement) {
-    const n=num(s.settlement);
-    if(n===null)return this.t("Estimation indisponible","Estimate unavailable");
-    if(n===0)return this.t("Situation équilibrée","Balanced");
-    return `${precision(Math.abs(n),"€",this.l)} ${n>0?this.t("à payer","to pay"):this.t("à récupérer","to receive")}`;
-  }
   private balance(s:Settlement) {
     const l = this.l;
     return definitions([
-      [this.t("Déjà versé","Already paid"),precision(s.paid,"€",l)],
+      [this.t("Présumé ou déclaré versé","Presumed or declared paid"),precision(s.paid,"€",l)],
       [this.t("Échéances futures","Future payments"),precision(s.planned,"€",l)],
       [this.t("Échéances remplacées","Replaced payments"),s.remaining_installments??"—"],
       [this.t("Reliquat d’arrondi","Rounding balance"),precision(s.rounding_balance,"€",l)],
     ]);
   }
-  private simulate(c:Context, monthly:string, delay=0) {
+  private simulate(c:Context, monthly:string, count:number, delay=0) {
     window.clearTimeout(this.simTimer);
     this.reads.drop("trial");
-    this.sim=monthly;
+    this.sim=monthly;this.count=count;
     const value=monthly.replace(",",".");
-    this.trialRequested=/^\d{1,7}(?:\.\d{1,2})?$/.test(value) && Number(value)<=1_000_000;
+    this.trialRequested=Number.isInteger(count)&&count>=1&&count<=24&&/^\d{1,7}(?:\.\d{1,8})?$/.test(value) && Number(value)<=1_000_000;
     if(!this.trialRequested) return;
-    this.simTimer=window.setTimeout(()=>void this.reads.load("trial",ui("simulate",{entry_id:c.entry_id,monthly:value}),true),delay);
+    this.simTimer=window.setTimeout(()=>void this.reads.load("trial",ui("annual_trial",{entry_id:c.entry_id,monthly:value,count}),true),delay);
+  }
+  private annualSimulator(c:Context,a:Annual){
+    const l=this.l,current=num(a.current),value=this.count===undefined?String(a.current??""):this.sim, count=this.count??a.count??0;
+    const result=this.trialRequested?this.reads.read<Annual>("trial"):undefined;
+    const trial=result?.data?.basis===a.basis?result.data:this.count===undefined?a:undefined;
+    const max=Math.min(1_000_000,Math.max(100,Math.ceil(Math.max(current??0,num(a.recommended)??0)*2)));
+    const run=(n:string,k=count,delay=0)=>this.simulate(c,n,k,delay);
+    return html`<section class="tile simulator">
+      <h2>${this.t("Simulateur annuel","Annual simulator")}</h2>
+      <p class="quiet">${civilLabel(a,l)} · ${this.t("Simulation théorique sans modification des paiements ni du cycle.","Theoretical simulation. Payments and cycle stay unchanged.")}</p>
+      <p>${this.t("Dépenses annuelles estimées","Estimated annual spending")} · <b>${precision(a.total,"€",l)}</b></p>
+      ${a.total==null?html`<p class="quiet">${this.t("Historique ou tarifs insuffisants pour prévoir une année.","Insufficient history or rates for an annual forecast.")}</p>`:nothing}
+      <div class="money"><strong class="amount">${precision(value,"€",l)}</strong>
+        ${trial?.difference!=null?html`<b>${Number(trial.difference)>0?"+":""}${precision(trial.difference,"€",l)}</b>`:nothing}</div>
+      <div class="slider"><input aria-label=${this.t("Ajuster (€)","Adjust (€)")} type="range" min="0" max=${max} step="0.01"
+        .value=${value} @input=${(e:Event)=>run((e.target as HTMLInputElement).value,count,200)}>
+        ${current!=null?html`<i style="--at:${current/max}"></i>`:nothing}</div>
+      ${current!=null?html`<small>┃ ${this.t("Mensualité actuelle","Current instalment")} · ${precision(current,"€",l)}</small>`:nothing}
+      <form class="tools" @submit=${(e:SubmitEvent)=>{e.preventDefault();run(value);}}>
+        <label>${this.t("Nombre de mensualités","Instalments")}<input type="number" min="1" max="24" step="1" required name="count"
+          .value=${String(count||"")} @input=${(e:Event)=>run(value,Number((e.target as HTMLInputElement).value),200)}></label>
+        <label>${this.t("Mensualité simulée (€)","Trial instalment (€)")}<input type="number" min="0" max=${max} step="any" required
+          name="trial" .value=${value} @input=${(e:Event)=>run((e.target as HTMLInputElement).value,count,300)}></label>
+        <button class="action">${this.t("Simuler sans enregistrer","Simulate without saving")}</button>
+        <button type="button" ?disabled=${trial?.recommended==null} @click=${()=>run(String(trial?.recommended))}>${this.t("Utiliser le conseil","Use suggestion")}</button>
+        <button type="button" ?disabled=${current==null} @click=${()=>run(String(a.current))}>${this.t("Revenir au montant actuel","Reset to current")}</button>
+      </form>
+      <div role="status">${trial?html`${definitions([
+        [this.t("Total annuel des versements simulés","Simulated annual payments"),precision(trial.payments,"€",l)],
+        [this.t("Régularisation annuelle estimée","Estimated annual settlement"),balance(trial.settlement,l)]])}`:
+        result?.state==="loading"?this.t("Calcul…","Calculating…"):this.t("Vérifiez les valeurs et relancez la simulation.","Check the inputs and simulate again.")}</div>
+    </section>`;
   }
   private terms(c: Context, v: Live) {
     const contract = v.tariff.contract;
@@ -913,7 +1058,10 @@ export class Panel extends LitElement {
     const asOf=this.reads.read<Live>("live").data?.tariff.as_of;
     return html`<div class="section-stack">
       ${wait(this.reads.read<Dashboard>("dashboard"),l,d=>html`
-         ${tile(this.t("Mon cycle de facturation","My billing cycle"),"mdi:scale-balance",html`
+         ${tile(this.t("Régularisation estimée","Estimated settlement"),"mdi:scale-balance",html`
+          <div class="amount">${balance(d.settlement.settlement,l)}</div>
+          <p>${d.plan.schedule?.balance_date?`${this.t("Date prévue","Scheduled date")} · ${civilDate(d.plan.schedule.balance_date,l)}`:d.cycle?.end?
+            `${this.t("Fin indicative","Indicative end")} · ${civilDate(addDays(d.cycle.end,-1),l)}`:""}</p>
           <p class="quiet">${d.cycle?.start&&d.cycle.end?html`${civilLabel(d.cycle as Range,l)} · ${
             d.cycle.mode==="automatic"?this.t("Suggestion indicative, non confirmée","Indicative suggestion, not confirmed"):
             d.cycle.confirmed?this.t("Association aux versements confirmée","Payment association confirmed"):
@@ -921,41 +1069,43 @@ export class Panel extends LitElement {
             d.cycle?.reason==="conflicting_cycle_dates"?this.t("Les dates du contrat et de l’échéancier ne concordent pas.","Contract and schedule dates are inconsistent."):
             d.cycle?.reason==="missing_contract_start"?this.t("Début de contrat inconnu : pas de proposition.","Contract start unknown: no suggestion."):
             this.t("Période de consommation facturée non renseignée","Billed consumption period not entered")}</p>
-          <div class="price-grid">${[
+          ${definitions([
             [this.t("Total estimé du cycle","Estimated billing cycle total"),precision(d.billing?.total,"€",l)],
-             [this.t("Mensualité actuelle","Current instalment"),precision(d.plan.schedule?.amount??d.plan.monthly,"€",l)],
-            [this.t("Régularisation estimée (mensualité inchangée)","Estimated settlement (unchanged payments)"),this.balanceText(d.settlement)],
-             [this.t("Ajustement des échéances restantes","Adjustment of remaining instalments"),precision(d.settlement.replacement,"€",l)],
-             [this.t("Solde estimé à ce jour","Estimated balance to date"),`${precision(d.settlement.balance_to_date,"€",l)}${
-               d.settlement.balance_to_date_status==="partial"?` · ${labelOf("partial",l)}`:""}`],
-          ].map(([label,value])=>html`<div class="price-tile"><small>${label}</small><b>${value}</b></div>`)}</div>
+            [this.t("Présumé versé","Presumed paid"),precision(d.settlement.presumed_paid,"€",l)],
+            ...(d.settlement.confirmed_paid==null?[]:[[this.t("Déclaré payé","Declared paid"),precision(d.settlement.confirmed_paid,"€",l)]] as [string,string][]),
+            [this.t("Reste programmé","Remaining scheduled"),precision(d.settlement.future_planned,"€",l)]])}
           <p class="quiet">${this.t("Estimation Eleconomy, pas une facture officielle.",
              "Eleconomy estimate, not an official bill.")}</p>
            ${d.settlement.cycle_not_linked?unlinkedPayments(l):nothing}
-           ${d.settlement.remaining_installments===0?html`<p class="quiet">${this.t(
-             "Aucune échéance restante à ajuster.","No remaining instalments to adjust.")}</p>`:nothing}
-           ${d.next_cycle?html`<p class="quiet">${this.t("Prochain cycle","Next cycle")}${
-             d.next_cycle.start&&d.next_cycle.end?` · ${civilLabel(d.next_cycle as Range,l)}`:""} · ${
-             d.next_cycle.count} ${this.t("versements choisis","chosen instalments")} · ${
-             d.next_cycle.monthly==null?this.t("Projection saisonnière non disponible","Seasonal projection unavailable"):
-             precision(d.next_cycle.monthly,"€",l)}</p>`:nothing}
-           ${d.plan.schedule?html`<section class="payment-summary">
+         `)}
+         <div class="quartet">${[
+           [this.t("Dépenses à ce jour","Spending to date"),d.billing?.observed?.total??d.billing?.actual.total,
+             labelOf(d.billing?.observed?.status??d.billing?.actual.status,l)],
+           [this.t("Dépenses restantes estimées","Estimated remaining spending"),d.remaining,""],
+           [this.t("Mensualité actuelle","Current instalment"),d.annual.current,""],
+           [this.t("Mensualité conseillée","Suggested instalment"),d.annual.recommended,
+             d.annual.count?`${d.annual.count} × · ${civilLabel(d.annual,l)}`:this.t("Nombre de versements inconnu","Unknown instalment count")],
+         ].map(([title,value,detail])=>html`<section class="tile"><h3>${title}</h3><div class="amount">${value!=null?precision(value,"€",l):missing(l)}</div><small>${detail}</small></section>`)}</div>
+         <div class="split">${tile(this.t("Mon cycle de facturation","My billing cycle"),"mdi:chart-line",html`
+           ${d.cycle_lines?cycleChart(d,c,l):html`<p class="quiet">${this.t("Cycle, historique ou versements insuffisants.","Insufficient cycle, history or payment data.")}</p>`}
+         `)}${this.annualSimulator(c,d.annual)}</div>
+         ${tile(this.t("Versements","Payments"),"mdi:calendar-clock",html`
+           ${d.plan.payments?html`<section class="payment-summary">
            <h3>${this.t("Mon échéancier","My payment schedule")}</h3>
            ${definitions([
-             [this.t("Mensualités programmées (avant exceptions)","Scheduled instalments (before exceptions)"),`${d.plan.schedule.count} · ${precision(d.plan.scheduled_fixed_total,"€",l)}`],
+             ...(d.plan.schedule?[[this.t("Mensualités programmées (avant exceptions)","Scheduled instalments (before exceptions)"),`${d.plan.schedule.count} · ${precision(d.plan.scheduled_fixed_total,"€",l)}`]] as [string,string][]:[]),
              [this.t("Échéances écoulées","Past due dates"),String(d.plan.payments?.filter(p=>p.date<c.today).length??0)],
             [this.t("Présumé versé","Presumed paid"),precision(d.settlement.presumed_paid,"€",l)],
             ...(d.settlement.confirmed_paid==null?[]:[[this.t("Confirmé versé","Confirmed paid"),precision(d.settlement.confirmed_paid,"€",l)]] as [string,string][]),
             [this.t("Reste programmé","Remaining scheduled"),precision(d.settlement.future_planned,"€",l)],
-            [this.t("Prochain prélèvement","Next payment"),d.settlement.next_payment?civilDate(d.settlement.next_payment,l):"—"],
-            [this.t("Régularisation prévue","Expected settlement"),d.plan.schedule.balance_date?civilDate(d.plan.schedule.balance_date,l):missing(l)],
+            [this.t("Prochain prélèvement","Next payment"),d.settlement.next_payment?`${civilDate(d.settlement.next_payment,l)} · ${precision(d.next_amount,"€",l)}`:"—"],
+            [this.t("Régularisation prévue","Expected settlement"),d.plan.schedule?.balance_date?civilDate(d.plan.schedule.balance_date,l):missing(l)],
            ])}
            ${this.paymentProgress(d.settlement,l)}
            <p class="quiet">${this.t("Après la date locale d’échéance, le débit est présumé, sans preuve bancaire.",
              "After the local payment date, payment is presumed; this is not bank confirmation.")}</p></section>`:nothing}
           <details><summary>${this.t("Versements, hypothèses et couverture","Payments, assumptions and coverage")}</summary>
-          <p class="quiet">${this.t("La mensualité conseillée remplace les échéances restantes, sauf celles à conserver.",
-            "The suggested instalment replaces the remaining payments except those marked to keep.")}</p>
+          <p class="quiet">${this.t("Ajustement théorique des échéances restantes","Theoretical adjustment of remaining instalments")} · ${precision(d.settlement.replacement,"€",l)}</p>
            ${this.balance(d.settlement)}${forecast(d.billing,l)}
             ${d.settlement.unresolved_past?html`<p class="quiet">${this.t("Vérifiez les dates des paiements confirmés et les montants manquants.",
               "Check confirmed payment dates and missing amounts.")}</p>`:nothing}
@@ -967,30 +1117,10 @@ export class Panel extends LitElement {
                     today:this.t("Prévu aujourd’hui","Scheduled today"),check_date:this.t("Date à vérifier","Check date"),
                     unknown_amount:this.t("Montant à vérifier","Check amount"),
                   } as Record<string,string>)[d.settlement.payment_states?.[p.date]??""]??this.t("À venir","Upcoming"))}
-                   · ${precision(p.amount??d.plan.monthly,"€",l)}
+                   · ${precision(["skipped","deferred","refused"].includes(p.status)?null:p.amount??d.plan.monthly,"€",l)}
                    ${p.modified?chip(this.t("Modifié","Changed")):nothing}${p.keep?chip(this.t("Maintenu","Kept")):nothing}`]))}</details>`:nothing}
           </details>
-          ${d.settlement.cycle_not_linked?nothing:html`<details class="simulator"><summary class="button action">${this.t("Simuler une autre mensualité","Try another instalment")}</summary>
-          <form class="tools" @submit=${(e:SubmitEvent)=>{
-             e.preventDefault();
-             const monthly=String(new FormData(e.target as HTMLFormElement).get("trial")).replace(",",".");
-            this.simulate(c,monthly);
-          }}>
-            <label>${this.t("Ajuster (€)","Adjust (€)")}<input type="range" min="0" max=${Math.min(1_000_000,Math.max(300,(num(d.plan.monthly)??0)*2,(num(d.settlement.replacement)??0)*2))} step="1"
-              .value=${String(num(this.sim||d.plan.monthly)??0)} @input=${(e:Event)=>this.simulate(c,(e.target as HTMLInputElement).value,220)}></label>
-            <label>${this.t("Mensualité à simuler (€)","Trial monthly payment (€)")}
-              <input name="trial" type="number" min="0" max="1000000" step=".01" required .value=${this.sim} placeholder=${d.plan.monthly??""} @input=${(e:Event)=>{
-                window.clearTimeout(this.simTimer);this.sim=(e.target as HTMLInputElement).value;this.trialRequested=false;this.reads.drop("trial");
-              }}></label>
-            <button type="submit" class="action">${this.t("Simuler sans enregistrer","Simulate without saving")}</button>
-          </form>
-          <p class="quiet">${this.t("Le scénario remplace seulement les montants futurs non maintenus. Aucun versement ni réglage enregistré.",
-            "The trial replaces only future amounts not marked as kept. No payments or settings are written.")}</p>
-          ${this.trialRequested?wait(this.reads.read<{trial:Settlement;simulation_basis:string}>("trial"),l,v=>v.simulation_basis!==d.simulation_basis
-            ? html`<p role="status">${this.t("Le cycle a changé. Actualisez puis relancez la simulation.","The cycle changed. Refresh and run the simulation again.")}</p>` : html`
-            <h3>${this.t("Régularisation avec montant saisi","Balance with trial amount")}</h3>
-            <p class="secondary-value">${this.balanceText(v.trial)}</p>${this.balance(v.trial)}`):nothing}
-          </details>`}
+          ${manageLink(l,this.t("Modifier mon échéancier","Edit schedule"))}
         `)}
         ${tile(this.t("Budget mensuel","Monthly budget"),"mdi:wallet-outline",budget(d,l,undefined,this.prefs.indicators,c.zone),"forecast")}
       `)}
@@ -1051,8 +1181,24 @@ export class Panel extends LitElement {
     const contradiction=this.reads.read<Live>("live").data?.tariff.category_conflict;
     const consolidating=this.reads.read<{days:ReliabilityDay[]}>("reliable").data?.days.some(d=>d.pending);
     const history=c.history_status;
+    const report=this.reads.read<{days:ReliabilityDay[]}>("reliable");
+    const remote=this.reads.read<{remote:Remote|null}>("remote");
+    const live=this.reads.read<Live>("live");
+    const imports=c.imports?.some(j=>["failed","interrupted","partial"].includes(j.status)||j.issues);
+    const divergent=report.data?.days.some(r=>r.verification==="difference"||Object.values(r.differences).some(v=>v.concordance==="divergent"));
+    const main=c.sources.filter(s=>["energy","power"].includes(s.role));
+    const critical=main.length&&main.every(s=>s.status!=="available")&&c.mode==="local"||
+      c.mode==="enedis"&&!!remote.data?.remote?.error||history==="failed";
     const alerts=[
-      unavailable?`${this.t("Sources indisponibles ou à vérifier","Unavailable sources or sources to check")} : ${unavailable}`:null,
+      remote.data?.remote?.error?this.t("Passerelle indisponible : les imports peuvent être en retard. Vérifiez la connexion.","Gateway unavailable: imports may be delayed. Check the connection."):null,
+      imports?this.t("Import incomplet : vérifiez les journées concernées avant de comparer.","Incomplete import: check affected days before comparing."):null,
+      divergent?this.t("Écart de consommation : vérifiez les périmètres dans la comparaison des sources.","Consumption mismatch: check scopes in source comparisons."):null,
+      live.data&&live.data.tariff.price_eur_per_kwh==null?this.t("Tarif inconnu : les dépenses peuvent être partielles. Vérifiez le contrat.","Unknown rate: costs may be partial. Check your contract."):null,
+      report.data?.days.some(r=>r.day<c.today&&(!r.reference||r.verification==="partial"))?
+        this.t("Journées absentes ou partielles : cumuls incomplets. Consultez le calendrier.","Missing or partial days: incomplete totals. See the calendar."):null,
+      unavailable?`${unavailable} ${this.t("sources à vérifier : les cumuls peuvent être incomplets. Contrôlez les capteurs.",
+        "sources to review: totals may be incomplete. Check your sensors.")}`:null,
+      !c.recorder_ok&&c.mode!=="enedis"?this.t("Recorder indisponible : vérifiez la collecte de l’historique.","Recorder unavailable: check history collection."):null,
       history==="running"?this.t("Import Home Assistant en cours","Home Assistant import in progress"):
         c.history_attention?this.t("Historique Home Assistant à vérifier","Home Assistant history needs review"):
         history==="failed"||history==="paused"?this.historyState(history):null,
@@ -1084,8 +1230,16 @@ export class Panel extends LitElement {
           [this.t("Persistance (jours)","Persistence (days)"),c.thresholds.consecutive],
           ])}</details>`,"accent",manageLink(l));
       return html`<div class="section-stack">
-        ${alerts.length?html`<section class="callout" role="status"><b>${this.t("À vérifier","Needs attention")}</b>
-          <ul>${alerts.map(a=>html`<li>${a}</li>`)}</ul></section>`:nothing}
+        <section class="tile" role="status"><h2>${icon(critical?"mdi:alert-circle-outline":"mdi:shield-outline")}
+          ${critical?this.t("Dysfonctionnement important","Important issue"):alerts.length?this.t("Points à vérifier","Needs attention"):
+          report.state!=="ready"||live.state!=="ready"||c.mode!=="local"&&!remote.data?.remote?this.t("État à confirmer","Status unconfirmed"):
+          this.t("Fonctionnement normal","Normal operation")}</h2>
+          <p>${c.sources.length-unavailable}/${c.sources.length} ${this.t("sources disponibles","available sources")} ·
+            ${this.t("Dernière actualisation","Last update")} ${clock(live.data?.tariff.as_of,l,c.zone,true)}</p>
+          ${alerts.length?html`<ul>${alerts.map(a=>html`<li>${a}</li>`)}</ul>${manageLink(l)}`:nothing}
+          <a href="/config/integrations/integration/eleconomy">${this.t("Diagnostics Home Assistant","Home Assistant diagnostics")}</a>
+        </section>
+        ${this.provenance(c)}
         ${tile(this.t("Tarif actuel","Current tariff"),"mdi:cash-multiple",wait(this.reads.read<Live>("live"),l,v=>html`
           <strong>${labelOf(v.tariff.category,l)}</strong>${tariffEvidence(v.tariff,l)}`))}
          ${sources}${c.mode && c.mode!=="local"?this.remote(c):nothing}
@@ -1157,6 +1311,38 @@ export class Panel extends LitElement {
              `;})}
        `)}
      </div>`;
+  }
+  private provenance(c:Context){
+    const l=this.l,span=rangeFor(c.today,"month",this.calendarOffset);
+    const kinds:Record<string,string>={E:"Enedis",L:this.t("Local","Local"),M:this.t("Mixte","Mixed"),
+      P:labelOf("partial",l),"–":this.t("Absent","Missing"),I:this.t("Import ou autre","Import or other")};
+    const key=(r:Row)=>r.kwh==null?"–":r.kwh_status==="partial"||r.open?"P":r.enedis?"E":
+      r.origin==="mixed"?"M":["live","statistics","recorder","local"].includes(r.origin??"")?"L":"I";
+    return tile(this.t("Provenance","Origin"),"mdi:calendar-month-outline",html`
+      <div class="tools">${this.dateControls(this.calendarOffset,v=>{this.calendarOffset=v;this.calendarDay="";void this.fetchPage();},civilLabel(span,l,"month"))}</div>
+      ${wait(this.reads.read<CalendarMonth>("provenance"),l,month=>html`
+        <div class="origin-grid">${Array.from({length:7},(_,i)=>html`<small>${new Intl.DateTimeFormat(l,{weekday:"short",timeZone:"UTC"}).format(Date.UTC(2024,0,i+1))}</small>`)}
+          ${Array.from({length:(civil(span.start).getUTCDay()+6)%7},()=>html`<span></span>`)}
+          ${month.days.map(r=>html`<button data-kind=${key(r)} aria-pressed=${this.calendarDay===r.label} ?disabled=${r.label>c.today}
+            aria-label=${`${civilDate(r.label,l)} · ${kinds[key(r)]}`} @click=${()=>{this.calendarDay=r.label;void this.fetchPage();}}>
+            ${Number(r.label.slice(-2))} ${r.label>c.today?"":key(r)}</button>`)}</div>
+        <p class="quiet">${Object.entries(kinds).map(([k,name])=>`${k} : ${name}`).join(" · ")}</p>
+        ${this.calendarDay?wait(this.reads.read<CalendarDetail>("calendar_detail"),l,d=>html`
+          <h3>${civilDate(this.calendarDay,l)} · ${labelOf(d.row.origin,l)}</h3>${splitBill(d.row,l,undefined,true,c.zone)}
+          ${deviceRows(d.devices,c,l)}`):nothing}`)}`);
+  }
+  private configuration(c:Context){
+    const p=this.prefs;
+    return keyed(`${c.entry_id}/${this.prefUser}`,html`<eleconomy-options .hass=${this.hass} .context=${c} @refresh=${()=>void this.fetchPage(true)}>
+      ${tile(this.t("Personnalisation","Personalization"),"mdi:tune-variant",html`
+        <div class="tools">${this.select(this.t("Thème","Theme"),p.theme,[["auto","Home Assistant"],["light",this.t("Clair","Light")],["dark",this.t("Sombre","Dark")]],theme=>this.change({theme}))}
+          ${this.compareToggle()}${this.toggle("Animations",p.animations,animations=>this.change({animations}))}</div>
+        ${this.graphTools()}
+        <div class="tools"><button @click=${()=>{this.editOnArrival=true;this.navigate(tabPath("resume"));
+        }}>${this.t("Disposition de l’accueil","Home layout")}</button>
+        <button @click=${()=>{this.offset=this.deviceOffset=0;this.change({...sanitizePrefs(null),custom:undefined});}}>${this.t("Réinitialiser mes préférences","Reset my preferences")}</button></div>
+      `)}
+    </eleconomy-options>`);
   }
   private remote(c:Context) {
     const l=this.l, status=this.reads.read<{remote:Remote|null}>("remote");
@@ -1267,7 +1453,7 @@ export class Panel extends LitElement {
       interrupted:this.t("Interrompu · reprise possible","Interrupted · can resume"),
       cancelled:this.t("Annulé","Cancelled"), failed:this.t("Échec","Failed"),
     };
-    return (c.imports??[]).map(job=>html`<section class="callout" role="status">
+    return (c.imports??[]).filter(job=>this.active==="fiabilite"||job.status==="active").map(job=>html`<section class="callout" role="status">
       <strong>${job.reconstruction ? this.t("Reconstruction","Rebuilding history") : this.t("Import","Import")}
         · ${kinds[job.kind]}</strong>
       · ${status[job.status]??phases[job.phase]}
@@ -1293,7 +1479,13 @@ export class Panel extends LitElement {
     const context=this.reads.read<Context>("context");
     const tab=this.active;
     const live=this.reads.read<Live>("live").data;
-    return html`<main>
+    return html`<main data-theme=${this.prefs.theme} data-motion=${String(this.prefs.animations)}
+      @click=${(e:MouseEvent)=>{
+        const a=e.composedPath().find(node=>node instanceof HTMLAnchorElement) as HTMLAnchorElement|undefined;
+        if(!e.defaultPrevented&&a?.pathname.startsWith("/eleconomy/")&&!e.ctrlKey&&!e.metaKey&&!e.altKey&&!e.shiftKey){
+          e.preventDefault();this.navigate(a.pathname+a.search);
+        }
+      }}>
       <header class="hero">
         ${this.narrow?html`<button class="menu" aria-label="Home Assistant" @click=${()=>this.dispatchEvent(new CustomEvent("hass-toggle-menu",{bubbles:true,composed:true}))}>${icon("mdi:menu")}</button>`:nothing}
         <h1 class="brand" aria-label="Eleconomy"><img src="/eleconomy-assets/icon-transparent.svg" alt="" width="58" height="58">
@@ -1303,11 +1495,11 @@ export class Panel extends LitElement {
         <div class="refresh">${live?html`<small>${this.t("Dernière lecture","Last checked")} · ${clock(live.tariff.as_of,l,context.data?.zone??"UTC")}</small>`:nothing}
           <button aria-label=${this.t("Actualiser","Refresh")} title=${this.t("Actualiser","Refresh")} @click=${()=>void this.fetchPage(true)}>${icon("mdi:refresh")}</button></div>
       </header>
-      <nav aria-label="Eleconomy">${tabs.map((key,i)=>html`<a href=${tabPath(key)} aria-current=${key===tab?"page":"false"} @click=${(e:MouseEvent)=>this.goto(e,key)}>
-        ${icon(tabIcons[i])}<span>${tabsText(i,l)}</span></a>`)}</nav>
+      <nav aria-label="Eleconomy">${tabs.map((key,i)=>html`<a aria-label=${tabsText(i,l)} href=${tabPath(key)} aria-current=${key===tab?"page":"false"} @click=${(e:MouseEvent)=>this.goto(e,key)}>
+        ${icon(tabIcons[i])}<span>${tabsText(i,l)}</span><span class="short">${[tabsText(0,l),tabsText(1,l),this.t("Appareils","Devices"),"Budget",tabsText(4,l),this.t("Réglages","Settings")][i]}</span></a>`)}</nav>
         ${wait(context,l,c=>html`${this.importProgress(c)}
           ${tab==="resume"?this.summary(c):tab==="historique"?html`${this.history(c)}${this.fileImport(c)}`:
-          tab==="equipements"?this.equipment(c):tab==="contrat"?this.contract(c):this.reliability(c)}`)}
+          tab==="equipements"?this.equipment(c):tab==="contrat"?this.contract(c):tab==="configuration"?this.configuration(c):this.reliability(c)}`)}
     </main>`;
   }
   static styles = [common,analysisStyles,css`
@@ -1355,5 +1547,5 @@ export class Panel extends LitElement {
       nav a{font-size:.77rem;min-height:44px;padding-inline:5px;flex-direction:column;gap:2px}
     }
     @media(max-width:355px){.slot{grid-column:span 2}}
-  `];
+  `,design];
 }
