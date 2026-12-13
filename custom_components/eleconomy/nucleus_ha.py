@@ -1,6 +1,7 @@
 """HA storage and wire projections over the single nucleus reference."""
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import asdict, replace
 from datetime import date, timedelta
 from decimal import Decimal
@@ -22,6 +23,8 @@ from .nucleus.proofs import Group, Series, View, cell, coverage, duration, group
 from .nucleus.imports import Imports, recorder_report
 from .nucleus.store import Change, Store, dump
 from .nucleus.valuation import Tariffs, value
+
+_READ_ROWS = ContextVar("eleconomy_read_rows", default=None)
 
 class TransitionRequired(ValueError):
     """Do not open, repair or replace an older database."""
@@ -177,7 +180,11 @@ class HAStore(Store):
     @contextmanager
     def transaction(self, *, write=True):
         with self._tx(write) as db:
-            yield db
+            token = _READ_ROWS.set((db, {}) if not write else None)
+            try:
+                yield db
+            finally:
+                _READ_ROWS.reset(token)
 
     def _catalog(self, db):
         return catalog_from(db, self.zone)
@@ -425,7 +432,8 @@ class HAStore(Store):
 
     def maintain(self, now, *, published=None):
         era = self.era()
-        self.close(now, era=era)
+        if self.close(now, era=era) and published is not None:
+            published.append(str(day_at(now, self.zone)-timedelta(days=1)))
         self.purge(now, era=era, raw_hours=self.policy.raw_hours, half_days=self.policy.half_days)
 
     def reset_state(self):
@@ -827,10 +835,18 @@ class HAFinance(Finance):
         return out
 
     def day_row(self, db, catalog, scope, day, *, open_at=None, tariffs=None):
+        snapshot = _READ_ROWS.get()
+        rows = snapshot[1] if snapshot is not None and snapshot[0] is db else None
+        key = (catalog, scope, day, open_at)
+        if rows is not None and key in rows:
+            return rows[key].copy()
         tariffs = tariffs or Tariffs(catalog)
         report = self.store._report(db, _scope(scope), day, tariffs, open_at=open_at)
-        return self.project(report.view, report.cost, report.domain, day, scope, tariffs,
-                            open_at=open_at, local=report.local, local_cost=report.local_cost)
+        row = self.project(report.view, report.cost, report.domain, day, scope, tariffs,
+                           open_at=open_at, local=report.local, local_cost=report.local_cost)
+        if rows is not None and len(rows) < 1200:
+            rows[key] = row.copy()
+        return row
 
     @staticmethod
     def project(view, cost, domain, day, scope, tariffs, *, open_at=None, local=View(), local_cost=None):

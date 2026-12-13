@@ -538,28 +538,33 @@ def billing_cycle(catalog, plan, today):
     return {**result, "start": start.isoformat(), "end": end.isoformat(), "basis": "contract_anniversary"}
 
 
-def overview(finance, scope, today, plan, *, live=None, open_at=None, cycle_trace=None):
+def overview(finance, scope, today, plan, *, live=None, open_at=None, cycle_trace=None,
+             periods=("month", "year", "cycle")):
     first = today.replace(day=1)
     next_month = (first.replace(day=28) + ONE_DAY * 4).replace(day=1)
     year = today.replace(month=1, day=1)
     with finance.store.transaction(write=False) as db:
         catalog = catalog_from(db, finance.store.zone)
-        current = (finance.rows(db, catalog, scope, today, today+ONE_DAY)[0] if open_at is None else
-                   finance.day_row(db, catalog, scope, today, open_at=open_at))
+        reference = billing_cycle(catalog, plan, today)
+        need_today = ("month" in periods or "year" in periods or
+                      "cycle" in periods and reference.get("start", "9999") <= str(today) < reference.get("end", ""))
+        current = ((finance.rows(db, catalog, scope, today, today+ONE_DAY)[0] if open_at is None else
+                    finance.day_row(db, catalog, scope, today, open_at=open_at)) if need_today else None)
         observed_day = current if open_at is not None else None
         series_cache = {}
         month = predict(db, finance, catalog, scope, first, next_month, today,
-                        seasonal=False, current=observed_day, open_at=open_at, series_cache=series_cache)
+                        seasonal=False, current=observed_day, open_at=open_at,
+                        series_cache=series_cache) if "month" in periods else None
         annual = predict(db, finance, catalog, scope, year, year.replace(year=year.year+1), today,
-                         seasonal=True, current=observed_day, open_at=open_at, series_cache=series_cache)
-        reference = billing_cycle(catalog, plan, today)
+                         seasonal=True, current=observed_day, open_at=open_at,
+                         series_cache=series_cache) if "year" in periods else None
         cycle = next_cycle = None
-        if "start" in reference:
+        if "cycle" in periods and "start" in reference:
             start, end = date.fromisoformat(reference["start"]), date.fromisoformat(reference["end"])
             cycle = predict(db, finance, catalog, scope, start, end, today, seasonal=True,
                             current=observed_day if start <= today < end else None, open_at=open_at,
                             series_cache=series_cache, trace=cycle_trace)
-            if count := plan.get("next_count"):
+            if "year" in periods and (count := plan.get("next_count")):
                 next_cycle = {"count": count, "monthly": None}
                 if end == _anniversary(start, start.year + 1) and reference["confirmed"]:
                     next_end = _anniversary(end, end.year + 1)
@@ -574,13 +579,14 @@ def overview(finance, scope, today, plan, *, live=None, open_at=None, cycle_trac
         result = {"today": current, "month": month, "year": annual, "billing": cycle,
                   "cycle": reference, "next_cycle": next_cycle,
                   "settlement": settlement(cycle["total"] if cycle else None, plan, today, observed_cycle)}
-        actual = month["actual"]
+        actual = month["actual"] if month else {}
         if open_at is not None:
             result["observed"] = {"today": current, **{
-                key: period.pop("observed") for key, period in (("month", month), ("year", annual))
+                key: period.pop("observed") for key, period in (("month", month), ("year", annual)) if period
             }}
-            actual = result["observed"]["month"]
-        result["budget"] = budget_status(plan.get("budget"), actual, month["total"])
+            actual = result["observed"].get("month", {})
+        if month:
+            result["budget"] = budget_status(plan.get("budget"), actual, month["total"])
         if live is not None:
             result["live"] = catalog.live(*live)
         return result

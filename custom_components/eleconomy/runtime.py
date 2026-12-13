@@ -89,7 +89,11 @@ class Runtime:
         self.tempo_task = None
         self.automatic_rate = config.get("automatic_rate")
         self.rate_status = "manual" if not self.automatic_rate else "unavailable"
+        self.rate_publication = None
         self.rate_lock = asyncio.Lock()
+        self.ui_workers = asyncio.Semaphore(2)
+        self.ui_pending = 0
+        self.ui_generation = 0
         self.file_import = NucleusFile()
         self.file_lock = asyncio.Lock()
         self.finance_command = config.get("finance_command")
@@ -379,6 +383,7 @@ class Runtime:
                 self.invalid_since[entity] = at
                 self._recorder_generations[entity] = self.recorder_generation(entity) + 1
             self._enqueue(entity, Reading(at, None, invalidate=True))
+            self.notify("proof")
 
     def recorder_generation(self, entity):
         return self._recorder_generations.get(entity, 0)
@@ -521,6 +526,8 @@ class Runtime:
     def notify(self, kind, **metadata):
         if self.stopping.is_set():
             return
+        if kind in ("proof", "plan") or kind == "days" and not metadata.get("days"):
+            self.ui_generation += 1
         if kind != "live":
             self.hass.bus.async_fire(UPDATE_EVENT, {"entry_id": self.entry.entry_id, "kind": kind, **metadata})
         elif self.update_timer is None:
@@ -605,8 +612,9 @@ class Runtime:
                         self.rate_status = "unavailable"
                     else:
                         self.rate_status = "available" if accepted else "refused"
-                        if accepted:
-                            self.notify("live")
+                        if accepted and self.rate_publication != publication:
+                            self.rate_publication = publication
+                            self.notify("plan")
             if self.stopping.is_set() and not self.queue and not self.recorder_history_dirty:
                 return True
 
@@ -742,6 +750,7 @@ class Runtime:
             # Native send_result is synchronous to enqueue. All reads see
             # stopping while the executor commits, then a different reset token.
             self.maintenance_confirmation = None
+            self.ui_generation += 1
             self.hass.bus.async_fire(UPDATE_EVENT, {"entry_id": self.entry.entry_id, "kind": "cut"})
             self.factory_pending = operation == "factory"
             self.history_request = self.configured_history_request

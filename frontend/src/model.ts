@@ -133,7 +133,7 @@ export interface Contracts {
   next_color: [string,number] | null;
 }
 export interface Hass {
-  connection: {subscribeMessage?: <T>(callback:(event:T)=>void, message:object)=>Promise<()=>void>};
+  connection: {socket?:object; subscribeMessage?: <T>(callback:(event:T)=>void, message:object)=>Promise<()=>void>};
   connected?: boolean; language?: string; locale?: {language?: string};
   user?: {id: string; is_admin: boolean}; panels?: Record<string, unknown>;
   states?: Record<string, {attributes: {icon?: string; friendly_name?: string; unit_of_measurement?:string}}>;

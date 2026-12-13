@@ -1,7 +1,7 @@
 import {LitElement,html,css,nothing} from "lit";
 import {keyed} from "lit/directives/keyed.js";
 import {langOf,tr,labelOf} from "./model.ts";
-import type {Context,Dashboard,Hass} from "./model.ts";
+import type {Context,Decimal,Hass} from "./model.ts";
 import {common,icon,precision,tile} from "./views.ts";
 import fr from "../../custom_components/eleconomy/translations/fr.json";
 import en from "../../custom_components/eleconomy/translations/en.json";
@@ -55,10 +55,10 @@ function suggestions(fields:Field[]){
 // Use the very same state machine, selectors and server validation as Configure.
 // A draft is scoped to the current admin, entry and open dialog only.
 class Options extends LitElement {
-  static properties={hass:{},context:{},dashboard:{},flow:{state:true},busy:{state:true},message:{state:true},values:{state:true}};
+  static properties={hass:{},context:{},valuesSummary:{},flow:{state:true},busy:{state:true},message:{state:true},values:{state:true}};
   hass!:Hass;
   context!:Context;
-  dashboard?:Dashboard;
+  valuesSummary?:{monthly:Decimal;goal:Decimal};
   private flow?:Flow;
   private busy=false;
   private message="";
@@ -141,7 +141,7 @@ class Options extends LitElement {
       settingRow(ico,name??labels[key],hint,()=>void this.run(key),value,this.busy);
     const sources=(role:string)=>c.sources.filter(s=>s.role.split(":")[0]===role);
     const count=(role:string)=>String(sources(role).length);
-    const monthly=this.dashboard?.annual.current,goal=this.dashboard?.budget.goal;
+    const monthly=this.valuesSummary?.monthly,goal=this.valuesSummary?.goal;
     const f=this.flow, text=(this.labels.step as Record<string,Step>)[f?.step_id??""];
     const fields:Texts={...text?.data};
     for(const [key,section] of Object.entries(text?.sections??{})){

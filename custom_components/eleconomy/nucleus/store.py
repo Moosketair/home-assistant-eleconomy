@@ -2,7 +2,7 @@
 
 from collections import defaultdict
 from contextlib import contextmanager, nullcontext
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -347,9 +347,11 @@ class Store:
         if not row:
             return 0, View(), View(), None, ()
         raw = json.loads(row[1])
-        parts = [unpack(x, anchor) for x in raw[:4]]
-        return (row[0], View(*parts[:2]), View(*parts[2:]), Fraction(raw[4]) if raw[4] is not None else None,
-                unpack(raw[5], anchor))
+        view = View(unpack(raw[0], anchor), unpack(raw[1], anchor))
+        local = view if raw[:2] == raw[2:4] else View(
+            view.native if raw[0] == raw[2] else unpack(raw[2], anchor),
+            view.alternative if raw[1] == raw[3] else unpack(raw[3], anchor))
+        return row[0], view, local, Fraction(raw[4]) if raw[4] is not None else None, unpack(raw[5], anchor)
 
     def _apply(self, db, changes):
         by_day = defaultdict(list)
@@ -592,6 +594,8 @@ class Store:
             label = day_at(at, self.zone).isoformat()
             if label > self._get(db, "closed_before", ""):
                 self._set(db, "closed_before", label)
+                return True
+            return False
 
     def boundary_needed(self, at, series):
         with self._tx() as db:
@@ -663,10 +667,15 @@ class Store:
                        and view.support[-1][1] <= open_at)
         if open_at is not None and view.support and view.support[-1][1] > open_at:
             view, local, delta = View(), View(), None
-        return Report(view, value(view, tariffs, day=day, general=scope in ("grid", "site_load"), valued=scope != "site_load",
-                                  complete=closed and view.support == ((a, b),), provisional=provisional),
-                      revision, (a, b), closed, local,
-                      value(local, tariffs, valued=scope != "site_load") if local.native else None, delta)
+        cost = value(view, tariffs, day=day, general=scope in ("grid", "site_load"), valued=scope != "site_load",
+                     complete=closed and view.support == ((a, b),), provisional=provisional)
+        local_cost = None
+        if local.native:
+            # The same immutable proof has the same valued energy. The local
+            # comparison never has standing charges or a final period total.
+            local_cost = (replace(cost, subscription=None, subscription_complete=False, total=None)
+                          if local is view else value(local, tariffs, valued=scope != "site_load"))
+        return Report(view, cost, revision, (a, b), closed, local, local_cost, delta)
 
     def read(self, scope, day, *, open_at=None):
         with self._tx() as db:

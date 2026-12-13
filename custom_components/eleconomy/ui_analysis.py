@@ -13,7 +13,7 @@ from .engine.finance import days, known_spending, rounded, summarize
 from .engine.model import HALF, HOUR, bounds, day_at, instant
 from .engine.remote_sync import GATEWAYS
 from .engine.tariffs import ONE_DAY
-from .ui_data import _consumption_summary, _half_hours, _summary, _timeline_rows, chart_row, consumption_status
+from .ui_data import _consumption_summary, _half_hours, _summary, _timeline_rows, all_remote, chart_row, consumption_status
 
 TRUSTED_REMOTE = frozenset(GATEWAYS) | {f"{gateway}_curve" for gateway in GATEWAYS}
 
@@ -28,10 +28,12 @@ def _month(day, offset):
 
 
 def _rows(finance, db, catalog, scope, start, end, today, now):
-    rows = finance.rows(db, catalog, scope, start, end)
-    if start <= today < end:
-        rows[(today-start).days] = finance.day_row(db, catalog, scope, today, open_at=now)
-    return rows
+    if not start <= today < end:
+        return finance.rows(db, catalog, scope, start, end)
+    closed = finance.rows(db, catalog, scope, start, today) if start < today else []
+    following = today + ONE_DAY
+    return [*closed, finance.day_row(db, catalog, scope, today, open_at=now),
+            *(finance.rows(db, catalog, scope, following, end) if following < end else ())]
 
 
 def _delta(left, right):
@@ -144,6 +146,31 @@ def comparison(finance, scope, start, end, now, lag):
     with finance.store.transaction(write=False) as db:
         catalog = catalog_from(db, finance.store.zone)
         return _comparison(finance, db, catalog, scope, start, end, day_at(now, catalog.zone), now, lag)
+
+
+def home_observed(finance, scope, today, now, periods, compare=True):
+    """Only the requested actuals and their comparisons, on a single snapshot."""
+    end = today + ONE_DAY
+    spans = {"today": (today, end, "day"), "yesterday": (today-ONE_DAY, today, "day"),
+             "month": (today.replace(day=1), end, "month"), "year": (today.replace(month=1, day=1), end, "year")}
+    with finance.store.transaction(write=False) as db:
+        catalog = catalog_from(db, finance.store.zone)
+        output = {}
+        for key in periods:
+            start, stop, lag = spans[key]
+            rows = _rows(finance, db, catalog, scope, start, stop, today, now)
+            # The dashboard displays the plain open-day row and the exact
+            # period summaries (including the closed subtotal) for month/year.
+            if key == "today":
+                actual = rows[0]
+            elif key == "yesterday":
+                actual = chart_row({**rows[0], "kwh_status": consumption_status(rows[0])}, rows[0]["day"])
+            else:
+                actual = finance.period_summary(db, catalog, scope, rows, now=now)
+                actual["closed_total"] = finance.period_summary(db, catalog, scope, rows[:-1])["total"]
+            output[key] = {"row": actual, "comparison": (
+                _comparison(finance, db, catalog, scope, start, stop, today, now, lag) if compare else None)}
+        return output
 
 
 def _paired_rows(finance, db, catalog, scope, rows, target, lag, attested):
@@ -425,7 +452,24 @@ def calendar_month(finance, scope, start, now, equipment, budget_goal=None):
                 "budget_goal": budget, "budget_actual": summary["total"] if budget is not None else None}
 
 
-def calendar_detail(finance, scope, day, now, equipment):
+def provenance_month(finance, scope, start, now):
+    """Calendar markers only: omit all summaries, weather and comparisons."""
+    end = _month(start, 1)
+    if start.day != 1:
+        raise ValueError("Expected first day of a month")
+    store = finance.store
+    today = day_at(now, store.zone)
+    with store.transaction(write=False) as db:
+        catalog = catalog_from(db, store.zone)
+        stop = max(start, min(end, today + ONE_DAY))
+        observed = _rows(finance, db, catalog, scope, start, stop, today, now) if stop > start else ()
+        markers = [{"label": row["day"], "kwh": row["kwh"], "origin": row["origin"], "open": row.get("open", False),
+                    "kwh_status": consumption_status(row), "enedis": row.get("enedis") or all_remote([row])}
+                   for row in observed]
+        return {"days": markers + [{"label": str(day), "kwh": None} for day in days(stop, end)]}
+
+
+def calendar_detail(finance, scope, day, now, equipment, include_curve=True):
     store = finance.store
     today = day_at(now, store.zone)
     if day > today:
@@ -435,6 +479,8 @@ def calendar_detail(finance, scope, day, now, equipment):
         row = _rows(finance, db, catalog, scope, day, day+ONE_DAY, today, now)[0]
         devices = {asset: _rows(finance, db, catalog, asset, day, day+ONE_DAY, today, now)[0]
                    for asset in equipment}
+        if not include_curve:
+            return {"row": row, "devices": devices}
         return {"row": row, "devices": devices, "outdoor_c": store.temperature(db, day),
                 "bars": _half_hours(store, db, catalog, scope, day, now),
                 "curve": store.curve_view(db, catalog, day, scope)}

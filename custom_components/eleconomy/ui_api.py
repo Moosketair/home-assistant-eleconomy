@@ -1,5 +1,6 @@
 """Bounded UI adapter. The browser never supplies trusted financial results."""
 
+from asyncio import shield
 from dataclasses import asdict
 from functools import partial
 import sqlite3
@@ -20,15 +21,23 @@ from .recorder_port import power_samples
 from .runtime import UPDATE_EVENT
 from .sources import DOMAIN, reading, recorder_identity_since, state_kind
 from .ui_analysis import (background, calendar_detail, calendar_month, compare_series, comparison,
-                          equipment_report, export_csv)
-from .ui_data import annual_trial, current_terms, dashboard, device_period, reliability, simulation, timeline
+                          equipment_report, export_csv, home_observed, provenance_month)
+from .ui_data import (annual_trial, current_terms, dashboard, device_period, home_forecast, reliability, settings_values,
+                      simulation, timeline)
 from .ui_equipment import assets, equipment_graph as _equipment_graph
 
 VIEWS = ("context", "live", "instant", "assets", "power", "dashboard", "timeline", "equipment", "device", "annual_trial",
          "compare_series", "equipment_report",
          "reliability", "simulate", "comparison", "calendar", "calendar_detail", "background", "csv",
-         "remote_status", "remote_sync", "remote_index", "remote_contract", "rate_edit")
+         "remote_status", "remote_sync", "remote_index", "remote_contract", "rate_edit",
+         "home_observed", "home_forecast", "provenance", "settings")
 DATE = vol.All(str, vol.Match(r"^\d{4}-\d{2}-\d{2}$"))
+HOME_PERIOD = ("today", "yesterday", "month", "year")
+HEAVY_VIEWS = frozenset({
+    "dashboard", "live", "timeline", "equipment", "equipment_report", "device", "reliability", "annual_trial",
+    "simulate", "comparison", "compare_series", "calendar", "calendar_detail", "background", "csv",
+    "home_observed", "home_forecast", "provenance",
+})
 PARAMETERS = {
     "annual_trial": {"monthly", "count"},
     "compare_series": {"start", "end", "resolution", "lag", "reference"},
@@ -40,7 +49,15 @@ PARAMETERS = {
     "background": set(), "csv": {"start", "end", "language"},
     "remote_status": set(), "remote_sync": set(), "remote_index": set(), "remote_contract": set(),
     "rate_edit": {"rate_edit"},
+    "home_observed": {"periods"}, "home_forecast": {"forecasts"}, "provenance": {"day"}, "settings": set(),
 }
+
+class ReadBusy(Exception):
+    """Do not enqueue another expensive projection for a saturated entry."""
+
+
+class ReadInvalidated(Exception):
+    """An authority change overtook a submitted read."""
 
 
 def _safe_source(runtime, src):
@@ -80,7 +97,8 @@ def _live_power(runtime, source, now):
         point.value is None or point.value > runtime.store.policy.max_kw
     ):
         return None
-    return {"value": str(point.value * 1000), "unit": "W", "observed_at": at}
+    return {"value": str(point.value * 1000), "unit": "W", "observed_at": at,
+            "valid_until": at + runtime.store.policy.power_gap}
 
 
 def _context(runtime, now):
@@ -175,6 +193,11 @@ def _live_day(runtime, now, watts, period):
     vol.Optional("resolution"): vol.In(("half", "day", "month")),
     vol.Optional("asset"): vol.All(str, vol.Match(r"^equipment:[a-f0-9]{24}$")),
     vol.Optional("monthly"): vol.All(str, vol.Match(r"^\d{1,7}(\.\d{1,8})?$")),
+    vol.Optional("periods"): vol.All([vol.In(HOME_PERIOD)], vol.Length(min=1, max=4), vol.Unique()),
+    vol.Optional("compare"): bool,
+    vol.Optional("include_curve"): bool,
+    vol.Optional("share_only"): bool,
+    vol.Optional("forecasts"): vol.All([vol.In(("month", "year", "cycle"))], vol.Length(min=1, max=3), vol.Unique()),
 })
 @ws.async_response
 async def interface(hass, connection, msg):
@@ -182,7 +205,8 @@ async def interface(hass, connection, msg):
         connection.send_error(msg["id"], const.ERR_UNAUTHORIZED, "Administrator required")
         return
     view = msg["view"]
-    optional = {"focus"} if view == "equipment_report" else set()
+    optional = {"equipment_report":{"focus"}, "home_observed":{"compare"},
+                "calendar_detail":{"include_curve"}, "device":{"share_only"}}.get(view, set())
     if msg.keys() - ({"type", "id", "view", "entry_id"} | optional) != PARAMETERS[view]:
         connection.send_error(msg["id"], const.ERR_INVALID_FORMAT, "Invalid UI parameters")
         return
@@ -202,7 +226,42 @@ async def interface(hass, connection, msg):
     context = None
     graph = None
     recorder_fence = None
-    execute = hass.async_add_executor_job
+    generation = runtime.ui_generation
+
+    def authorized():
+        return (connection.user.is_admin and not runtime.stopping.is_set()
+                and getattr(entry, "runtime_data", None) is runtime and runtime.history_reset is reset)
+
+    async def execute(func, *args):
+        if view not in HEAVY_VIEWS:
+            return await hass.async_add_executor_job(func, *args)
+        if runtime.ui_pending >= 12:
+            raise ReadBusy
+        runtime.ui_pending += 1
+        submitted = False
+        try:
+            await runtime.ui_workers.acquire()
+            try:
+                if not authorized() or generation != runtime.ui_generation:
+                    raise ReadInvalidated
+                job = hass.async_add_executor_job(func, *args)
+            except BaseException:
+                runtime.ui_workers.release()
+                raise
+            submitted = True
+
+            def finished(future):
+                runtime.ui_workers.release()
+                runtime.ui_pending -= 1
+                if not future.cancelled():
+                    future.exception()  # the client may have disconnected during executor work
+
+            job.add_done_callback(finished)
+            return await shield(job)
+        finally:
+            if not submitted:
+                runtime.ui_pending -= 1
+
     try:
         if "start" in msg:
             start, end = date_value(msg["start"]), date_value(msg["end"])
@@ -225,6 +284,14 @@ async def interface(hass, connection, msg):
             result = _context(runtime, now)
             job = runtime.configured_history_request or {}
             result["imports"] = await execute(runtime.store.import_statuses, job.get("id"))
+        elif view == "settings":
+            result = settings_values(runtime.finance_plan)
+        elif view == "home_observed":
+            result = await execute(home_observed, runtime.finance, scope, today, now, msg["periods"], msg.get("compare", True))
+        elif view == "home_forecast":
+            result = await execute(home_forecast, runtime.finance, scope, today, runtime.finance_plan, now, msg["forecasts"])
+        elif view == "provenance":
+            result = await execute(provenance_month, runtime.finance, scope, day, now)
         elif view == "assets":
             result = {"assets": [asdict(asset) for asset in assets(runtime).values()]}
         elif view in ("live", "instant"):
@@ -277,7 +344,8 @@ async def interface(hass, connection, msg):
             if (not graph[0].get("disjoint") or graph[0].get("reference") != scope
                     or not separate_branches(top, nodes)):
                 top = []
-            result = await execute(device_period, runtime.finance, scope, asset, top, today, graph[1])
+            result = await execute(device_period, runtime.finance, scope, asset, top, today, graph[1],
+                                   msg.get("share_only", False))
             if current and current.kind == "power":
                 power = _live_power(runtime, current, now)
                 live = (await execute(_live, runtime, now, power["value"], runtime.active_period_status(now))
@@ -316,7 +384,8 @@ async def interface(hass, connection, msg):
             result = await execute(calendar_month, runtime.finance, scope, day, now, equipment,
                                    runtime.finance_plan.get("budget"))
         elif view == "calendar_detail":
-            result = await execute(calendar_detail, runtime.finance, scope, day, now, equipment)
+            result = await execute(calendar_detail, runtime.finance, scope, day, now, equipment,
+                                   msg.get("include_curve", True))
         elif view == "csv":
             result = await execute(export_csv, runtime.finance, scope, start, end, now, equipment,
                                    msg["language"] == "fr")
@@ -349,18 +418,24 @@ async def interface(hass, connection, msg):
             if len(msg["monthly"].partition(".")[2]) > 2:
                 raise ValueError
             result = await execute(simulation, runtime.finance, scope, today, runtime.finance_plan, msg["monthly"], now)
+    except ReadBusy:
+        connection.send_error(msg["id"], "eleconomy_busy", "Eleconomy reads are busy")
+        return
+    except ReadInvalidated:
+        connection.send_error(msg["id"], "eleconomy_changed", "Eleconomy read invalidated")
+        return
     except (ValueError, OverflowError):
         connection.send_error(msg["id"], const.ERR_INVALID_FORMAT, "Invalid or oversized UI query")
         return
     except (OSError, sqlite3.Error):
-        connection.send_error(msg["id"], const.ERR_UNKNOWN_ERROR, "Eleconomy storage unavailable")
+        connection.send_error(msg["id"], "eleconomy_storage", "Eleconomy storage unavailable")
         return
-    if (not connection.user.is_admin or runtime.stopping.is_set() or getattr(entry, "runtime_data", None) is not runtime
-            or runtime.history_reset is not reset):
+    if not authorized():
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
         return
-    if graph is not None and graph != _equipment_graph(runtime):
-        connection.send_error(msg["id"], const.ERR_UNKNOWN_ERROR, "Equipment sources changed during calculation")
+    if (view != "rate_edit" and generation != runtime.ui_generation
+            or graph is not None and graph != _equipment_graph(runtime)):
+        connection.send_error(msg["id"], "eleconomy_changed", "Eleconomy read invalidated")
         return
     if recorder_fence is not None and (not _safe_source(runtime, source)
                                       or recorder_identity_since(hass, source) != recorder_fence):

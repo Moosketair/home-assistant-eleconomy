@@ -202,6 +202,55 @@ test("overlapping card refreshes both receive the first context",async()=>{
   pending[0](context);
   assert.deepEqual(await Promise.all([first,second]),[context,context]);
 });
+
+test("a transient failure retains a dated value, never across a new period or revocation",async()=>{
+  const pending:{resolve:(value:unknown)=>void;reject:(error:object)=>void}[]=[];
+  const hass={connection:{socket:{}},user:{id:"a",is_admin:true},
+    callWS:()=>new Promise((resolve,reject)=>pending.push({resolve,reject}))} as Hass;
+  const client=new Reads(()=>{}), peer=new Reads(()=>{});
+  client.update(hass);peer.update(hass);
+  const first=ui("timeline",{entry_id:"test",period:1});
+  const initial=client.load("data",first);
+  pending[0].resolve({value:4});
+  await initial;
+  client.retain([]);
+  await client.load("data",first);
+  assert.equal(pending.length,1);
+  const failure=client.load("data",first,true);
+  assert.deepEqual(client.read("data").data,{value:4});
+  pending[1].reject({code:"eleconomy_storage"});
+  await failure;
+  assert.deepEqual(client.read("data").data,{value:4});
+  assert.ok(client.read("data").staleSince);
+  const other=client.load("data",ui("timeline",{entry_id:"test",period:2}));
+  assert.deepEqual(client.read("data"),{state:"loading"});
+  const forbidden=peer.load("settings",ui("settings",{entry_id:"test"}));
+  pending[3].reject({code:"unauthorized"});
+  await forbidden;
+  pending[2].resolve({value:8});
+  await other;
+  assert.deepEqual(client.read("data"),{state:"denied"});
+  const reconnected={...hass,connection:{socket:{}}};
+  client.update(reconnected);
+  assert.deepEqual(client.read("data"),{state:"loading"});
+});
+
+test("queued projections from a departed page are skipped and instant reads bypass the queue",async()=>{
+  const sent:{view:string;resolve:(value:unknown)=>void}[]=[];
+  const hass={connection:{},user:{id:"a",is_admin:true},
+    callWS:(params:{view:string})=>new Promise(resolve=>sent.push({view:params.view,resolve}))} as Hass;
+  const client=new Reads(()=>{});
+  client.update(hass);
+  const first=client.load("timeline",ui("timeline"));
+  const second=client.load("equipment",ui("equipment"));
+  const abandoned=client.load("forecast",ui("dashboard"));
+  client.drop("forecast");
+  const watts=client.load("power",ui("instant"));
+  assert.deepEqual(sent.map(x=>x.view),["timeline","equipment","instant"]);
+  for (const work of sent) work.resolve({});
+  assert.equal((await Promise.all([first,second,abandoned,watts]))[2],undefined);
+  assert.equal(sent.length,3);
+});
 test("editing a trial clears the in-flight answer before the debounced request",async()=>{
   const pending:((obj:unknown)=>void)[]=[];
   const client=new Reads(()=>{});

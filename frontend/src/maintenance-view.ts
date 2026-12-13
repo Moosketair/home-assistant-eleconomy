@@ -159,4 +159,4 @@ class MaintenanceView extends LitElement {
   `];
 }
 
-customElements.define("eleconomy-maintenance",MaintenanceView);
+if(!customElements.get("eleconomy-maintenance")) customElements.define("eleconomy-maintenance",MaintenanceView);

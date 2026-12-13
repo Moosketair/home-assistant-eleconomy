@@ -138,6 +138,11 @@ def dashboard(finance, scope, today, plan, now):
                                 if p["date"] == data["settlement"].get("next_payment")), None)
     data["plan"] = {k: v for k, v in plan.items() if k not in PLAN_METADATA}
     data["simulation_basis"] = _simulation_basis(today, plan, data["billing"])
+    _budget_levels(data, scope, today)
+    return data
+
+
+def _budget_levels(data, scope, today):
     current = data["budget"]
     actual = data["observed"]["month"]
     goal = current["goal"]
@@ -157,7 +162,18 @@ def dashboard(finance, scope, today, plan, now):
                        "under_provisional" if dated_level == "under" else dated_level),
                    monthly_exceeded=level(current["actual"], projection_goal) == "over",
                    projected_level=level(data["month"]["total"], projection_goal))
-    return data
+
+
+def home_forecast(finance, scope, today, plan, now, periods):
+    data = overview(finance, scope, today, plan, open_at=now, periods=periods)
+    if "month" in periods:
+        _budget_levels(data, scope, today)
+    return {key: data[key] for key in ("month", "year", "settlement", "budget", "observed") if key in data}
+
+
+def settings_values(plan):
+    """The same saved settings used by the dashboard, without a forecast."""
+    return {"monthly": plan.get("schedule", {}).get("amount", plan.get("monthly")), "goal": plan.get("budget")}
 
 
 def annual_scenario(data, plan, monthly=None, count=None):
@@ -316,11 +332,12 @@ def timeline(finance, scope, start, end, resolution, now=None):
     store = finance.store
     with store.transaction(write=False) as db:
         catalog = catalog_from(db, store.zone)
-        rows = finance.rows(db, catalog, scope, start, end)
-        if now is not None:
-            today = day_at(now, store.zone)
-            if end == today+ONE_DAY:
-                rows[-1] = finance.day_row(db, catalog, scope, today, open_at=now)
+        today = day_at(now, store.zone) if now is not None else None
+        if today is not None and end == today+ONE_DAY:
+            rows = finance.rows(db, catalog, scope, start, today) if start < today else []
+            rows.append(finance.day_row(db, catalog, scope, today, open_at=now))
+        else:
+            rows = finance.rows(db, catalog, scope, start, end)
         if resolution == "half":
             detail = _half_hours(store, db, catalog, scope, start, now)
             summary = _summary(finance, db, catalog, scope, rows, now)
@@ -371,19 +388,23 @@ def reliability(store, scope, start, end):
     return reports
 
 
-def device_period(finance, scope, asset, roots, today, bindings):
+def device_period(finance, scope, asset, roots, today, bindings, share_only=False):
     """Derive totals, chart and closed-day share from one WAL snapshot."""
     first = today.replace(day=1)
+    if share_only and (first >= today or asset not in roots):
+        return {"share_percent": None}
     with finance.store.transaction(write=False) as db:
         catalog = catalog_from(db, finance.store.zone)
-        rows = finance.rows(db, catalog, asset, first, today+ONE_DAY)
+        rows = finance.rows(db, catalog, asset, first, today if share_only else today+ONE_DAY)
         if first < today and asset in roots:
             site = finance.rows(db, catalog, scope, first, today)
-            peers = {key: rows[:-1] if key == asset else finance.rows(db, catalog, key, first, today)
+            peers = {key: (rows if share_only else rows[:-1]) if key == asset else finance.rows(db, catalog, key, first, today)
                      for key in roots}
             share = shares(site, peers, lambda r: r["epoch"] in bindings.get(r["scope"], [])).get(asset)
         else:
             share = None
+        if share_only:
+            return {"share_percent": share}
         data = _timeline_rows(rows, "day", lambda group: _summary(finance, db, catalog, asset, group))
     return {"today": data["bars"][-1], "month": data["summary"], "bars": data["bars"],
             "share_percent": share}

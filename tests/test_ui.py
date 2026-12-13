@@ -118,6 +118,47 @@ def test_device_history_and_share_are_one_snapshot(tmp_path, monkeypatch):
     assert (new["bars"][0]["kwh"],new["share_percent"]) == (Decimal("8"), Decimal("80"))
 
 
+def test_light_panel_views_share_the_qualified_financial_results(tmp_path):
+    from custom_components.eleconomy.ui_analysis import calendar_month, comparison, home_observed, provenance_month
+    from custom_components.eleconomy.ui_data import dashboard, home_forecast, settings_values
+
+    store = store_at(tmp_path / "light.sqlite")
+    store.initialize()
+    today = date(2026, 12, 13)
+    a, _ = bounds(today, store.zone)
+    dawn, _ = bounds(today - timedelta(days=365), store.zone)
+    epoch = configure(store, [Source("energy", "test", "test", "energy", "grid_import")], dawn)["energy"]
+    finance = Finance(store)
+    finance.apply({"id": "terms", "contract": {"effective": dawn, "regime": "hphc", "payload": {
+        "supplier": "Fixture", "monthly": "18.60", "prices": {"hp": ".26", "hc": ".14"}, "hc": "22:00-06:00",
+    }}})
+    yesterday = today - timedelta(days=1)
+    left, _ = bounds(yesterday, store.zone)
+    assert store.import_day(epoch, yesterday, "recorder", [Span(left, a, Decimal("16"))])
+    assert store.import_day(epoch, today, "recorder", [Span(a, a+HOUR, Decimal("1"))])
+    store.close(a, era=store.era())
+    now = a+HOUR
+    month = today.replace(day=1)
+    plan = {"budget": "120", "monthly": "85"}
+    full = dashboard(finance, "grid_import", today, plan, now)
+    light = home_observed(finance, "grid_import", today, now, ["today", "yesterday", "month", "year"])
+    assert {name: light[name]["row"] for name in ("today", "month", "year")} == full["observed"]
+    assert light["today"]["comparison"] == comparison(
+        finance, "grid_import", today, today+timedelta(days=1), now, "day")
+    forecasts = home_forecast(finance, "grid_import", today, plan, now, ["month", "year", "cycle"])
+    assert forecasts == {key: full[key] for key in forecasts}
+    narrow = home_forecast(finance, "grid_import", today, plan, now, ["cycle"])
+    assert narrow["settlement"] == full["settlement"] and narrow["month"] is None and narrow["year"] is None
+    assert settings_values(plan) == {"monthly": full["annual"]["current"], "goal": str(full["budget"]["goal"])}
+    original = calendar_month(finance, "grid_import", month, now, {})["days"]
+    markers = provenance_month(finance, "grid_import", month, now)["days"]
+    assert len(markers) == len(original)
+    for simple, row in zip(markers, original):
+        assert all(simple.get(key) == row.get(key) for key in ("label", "kwh", "origin"))
+        if row["label"] <= str(today):
+            assert simple["kwh_status"] == row["kwh_status"]
+
+
 if find_spec("homeassistant"):
     from aiohttp import ClientSession
     from homeassistant.auth.const import GROUP_ID_ADMIN, GROUP_ID_READ_ONLY, GROUP_ID_USER

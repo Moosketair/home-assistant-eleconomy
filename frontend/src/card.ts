@@ -1,9 +1,9 @@
 import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { styleMap } from "lit/directives/style-map.js";
-import { Reads, Polls, ui } from "./client.ts";
+import { Reads, Polls, invalidates, ui } from "./client.ts";
 import { addDays, civilLabel, clock, closedRange, labelOf, langOf, metricFor, observedRange, rangeFor, resolutionFor, safeColor, tabPath, tabs, tone, tr } from "./model.ts";
-import type { Context, Dashboard, Equipment, Hass, Live, Range, ReliabilityDay, Sample, Timeline } from "./model.ts";
+import type { Context, Dashboard, Equipment, Hass, Live, Range, ReliabilityDay, Row, Sample, Timeline } from "./model.ts";
 import { minuteOptions } from "./preferences.ts";
 import { cardBlocks, cardStyles, configOf, models, paletteKeys, presets } from "./card-config.ts";
 import type { CardBlock, CardConfig, Model } from "./card-config.ts";
@@ -40,7 +40,7 @@ export class Card extends LitElement {
   private config?: CardConfig;
   private reads = new Reads(() => this.requestUpdate());
   private poll = new Polls();
-  private viewport = true;
+  private viewport = false;
   private observer?: IntersectionObserver;
   private hadPanel = false;
   private get l(){return langOf(this.hass);}
@@ -50,6 +50,7 @@ export class Card extends LitElement {
     if (!config || typeof config !== "object") throw new Error("Invalid Eleconomy card configuration");
     const next = configOf(config);
     if (JSON.stringify(this.config) === JSON.stringify(next)) return;
+    this.reads.retain(["context"]);
     this.config = next;
     if (this.isConnected) { this.start(); void this.fetchAll(); }
   }
@@ -60,9 +61,11 @@ export class Card extends LitElement {
   }
   connectedCallback() {
     super.connectedCallback();
+    this.viewport = false;
     this.observer = new IntersectionObserver(([entry]) => {
       this.viewport = entry.isIntersecting;
       if (this.viewport) void this.fetchAll(true);
+      else this.reads.retain(["context"]);
     });
     this.observer.observe(this);
     this.reads.update(this.hass);
@@ -72,7 +75,7 @@ export class Card extends LitElement {
   disconnectedCallback() {
     this.poll.stop();
     this.observer?.disconnect();
-    this.reads.clear();
+    this.reads.update();
     super.disconnectedCallback();
   }
   protected willUpdate(changed: Map<PropertyKey,unknown>) {
@@ -94,14 +97,14 @@ export class Card extends LitElement {
     const n=this.config?.refresh??30;
     this.poll.start(n || 45,Math.max(n*4,120),() => void this.fetchLive(true),() => void this.fetchAll(true), change=>{
       const current=this.reads.read<Context>("context").data;
-      if (change.kind==="cut" && (!current || current.entry_id===change.entry_id)) {
-        this.reads.clear();
-        void this.fetchAll();
+      if (invalidates(change) && (!current || current.entry_id===change.entry_id)) {
+        this.reads.invalidate();
+        if(!document.hidden) void this.fetchAll();
         return;
       }
       if (current?.entry_id !== change.entry_id || !this.usable() || change.kind==="import") return;
       if (change.kind==="live") void this.fetchLive(true,false);
-      else void this.fetchAll(true,change.kind==="plan");
+      else { this.reads.forget(); void this.fetchAll(true,false); }
     },()=>this.requestUpdate());
     this.poll.sync(this.hass);
   }
@@ -111,11 +114,11 @@ export class Card extends LitElement {
   }
   private async fetchLive(refresh = false, curve = true) {
     const cfg=this.config;
-    if (!this.usable() || !cfg || !cfg.blocks.some(b=>b==="power"||b==="tariff"||b==="today")) return;
+    if (!this.usable() || !cfg || !cfg.blocks.some(b=>b==="power"||b==="tariff")) return;
     const ctx=this.reads.read<Context>("context").data;
     if (!ctx) return;
     const props={entry_id:ctx.entry_id};
-    void this.reads.load("live",ui("live",props),refresh);
+    void this.reads.load("live",ui("instant",props),refresh);
     if (curve&&cfg.blocks.includes("power")&&cfg.graph&&ctx.recorder_ok)
       void this.reads.load("power",ui("power",{...props,minutes:cfg.summary_period}),refresh);
   }
@@ -125,7 +128,9 @@ export class Card extends LitElement {
     const ctx=(await this.reads.load<Context>("context",ui("context"),refresh))??this.reads.read<Context>("context").data;
     if (!ctx || !this.usable() || cfg !== this.config) return;
     const entry_id=ctx.entry_id,today=ctx.today;
-    if (cfg.blocks.some(b=>["today","month","budget","forecast","settlement"].includes(b)))
+    if (cfg.blocks.includes("today"))
+      void this.reads.load("today",ui("home_observed",{entry_id,periods:["today"], compare:false}),refresh);
+    if (cfg.blocks.some(b=>["month","budget","forecast","settlement"].includes(b)))
       void this.reads.load("dashboard",ui("dashboard",{entry_id}),refresh);
     if (cfg.blocks.includes("history")) {
       const span=observedRange(rangeFor(today,cfg.period,-cfg.period_offset),today);
@@ -148,9 +153,7 @@ export class Card extends LitElement {
     const l=this.l;
     const [fr,en,ico]=blockNames[key];
     const money=(data:Dashboard)=>{
-      if(key==="today"||key==="month")return observedBill(
-        key==="today"?(this.reads.read<Live>("live").data?.today??data.observed.today):data.observed.month,
-        l,ctx.zone,key==="month",c.decimals);
+      if(key==="month")return observedBill(data.observed.month,l,ctx.zone,true,c.decimals);
       if(key==="budget")return budget(data,l,c.decimals,c.indicators,ctx.zone);
       if(key==="forecast")return forecast(data.month,l,c.decimals);
       if(data.settlement.cycle_not_linked)return unlinkedPayments(l);
@@ -182,6 +185,7 @@ export class Card extends LitElement {
       key==="comparison"?wait(this.reads.read<{days:ReliabilityDay[]}>("reliable"),l,x=>comparisonTable(x.days,ctx,l)):
       key==="historical_delta"?wait(this.reads.read<Comparison>("historical_delta"),l,x=>comparisonView(x,l,ctx.zone,c.indicators)):
       key==="background"?wait(this.reads.read<Background>("background"),l,x=>backgroundView(x,l)):
+      key==="today"?wait(this.reads.read<{today:{row:Row}}>("today"),l,x=>observedBill(x.today.row,l,ctx.zone,false,c.decimals)):
       wait(this.reads.read<Dashboard>("dashboard"),l,money);
     return tile(tr(l,fr,en),ico,body,key==="forecast"?"forecast":"",nothing,c.show_titles);
   }

@@ -58,6 +58,10 @@ export const common = css`
     mask:radial-gradient(closest-side,transparent 65%,black 66%);border:1px solid var(--divider-color,#888)}
   .source-line{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-top:8px;flex-wrap:wrap;overflow-wrap:anywhere}
   .section-stack{display:grid;gap:12px}.callout{border-inline-start:3px solid var(--econ-accent);padding:8px 12px;color:var(--secondary-text-color);font-size:.88em}
+  .read-stale{position:absolute;inset:auto 0 0 auto;z-index:1;pointer-events:none;padding:2px 6px;
+    background:var(--card-background-color,#fff);color:var(--secondary-text-color,#535f69);
+    border:1px solid var(--divider-color,#aaa);border-radius:8px;font-size:.72em}
+  .read-stale-anchor{position:relative;display:block;height:0}
   @media(prefers-reduced-motion:no-preference){button,.button{transition:background .12s ease}button:hover,.button:hover{background:color-mix(in srgb,var(--econ-accent) 10%,var(--card-background-color,#fff))}}
 `;
 
@@ -68,7 +72,9 @@ export const tabsText = (index: number, l: string) => [
 export const missing = (l: string) => tr(l,"Indisponible","Unavailable");
 
 export function wait<T>(data: Result<T>, l: string, render: (value: T) => unknown) {
-  if (data.state === "ready" && data.data) return render(data.data);
+  if (data.state === "ready" && data.data) return data.staleSince===undefined ? render(data.data) : html`
+    <span class="read-stale-anchor"><span class="read-stale" role="status">${tr(l,"Dernière valeur connue","Last known value")}
+      · ${new Intl.DateTimeFormat(l,{hour:"2-digit",minute:"2-digit"}).format(data.staleSince)}</span></span>${render(data.data)}`;
   return html`<p class="quiet" role="status">${({
     loading: tr(l,"Chargement…","Loading…"),
     denied: tr(l,"Accès non autorisé · administrateur Home Assistant requis.","Access denied · Home Assistant administrator required."),

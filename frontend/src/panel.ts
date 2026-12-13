@@ -2,7 +2,7 @@ import { LitElement, css, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
 import { keyed } from "lit/directives/keyed.js";
 import { elec, onomy } from "../tools/brand.mjs";
-import { Reads, Polls, ui } from "./client.ts";
+import { Reads, Polls, invalidates, ui } from "./client.ts";
 import { addDays, civilDate, civilLabel, clock, closedRange, fmt, labelDate, labelOf, langOf, num, observedRange, periods, powerText, rangeFor, readTab, tone, wallTime,
   resolutionFor, safeColor, safeIcon, tabIcons, tabPath, tabs, tr, validRange } from "./model.ts";
 import type { Context, Contract, Contracts, Dashboard, Device, Equipment, Hass, Live, Range, ReliabilityDay, Row, Sample, Settlement, Tab, Timeline, Unit } from "./model.ts";
@@ -107,6 +107,8 @@ export class Panel extends LitElement {
   private reads = new Reads(() => this.requestUpdate());
   private poll = new Polls();
   private detailsKey = "";
+  private pageGeneration = 0;
+  private contextKey = "";
   private importOpen = false;
   private importing = false;
   private importPreview?: ImportResult;
@@ -120,17 +122,18 @@ export class Panel extends LitElement {
     window.addEventListener("location-changed", this.onRoute);
     this.onRoute();
     this.poll.start(30,120,() => void this.fetchLive(true),() => void this.fetchPage(true),change=>{
-      if (change.kind==="cut" && (!this.context || this.context.entry_id===change.entry_id)) {
-        this.reads.clear();
-        this.resetDetails();
-        void this.fetchPage();
+      if (invalidates(change) && (!this.context || this.context.entry_id===change.entry_id)) {
+        this.reads.invalidate(change.kind==="plan"?["rate-edit"]:[]);
+        if(change.kind==="cut"||change.kind==="proof") this.resetDetails();
+        if(!document.hidden) void this.fetchPage();
         return;
       }
+      if(change.kind==="days") this.reads.forget();
       if (!this.visible() || this.context?.entry_id!==change.entry_id) return;
       if (change.kind==="live") void this.fetchLive(true,false);
       // Reliability also shows the import status from its own read, not only the context.
       else if (change.kind==="import" && this.active!=="fiabilite") void this.reads.load("context",ui("context"),true);
-      else if (this.active!=="contrat" || change.kind==="plan") void this.fetchPage(true,change.kind==="plan");
+      else if (this.active!=="contrat") void this.fetchPage(true,false);
     },()=>this.requestUpdate());
     this.poll.sync(this.hass);
     if (this.hass) { this.reads.update(this.hass); void this.fetchPage(); }
@@ -139,7 +142,7 @@ export class Panel extends LitElement {
     this.poll.stop();
     window.removeEventListener("popstate", this.onRoute);
     window.removeEventListener("location-changed", this.onRoute);
-    this.reads.clear();
+    this.reads.update();
     this.resetDetails();
     super.disconnectedCallback();
   }
@@ -179,7 +182,7 @@ export class Panel extends LitElement {
     if (active !== this.active) {
       this.scrollTop=0;
       this.active = active;
-      this.reads.clear();
+      this.reads.retain(["context"]);
       this.resetDetails();
     }
     if(active==="historique"&&url.searchParams.has("period")){
@@ -211,9 +214,9 @@ export class Panel extends LitElement {
   private async fetchLive(refresh = false, curve = true) {
     if (!this.visible() || !this.context) return;
     if (!(this.active === "contrat" || this.active === "fiabilite"
-      || (this.active === "resume" && this.prefs.summary.some(b => b === "power" || b === "tariff" || b === "today")))) return;
+      || (this.active === "resume" && this.prefs.summary.some(b => b === "power" || b === "tariff")))) return;
     const {entry_id} = this.context;
-    void this.reads.load("live",ui("live",{entry_id}),refresh);
+    void this.reads.load("live",ui("instant",{entry_id}),refresh);
     if (curve && this.active === "resume" && this.prefs.summary.includes("power") && this.context.recorder_ok)
       void this.reads.load("power",ui("power",{entry_id,minutes:this.prefs.power}),refresh);
   }
@@ -236,9 +239,14 @@ export class Panel extends LitElement {
   private async fetchPage(refresh = false, live = true) {
     if (!this.visible() || !this.hass?.user?.is_admin || this.hass.connected === false) return;
     const tab = this.active;
-    const context = (await this.reads.load<Context>("context",ui("context"),refresh)) ?? this.context;
-    if (!context || this.active !== tab || !this.visible()) return;
+    const generation=++this.pageGeneration;
+    const context = !refresh&&this.context || await this.reads.load<Context>("context",ui("context"),refresh) || this.context;
+    if (!context || this.pageGeneration!==generation || this.active !== tab || !this.visible()) return;
     const {today,entry_id} = context;
+    const identity=JSON.stringify([entry_id,today,context.zone,context.scope,context.mode,context.billing,
+      context.sources.map(s=>[s.role,s.entity,s.epoch,s.status==="suspended"||s.status==="reconfirm"])]);
+    if(this.contextKey&&identity!==this.contextKey) this.reads.invalidate(["context"]);
+    this.contextKey=identity;
     if (this.detailsKey && this.detailsKey !== entry_id) this.resetDetails();
     this.detailsKey = entry_id;
     const getTimeline = (key: string, range: Range, resolution: Timeline["resolution"]) =>
@@ -252,20 +260,29 @@ export class Panel extends LitElement {
     };
     if (tab === "resume") {
       const selection = this.prefs.summary;
-      if (selection.some(b => ["today","month","year","monthForecast","yearForecast","budget","settlement"].includes(b)))
-        void this.reads.load("dashboard",ui("dashboard",{entry_id}),refresh);
-      if (selection.includes("history") || selection.includes("yesterday"))
+      const periods=(["yesterday","month","year"] as const).filter(period=>selection.includes(period));
+      if(live) void this.fetchLive(refresh);
+      if(selection.includes("today")) void this.reads.load("observed-today",ui("home_observed",{entry_id,periods:["today"]}),refresh);
+      else this.reads.drop("observed-today");
+      if(periods.length) void this.reads.load("observed",ui("home_observed",{entry_id,periods}),refresh);
+      else this.reads.drop("observed");
+      if (selection.includes("history"))
         void getTimeline("last7",{start:addDays(today,-6),end:addDays(today,1)},"day");
-      if(selection.includes("history"))compare("last-ref",{start:addDays(today,-6),end:addDays(today,1)},"week","previous");
-      if(selection.includes("yesterday"))void this.reads.load("compare-yesterday",ui("comparison",{entry_id,start:addDays(today,-1),end:today,lag:"day"}),refresh);
+      else {this.reads.drop("last7");this.reads.drop("last-ref");}
       if (selection.includes("devices")) void this.reads.load("equipment",ui("equipment",{entry_id,...observedRange(rangeFor(today,"month"),today)}),refresh);
+      else this.reads.drop("equipment");
       if (selection.includes("background")) void this.reads.load("background",ui("background",{entry_id}),refresh);
-      for (const [key,lag] of [["today","day"],["month","month"],["year","year"]] as const)
-        if (selection.includes(key))
-          void this.reads.load(`compare-${key}`,ui("comparison",{entry_id,...observedRange(rangeFor(today,key==="today"?"day":key),today),lag}),refresh);
-      if (live) void this.fetchLive(refresh);
+      else this.reads.drop("background");
+      if(selection.includes("history"))compare("last-ref",{start:addDays(today,-6),end:addDays(today,1)},"week","previous");
+      const forecasts=[
+        ...(selection.includes("monthForecast")||selection.includes("budget")?["month"]:[]),
+        ...(selection.includes("yearForecast")?["year"]:[]),...(selection.includes("settlement")?["cycle"]:[]),
+      ];
+      if(forecasts.length) void this.reads.load("home-forecast",ui("home_forecast",{entry_id,forecasts}),refresh);
+      else this.reads.drop("home-forecast");
     } else if (tab === "historique") {
       if (this.calendarMode) {
+        this.reads.drop("history"); this.reads.drop("history-comparison");
         const month=rangeFor(today,"month",this.calendarOffset);
         void this.reads.load("calendar",ui("calendar",{entry_id,day:month.start}),refresh);
         if (this.calendarOffset===0) void this.reads.load("background",ui("background",{entry_id}),refresh);
@@ -273,6 +290,7 @@ export class Panel extends LitElement {
           void this.reads.load("calendar_detail",ui("calendar_detail",{entry_id,day:this.calendarDay}),refresh);
         return;
       }
+      this.reads.drop("calendar"); this.reads.drop("calendar_detail"); this.reads.drop("background");
       const span = this.range(context);
       if (validRange(span)) {
         const range = observedRange(span,today);
@@ -281,24 +299,28 @@ export class Panel extends LitElement {
           compare("history-comparison",range,this.prefs.period);
         }
       }
+      if(!validRange(span)||!validRange(observedRange(span,today))) {
+        this.reads.drop("history");this.reads.drop("history-comparison");
+      }
     } else if (tab === "equipements") {
       const span = this.equipmentRange(today);
       if (validRange(span)) void this.reads.load("equipment",ui("equipment_report",{entry_id,...span,
         lag:this.prefs.equipmentPeriod,resolution:resolutionFor(this.prefs.equipmentPeriod,span),detail:this.detail??""}),refresh);
-      if (this.detail?.startsWith("equipment:")) void this.reads.load("device",ui("device",{entry_id,asset:this.detail}),refresh);
+      if (this.detail?.startsWith("equipment:")) void this.reads.load("device",ui("device",{entry_id,asset:this.detail,share_only:true}),refresh);
+      else this.reads.drop("device");
       if (this.archivedScope && validRange(span,31)) void this.reads.load("archived",{
         type:"eleconomy/finance",view:"history",entry_id,scope:this.archivedScope,...span,
       },refresh);
     } else if (tab === "configuration") {
-      void this.reads.load("settings-summary",ui("dashboard",{entry_id}),refresh);
+      void this.reads.load("settings-summary",ui("settings",{entry_id}),refresh);
     } else if (tab === "contrat") {
       void this.reads.load("dashboard",ui("dashboard",{entry_id}),refresh);
       void this.reads.load("contracts",{type:"eleconomy/finance",view:"contracts",entry_id},refresh);
       if (context.mode!=="local") void this.reads.load("remote",ui("remote_status",{entry_id}),refresh);
       if (live) void this.fetchLive(refresh);
     } else if(tab==="fiabilite") {
-      void this.reads.load("provenance",ui("calendar",{entry_id,day:rangeFor(today,"month",this.calendarOffset).start}),refresh);
-      if(this.calendarDay)void this.reads.load("calendar_detail",ui("calendar_detail",{entry_id,day:this.calendarDay}),refresh);
+       void this.reads.load("provenance",ui("provenance",{entry_id,day:rangeFor(today,"month",this.calendarOffset).start}),refresh);
+       if(this.calendarDay)void this.reads.load("calendar_detail",ui("calendar_detail",{entry_id,day:this.calendarDay,include_curve:false}),refresh);
       const span = this.reliabilityRange(today);
       if (validRange(span,31)) void this.reads.load("reliable",ui("reliability",{entry_id,...span}),refresh);
       if (live) void this.fetchLive(refresh);
@@ -351,7 +373,7 @@ export class Panel extends LitElement {
     const l = this.l;
     const [fr,en,ico] = blockTitles[b];
     const title = this.t(fr,en);
-    const d = this.reads.read<Dashboard>("dashboard");
+    const d = this.reads.read<Dashboard>("home-forecast");
     const live = this.reads.read<Live>("live");
     const accent = ({power:"accent",today:"accent",month:"blue",tariff:"yellow",
       monthForecast:"forecast",yearForecast:"forecast"} as Partial<Record<Block,string>>)[b] ?? "";
@@ -367,8 +389,10 @@ export class Panel extends LitElement {
     else if (b === "today" || b === "month" || b === "year" || b==="yesterday"){
       const period=b==="today"||b==="yesterday"?"day":b;
       const href=`${tabPath("historique")}?period=${period}${b==="yesterday"?"&previous=1":""}`;
-      const render=(r:Row)=>metric(title,ico,r,this.reads.read<Comparison>(`compare-${b}`).data,c,l,"€",true,false,href);
-      return b==="yesterday"?wait(this.reads.read<Timeline>("last7"),l,v=>render(v.bars.at(-2)??{})):wait(d,l,v=>render(v.observed[b]));
+      return wait(this.reads.read<Partial<Record<typeof b,{row:Row;comparison:Comparison}>>>(b==="today"?"observed-today":"observed"),l,v=>{
+        const period=v[b];
+        return metric(title,ico,period?.row??{},period?.comparison,c,l,"€",true,false,href);
+      });
     }
     else if (b === "history") body = html`<div class="tools">${this.units()}${this.compareToggle()}</div>
       ${wait(this.reads.read<Timeline>("last7"),l,v => this.timeline(v,"last-ref"))}`;
@@ -1042,7 +1066,7 @@ export class Panel extends LitElement {
       this.tariffDraft=undefined;
       this.tariffFeedback=this.t("Enregistrement…","Saving…");
       const saved=await this.reads.load("rate-edit",ui("rate_edit",{entry_id:c.entry_id,rate_edit:message}),true);
-      if (this.active!=="contrat" || this.tariffDialog!==form || this.context?.entry_id!==c.entry_id) return;
+      if (this.active!=="contrat" || this.tariffDialog!==form || this.detailsKey!==c.entry_id || !this.hass?.user?.is_admin) return;
       if (saved) {
         this.tariffDialog=undefined;
         this.moreContracts=[];this.contractCursor=undefined;
@@ -1370,7 +1394,7 @@ export class Panel extends LitElement {
   private configuration(c:Context){
     const p=this.prefs;
     return keyed(`${c.entry_id}/${this.prefUser}`,html`<eleconomy-options .hass=${this.hass} .context=${c}
-      .dashboard=${this.reads.read<Dashboard>("settings-summary").data} @refresh=${()=>void this.fetchPage(true)}>
+      .valuesSummary=${this.reads.read("settings-summary").data} @refresh=${()=>void this.fetchPage(true)}>
       <eleconomy-entity-settings .hass=${this.hass} .context=${c}></eleconomy-entity-settings>
       ${tile(this.t("Personnalisation","Personalization"),"mdi:tune-variant",html`
         <div class="tools">${this.select(this.t("Thème","Theme"),p.theme,[["auto","Home Assistant"],["light",this.t("Clair","Light")],["dark",this.t("Sombre","Dark")]],theme=>this.change({theme}))}
@@ -1538,10 +1562,27 @@ export class Panel extends LitElement {
       </header>
       <nav aria-label="Eleconomy">${tabs.map((key,i)=>html`<a aria-label=${tabsText(i,l)} href=${tabPath(key)} aria-current=${key===tab?"page":"false"} @click=${(e:MouseEvent)=>this.goto(e,key)}>
         ${icon(tabIcons[i])}<span>${tabsText(i,l)}</span><span class="short">${[tabsText(0,l),tabsText(1,l),this.t("Appareils","Devices"),"Budget",tabsText(4,l),this.t("Réglages","Settings")][i]}</span></a>`)}</nav>
-        ${wait(context,l,c=>html`${this.importProgress(c)}
-          ${tab==="resume"?this.summary(c):tab==="historique"?html`${this.history(c)}${this.fileImport(c)}`:
-          tab==="equipements"?this.equipment(c):tab==="contrat"?this.contract(c):tab==="configuration"?this.configuration(c):this.reliability(c)}`)}
+        ${context.data ? html`${this.importProgress(context.data)}
+          ${this.renderPage(tab,context.data)}` : this.pageShell(tab,context)}
     </main>`;
+  }
+  private renderPage(tab:Tab,c:Context) {
+    return html`
+          ${tab==="resume"?this.summary(c):tab==="historique"?html`${this.history(c)}${this.fileImport(c)}`:
+          tab==="equipements"?this.equipment(c):tab==="contrat"?this.contract(c):tab==="configuration"?this.configuration(c):this.reliability(c)}`;
+  }
+  private pageShell(tab:Tab,context:import("./client.ts").Result<Context>) {
+    if(tab==="resume"&&context.state==="loading"){
+      const {spans,stacked}=homeLayout(this.prefs);
+      return html`<div class="tiles ${stacked?"stacked":""}" aria-busy="true">${this.prefs.summary.map((block,i)=>{
+        const [fr,en,ico]=blockTitles[block];
+        return html`<div class="slot ${block}" style="--span:${spans[i]}">${tile(this.t(fr,en),ico,
+          wait(context,this.l,()=>nothing))}</div>`;
+      })}</div>`;
+    }
+    return html`<section class="tile page-shell" aria-label=${tabsText(tabs.indexOf(tab),this.l)}>
+      <h2>${tabsText(tabs.indexOf(tab),this.l)}</h2>${wait(context,this.l,()=>nothing)}
+    </section>`;
   }
   static styles = [common,analysisStyles,css`
     .import-row{display:grid;grid-template-columns:minmax(0,1.1fr) minmax(0,1fr) minmax(0,1.5fr);align-items:baseline;

@@ -1,6 +1,6 @@
 import { LitElement, html, nothing } from "lit";
 import { repeat } from "lit/directives/repeat.js";
-import { Polls, Reads, ui } from "./client.ts";
+import { Polls, Reads, invalidates, ui } from "./client.ts";
 import type { Change } from "./client.ts";
 import { assetLabel } from "./entity-settings.ts";
 import type { AssetChoice } from "./entity-settings.ts";
@@ -36,7 +36,7 @@ export class LovelaceCard extends LitElement {
   private config?: CardOptions;
   private readonly reads = new Reads(()=>this.requestUpdate());
   private readonly polls = new Polls();
-  private visible = true;
+  private visible = false;
   private hadPanel = false;
   private observed?: IntersectionObserver;
   private lastRefresh = 0;
@@ -58,7 +58,7 @@ export class LovelaceCard extends LitElement {
     const config = optionsFor(this.kind,raw??{});
     if (JSON.stringify(config)===JSON.stringify(this.config)) return;
     if (this.config && this.config.entry_id!==config.entry_id) this.reads.clear();
-    else if (this.config && this.config.asset!==config.asset) this.reads.drop("equipment");
+    else this.reads.retain(["context"]);
     this.cancelActions();
     this.lastRefresh=0;
     this.config = config;
@@ -73,10 +73,11 @@ export class LovelaceCard extends LitElement {
   }
   connectedCallback() {
     super.connectedCallback();
-    this.visible = true;
+    this.visible = false;
     this.observed = new IntersectionObserver(([entry])=>{
       this.visible = entry.isIntersecting;
       if (this.visible) void this.refresh(performance.now()-this.lastRefresh>90_000);
+      else this.reads.retain(["context"]);
     });
     this.observed.observe(this);
     this.reads.update(this.hass);
@@ -128,13 +129,13 @@ export class LovelaceCard extends LitElement {
   }
   private changed(change: Change) {
     const context=this.reads.read<Context>("context").data;
-    if (change.kind==="cut" && (!context || context.entry_id===change.entry_id)) {
-      this.reads.clear();
-      void this.refresh();
+    if (invalidates(change) && (!context || context.entry_id===change.entry_id)) {
+      this.reads.invalidate();
+      if(!document.hidden) void this.refresh();
       return;
     }
     if (context && context.entry_id!==change.entry_id || !this.usable) return;
-    if (change.kind==="plan" || change.kind==="days" && this.kind!=="live") void this.refresh(true);
+    if (change.kind==="days" && this.kind!=="live") { this.reads.forget(); void this.refresh(true); }
     else if (change.kind==="live" && this.kind==="live") void this.refreshLive(true,false);
   }
   private async refreshLive(force: boolean, curve: boolean) {

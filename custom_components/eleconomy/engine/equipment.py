@@ -121,7 +121,8 @@ def analysis(finance, scope, start, end, graph, *, attested_epochs=None, with_sh
     graph_nodes = graph.get("devices", {})
     with finance.store.transaction(write=False) as db:
         catalog = catalog_from(db, finance.store.zone)
-        main = finance.rows(db, catalog, scope, start, end) if with_reference else []
+        can_attribute = with_reference and graph.get("disjoint") and graph.get("reference") == scope
+        main = finance.rows(db, catalog, scope, start, end) if can_attribute else []
         assets = {node: finance.rows(db, catalog, node, start, end) for node in graph_nodes}
         summaries = {node: finance.period_summary(db, catalog, node, series) for node, series in assets.items()}
         result = _attribution(graph, scope, main, assets, summaries, attested_epochs, with_shares)
