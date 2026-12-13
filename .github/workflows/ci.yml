@@ -151,8 +151,10 @@ jobs:
                    if case.get("name", "").startswith(("test_real_browser", "test_browser_tariff_variants[",
                        "test_remote_modes_secure_ws_and_disconnect", "test_history_import_acl_http_curve_and_browser",
                        "test_native_onboarding_browser[", "test_beta3_season_panel[", "test_beta3_r1_mixed_reliability_panel"))]
-          assert len(cases) == 13 and all(not len(case) for case in cases), \
-              "The thirteen browser cases must all execute successfully"
+          assert len(cases) == 14 and all(not len(case) for case in cases), \
+              "The fourteen browser cases must all execute successfully"
+          assert any(case.get("name") == "test_browser_tariff_variants[partial-prefix]" for case in cases), \
+              "The partial-prefix Chromium witness must execute successfully"
           assert any(case.get("name") == "test_beta5_publish_live_notifications_and_browser" and not len(case)
                        for case in ElementTree.parse(sys.argv[1]).iter("testcase")), \
                 "The additional beta.5 event-driven Chromium witness must pass"
