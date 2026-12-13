@@ -15,6 +15,14 @@ Le panneau local propose Accueil, Historique, Équipements, Contrat et budget, F
 
 En bêta 3, **Fiabilité → Couverture et provenance** sépare la source, la méthode et la vérification journalière. Les intervalles statistiques disponibles ne garantissent pas la couverture d’un compteur en direct. **Fiabilité → Actualiser** relit également l’état du dernier [import Home Assistant](HISTORY.md).
 
+### Finitions 5.1.C.R
+
+Sur l’Accueil, **Auto** utilise les largeurs standard disponibles sur la ligne. Choisir une largeur explicite la réserve sur PC. Une ligne peut rester incomplète si les cartes ne tiennent pas ensemble : leur ordre reste celui de la navigation au clavier.
+
+Dans **Historique** et **Équipements**, les boutons **Jour**, **Semaine**, **Mois** et **Année** changent la période. **Personnalisée** donne accès aux dates ; le cycle de facturation reste accessible dans l’Historique lorsqu’il est défini. Dans les graphiques denses, l’axe indique l’unité. Sélectionnez une barre pour le détail ; « < 0,001 » signale une quantité positive inférieure au seuil affiché.
+
+Dans **Équipements**, le volet **Filtres** indique les restrictions actives même fermé. Dans **Fiabilité**, les lettres du calendrier reprennent la légende : **L** est une mesure locale, pas une alerte. Les actions des alertes ouvrent le détail ou la page utile. Dans **Configuration**, les lignes indiquent les valeurs disponibles et ouvrent les mêmes formulaires Home Assistant. Les groupes et sous-compteurs figurent dans le formulaire du contrat.
+
 ## Carte Lovelace
 
 Dans le sélecteur de cartes, ajoutez **Eleconomy**, puis choisissez un préréglage : Consommation, Dépenses et budget, Tarif actuel, Équipements, Historique ou Fiabilité. Ces six modèles appartiennent à `custom:eleconomy-card` ; ils n’exigent pas de seconde installation. Rechargez la page Home Assistant si le sélecteur était déjà ouvert et ne propose pas encore la carte. Les données détaillées et les opérations sensibles restent soumises aux permissions administrateur.

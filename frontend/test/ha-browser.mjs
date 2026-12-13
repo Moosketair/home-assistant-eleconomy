@@ -148,14 +148,14 @@ try {
   assert.ok(await panel.locator(".slot.today .variation").count()<=1);
   await screenshot(page,"04-resume-comparaisons");
   await panel.locator("nav a[href='/eleconomy/historique']").click();
-  await panel.locator("label").filter({hasText:/^(Période|Period)/}).locator("select").first().selectOption("day");
+  const period=key=>panel.locator(`.periods [data-period="${key}"]`);
+  await period("day").click();
   await panel.getByText("Total TTC provisoire",{exact:true}).waitFor();
 
   started=performance.now();
   await panel.locator("nav a[href='/eleconomy/historique']").click();
   await panelReady(page,"historique");
-  const period=panel.locator("label").filter({hasText:/^(Période|Period)/}).locator("select").first();
-  await period.selectOption("month");
+  await period("month").click();
   await panel.getByRole("button",{name:/^Période précédente$|^Previous period$/}).click();
   await panel.locator("eleconomy-bars .stack").first().waitFor();
   await panel.getByText("Présentation du graphique",{exact:true}).click();
@@ -168,7 +168,7 @@ try {
   assert.match(await panel.locator("eleconomy-bars .detail").textContent(),/kWh/);
   metrics.historyNavigationAndInteractionsMs=Math.round(performance.now()-started);
   await screenshot(page,"02-historique");
-  await period.selectOption("day");
+  await period("day").click();
   await panel.locator("eleconomy-bars .column").nth(47).waitFor();
   let halfWidth=await panel.locator("eleconomy-bars .scroll").evaluate(el=>({width:el.clientWidth,scroll:el.scrollWidth}));
   assert.ok(halfWidth.scroll>halfWidth.width);
@@ -180,15 +180,15 @@ try {
     const a=boxes[i-1],b=boxes[i];
     assert.ok(a[1]<=b[0]+1 || a[3]<=b[2] || b[3]<=a[2],"Adjacent displayed labels overlap");
   }
-  await period.selectOption("month");
+  await period("month").click();
   await page.reload();
   await panelReady(page,"historique");
-  assert.equal(await period.inputValue(),"month");
+  assert.equal(await period("month").getAttribute("aria-pressed"),"true");
   assert.equal(await panel.getByRole("button",{name:"kWh",exact:true}).getAttribute("aria-pressed"),"true");
   const bare = await ws(page,{type:"eleconomy/ui",view:"timeline",start:dateOffset(-400),end:dateOffset(-399),resolution:"day"});
   assert.equal(bare.bars[0].kwh_status,"complete");
   assert.equal(bare.bars[0].total,null);
-  await period.selectOption("custom");
+  await period("custom").click();
   await panel.locator("input[name=start]").fill(dateOffset(-400));
   await panel.locator("input[name=end]").fill(dateOffset(-399));
   await panel.getByRole("button",{name:/^Appliquer$|^Apply$/}).click();
@@ -239,8 +239,7 @@ try {
   await panel.locator("input[type=color]").fill("#ba7622");
   const colored=panel.locator(".device").filter({hasText:"Étiquette démo"}).locator(".meter i");
   assert.equal(await colored.evaluate(el=>getComputedStyle(el).backgroundColor),"rgb(186, 118, 34)");
-  const equipmentPeriod=panel.locator("label").filter({hasText:/^(Période|Period)/}).locator("select").first();
-  await equipmentPeriod.selectOption("day");
+  await period("day").click();
   const previous=panel.getByRole("button",{name:/Période précédente|Previous period/});
   await previous.click();
   await previous.click();

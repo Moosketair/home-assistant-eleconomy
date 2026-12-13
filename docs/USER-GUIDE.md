@@ -22,6 +22,8 @@
 
 Open Home to customize cards and follow expenses. Select a spending card to see History. Hover or tap an arrow for the exact comparison dates. The title checkmark refers only to the origin of the entire consumption period, never to a certified cost. Device costs exclude the standing charge. The annual simulator uses the qualified next year projection or the indicated calendar year, independently of remaining instalments. It never changes your schedule. Presentation preferences are stored per user in this browser.
 
+**Auto** fits Home cards into available space using standard widths without reordering them. Select **Day**, **Week**, **Month** or **Year** directly in History and Devices, or use **Custom** for specific dates. History also offers the billing cycle when configured. Dense charts show the unit on the axis. In Devices, expand **Filters** for availability and groups. In Reliability, **L** means a local reading, not a warning. Settings rows open the existing Home Assistant forms; groups and submeters are part of the contract form.
+
 | Quantity | What it means |
 |---|---|
 | Active power (W / kW) | Rate of use at a given moment; 1 kW = 1,000 W. VA is apparent power, not a measure of active power. |

@@ -8,6 +8,30 @@ export const available = [...blocks,"monthForecast","yearForecast","budget","sou
 export type Block = typeof available[number];
 export const sizes = (key:Block) => key==="history" ? [8,6,12] : ["power","tariff","sources"].includes(key)
   ? [6,4,8,12] : ["devices","settlement"].includes(key) ? [4,6,8,12] : [3,4,6,12];
+
+// Keep explicit widths and reading order. Expand automatic cards only within
+// their current row, using the same presets as the layout editor.
+export function homeLayout({summary,widths}:Pick<Preferences,"summary"|"widths">) {
+  const spans=summary.map(b=>widths[b]??sizes(b)[0]);
+  let stacked=false;
+  for(let i=0;i<spans.length;){
+    if(summary[i]==="history"&&summary[i+1]==="devices"&&summary[i+2]==="settlement"&&
+       spans[i]+spans[i+1]===12&&spans[i+1]===spans[i+2]){
+      stacked=true;i+=3;continue;
+    }
+    let remaining=12;
+    const start=i;
+    while(i<spans.length&&spans[i]<=remaining)remaining-=spans[i++];
+    for(let j=i-1;j>=start&&remaining;j--){
+      const b=summary[j];
+      if(widths[b])continue;
+      const next=Math.max(...sizes(b).filter(n=>n<=spans[j]+remaining));
+      remaining-=next-spans[j];
+      spans[j]=next;
+    }
+  }
+  return {spans,stacked};
+}
 export const minuteOptions = [15,30,60,180,360,1440];
 export interface Preferences {
   period: Period; unit: Unit; labels: Labels; orientation: Orientation;

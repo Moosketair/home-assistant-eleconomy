@@ -54,7 +54,19 @@ export async function gallery(page,url,dir) {
           await panel.locator(".slot.history .stack").first().waitFor();
           await panel.locator(".slot.devices .device").first().waitFor();
         }
+        if(tab==="configuration"){
+          await settings.getByRole("button",{name:/Budget personnel.*110,00/}).waitFor();
+          await settings.getByRole("button",{name:/Échéancier et cycle.*66,50/}).waitFor();
+        }
         if(tab==="historique")await panel.locator(".comparison-result").waitFor();
+        if(tab==="historique"||tab==="equipements"){
+          const quick=panel.locator(".quick-period button:visible");
+          assert.deepEqual(await quick.allTextContents(),["Jour","Semaine","Mois","Année"]);
+          assert.ok(await quick.evaluateAll(els=>els.every(el=>{
+            const r=el.getBoundingClientRect();
+            return r.x>=0&&r.right<=innerWidth&&r.y>=0&&r.bottom<innerHeight;
+          })));
+        }
         await shot(`${device}-${theme}-${tab}`);
       }
     }
@@ -82,6 +94,7 @@ export async function gallery(page,url,dir) {
     await budget.blur();
     await settings.getByRole("button",{name:"Valider"}).click();
     await settings.getByText("Réglages enregistrés.",{exact:true}).waitFor();
+    await settings.getByRole("button",{name:new RegExp(`Budget personnel.*${amount},00`)}).waitFor();
     const saved=await dashboard();
     assert.equal(Number(saved.budget.goal),Number(amount));
     assert.deepEqual(saved.plan.payments,previous.plan.payments);
@@ -101,6 +114,8 @@ export async function gallery(page,url,dir) {
   }));
   assert.deepEqual(firstThree.map(r=>r[0]),["history","power","today"]);
   assert.ok(firstThree[2][2]>=firstThree[1][2]);
+  assert.ok(await panel.locator(".slot.history").evaluate(el=>el.clientWidth===el.parentElement.clientWidth));
+  assert.equal(await edit.locator("[data-block=month] select").inputValue(),"6");
   await shot("edition-accueil");
   await edit.locator("summary").click();
   await page.reload();
@@ -132,8 +147,26 @@ export async function gallery(page,url,dir) {
   assert.equal(await panel.locator("eleconomy-bars .reference").count(),0);
   await shot("sans-comparaison");
   await panel.getByLabel("Comparer",{exact:true}).check();
+  for(const period of ["year","billing","week"]){
+    const choice=panel.locator(`[data-period=${period}]`);
+    await choice.press("Enter");
+    await panel.locator(".comparison-result").waitFor();
+    assert.equal(await choice.getAttribute("aria-pressed"),"true");
+    assert.equal(await panel.locator(".periods [aria-pressed=true]").count(),1);
+  }
   await nav("equipements");
-  await panel.locator(".periods select").selectOption("day");
+  await panel.locator(".filters summary").click();
+  const availability=panel.locator(".filters select").first();
+  await availability.selectOption("missing");
+  await panel.locator(".filters summary").click();
+  assert.match(await panel.locator(".filters summary").innerText(),/Valeur inconnue/);
+  await panel.locator(".filters summary").click();
+  await availability.selectOption("all");
+  await panel.locator(".filters summary").click();
+  await panel.locator(".device-tools select").first().selectOption("list");
+  await panel.locator(".device-list.list .device").nth(24).waitFor();
+  await panel.locator(".device-tools select").first().selectOption("bars");
+  await panel.locator(".periods [data-period=day]").click();
   await panel.getByRole("button",{name:"Période précédente",exact:true}).click();
   await panel.locator(".device").first().waitFor();
   await shot("equipements-part");
@@ -143,7 +176,7 @@ export async function gallery(page,url,dir) {
   await shot("fiche-groupe");
   await panel.getByRole("button",{name:"Fermer",exact:true}).click();
   await panel.locator("label").filter({hasText:"Regrouper par"}).locator("select").selectOption("device");
-  await panel.locator(".periods select").selectOption("month");
+  await panel.locator(".periods [data-period=month]").click();
   await panel.locator(".device").nth(24).waitFor();
   await panel.locator("label").filter({hasText:"Présentation"}).locator("select").selectOption("cards");
   await shot("equipements-cartes");
@@ -162,6 +195,9 @@ export async function gallery(page,url,dir) {
   await panel.locator(".device-sheet").getByRole("button",{name:"Explorer"}).click();
   await panel.locator(`.device-sheet eleconomy-bars .column[data-label^="${prior}T"]`).first().waitFor();
   assert.deepEqual(requests.at(-1),{start:prior,end:today,resolution:"half"});
+  const labels=panel.locator(".device-sheet eleconomy-bars .value");
+  await labels.first().waitFor();
+  assert.ok((await labels.allTextContents()).some(v=>/0,0[1-9]/.test(v)));
   await shot("anneau-jour-explore");
   await nav("contrat");
   const sim=panel.locator(".simulator");
@@ -201,6 +237,9 @@ export async function gallery(page,url,dir) {
   assert.deepEqual(after.plan,previous.plan);
   assert.deepEqual(after.cycle,previous.cycle);
   await nav("fiabilite");
+  await panel.getByRole("button",{name:"Comparer les sources",exact:true}).click();
+  assert.ok(await panel.locator(".source-check").evaluate(el=>el.matches(":focus")));
+  assert.equal(await panel.locator(".origin-key [data-kind]").count(),6);
   await panel.locator(".origin-grid button").first().click();
   await panel.locator(".origin-grid + p + h3").waitFor();
   await shot("provenance-jour");

@@ -13,6 +13,18 @@ export function labelPlan(n: number, width: number, mode: Labels, orientation: O
   return {tilted, step: mode === "auto" ? step : 1, scroll: mode === "always" ? Math.max(width, n * cell) : width};
 }
 
+// Do not label a measured fraction as zero. Keep dense labels short and
+// retain the configured precision in the detail and in custom cards.
+export function barLabel(v:number|null,unit:Unit,lang:string,precise=false,decimals?:number) {
+  if(decimals!=null)return fmt(v,unit,lang,decimals);
+  const magnitude=Math.abs(v??0);
+  const digits=unit==="€"?2:precise?5:3;
+  const threshold=10**-digits;
+  if(magnitude>0&&magnitude<threshold)
+    return (v!<0?"> −":"< ")+fmt(threshold,unit,lang,digits);
+  return fmt(v,unit,lang,precise||magnitude<.1?digits:magnitude<1?2:1);
+}
+
 export function powerRuns(samples: Sample[]) {
   const runs: Sample[][] = [];
   for (const p of samples) {
@@ -87,11 +99,12 @@ export class Bars extends LitElement {
     const min = minVal < 0 ? -niceMax(-minVal) : 0;
     const vertical = max - min;
     const zero = -min / vertical * 100;
-    const format = (v: number | null, precise = false) => fmt(v, this.unit, this.lang, this.decimals ?? (precise ? this.unit === "€" ? 2 : 5 : 1));
+    const format = (v: number | null, precise = false) => barLabel(v,this.unit,this.lang,precise,this.decimals);
     const status = (r: Row) => metricStatus(r,metric);
-    const display = points.map(n => format(n));
+    const dense=points.length*58>this.width;
+    const display = points.map(n => dense?format(n).replace(`\u00a0${this.unit}`,""):format(n));
     const layout = labelPlan(points.length, this.width, this.labels, this.orientation, Math.max(...display.map(v => v.length)));
-    const dayStep = Math.max(1, Math.ceil(points.length * 52 / layout.scroll));
+    const dayStep = Math.max(1, Math.ceil(points.length * 62 / layout.scroll));
     const legend = new Set(this.rows.flatMap((r, i) => points[i] === null ? [] : (r.segments?.[metric] ?? []).map(s => s.key)));
     if (this.rows.some((r, i) => points[i] !== null && !(r.segments?.[metric]?.length))) legend.add(metric === "total" ? "undivided_total" : metric);
     const pick = this.rows[this.selected];
@@ -114,13 +127,14 @@ export class Bars extends LitElement {
         <div class="axis" aria-hidden="true">${[max, min + vertical/2, min].map(v => html`<span>${format(v)}</span>`)}</div>
         <div class="scroll" tabindex=${this.labels === "always" && layout.scroll > this.width ? "0" : "-1"}
              aria-label=${t("Graphique, défilement horizontal si nécessaire", "Chart, scroll horizontally if needed")}>
-          <div class="plot" style=${styleMap({"--count": String(points.length), minWidth: this.labels === "always" ? `${layout.scroll}px` : "0"})}>
+          <div class="plot ${layout.tilted&&this.labels!=="never"?"angled":""}" style=${styleMap({"--count": String(points.length), minWidth: this.labels === "always" ? `${layout.scroll}px` : "0"})}>
             ${repeat(this.rows, (r, i) => `${r.label ?? r.day ?? ""}/${i}`, (r, i) => {
               const v = points[i];
               const label = r.label ?? r.day ?? String(i + 1);
               const val = v ?? 0;
               const seg = r.segments?.[metric]?.length ? r.segments[metric]! : [{key: metric === "total" ? "undivided_total" : metric, ratio: 1, value: v}];
-              const show = v !== null && this.labels !== "never" && i % layout.step === 0;
+               const show = v !== null && this.labels !== "never" && i % layout.step === 0 &&
+                 (i===0||this.labels==="always"||points.length-i>layout.step/2);
               const y = Math.max(0, Math.min(100, (Math.max(0, val) - min) / vertical * 100));
                const info = `${chartStamp(label,this.lang)} · ${v === null ? t("Indisponible", "Unavailable") : format(v, true)} · ${labelOf(status(r), this.lang)}`;
                return html`<button type="button" class="column ${i === this.selected ? "selected" : ""}" data-label=${label} aria-label=${info}
@@ -133,7 +147,7 @@ export class Bars extends LitElement {
                   ${seg.map(s => html`<i style=${styleMap({height: `${s.ratio*100}%`, background: color(s.key)})}></i>`)}
                 </span>` : html`<span class="missing" style=${styleMap({bottom:`${zero}%`})}>·</span>`}
                 ${show ? html`<span class="value ${layout.tilted ? "tilted" : ""}" style=${styleMap({bottom:`${y}%`})}>${display[i]}</span>` : nothing}
-                ${i % dayStep === 0 ? html`<span class="stamp">${labelDate(label, this.lang)}</span>` : nothing}
+                 ${i % dayStep === 0&&(i===0||points.length-i>dayStep/2) ? html`<span class="stamp">${labelDate(label, this.lang)}</span>` : nothing}
               </button>`;
             })}
             ${this.reference?html`<svg class="reference" viewBox="0 0 1000 200" preserveAspectRatio="none" aria-hidden="true">
@@ -184,10 +198,11 @@ export class Bars extends LitElement {
       stroke-width:1.5;stroke-dasharray:4 5;stroke-linecap:round;opacity:.68}
     .detail button{min-height:36px;color:inherit;background:transparent;border:1px solid currentColor;border-radius:8px;cursor:pointer}
     :host{display:block;min-width:0;color:var(--primary-text-color);font-variant-numeric:tabular-nums}
-    .chart{display:grid;grid-template-columns:48px minmax(0,1fr);margin-top:5px}
+    .chart{display:grid;grid-template-columns:minmax(48px,max-content) minmax(0,1fr);margin-top:5px}
     .axis{display:flex;flex-direction:column;justify-content:space-between;padding:35px 4px 27px 0;
-      text-align:right;color:var(--secondary-text-color);font-size:.73rem;line-height:1}
+      text-align:right;color:var(--secondary-text-color);font-size:.8rem;line-height:1;white-space:nowrap}
     .scroll{overflow-x:auto;padding:40px 3px 30px;scrollbar-width:thin}
+    .chart:has(.angled) .axis{padding-top:45px}.scroll:has(.angled){padding-top:50px}
     .scroll-tools{display:flex;gap:7px;align-items:center;justify-content:flex-end}
     .scroll-tools button{cursor:pointer;background:var(--card-background-color);color:inherit;border:1px solid var(--divider-color);border-radius:6px;min-width:30px;min-height:28px}
     .stack.provisional{outline:2px dashed var(--primary-text-color);outline-offset:-2px;opacity:.82}
@@ -200,11 +215,15 @@ export class Bars extends LitElement {
     .stack{position:absolute;inset-inline:11%;border-radius:5px 5px 1px 1px;outline:1px solid color-mix(in srgb,currentColor 22%,transparent);
       outline-offset:-1px;overflow:hidden;display:flex;flex-direction:column-reverse;pointer-events:none}
     .stack i{display:block;flex-shrink:0}.value,.stamp,.missing{position:absolute;left:50%;transform:translateX(-50%);white-space:nowrap;pointer-events:none}
-    .value{padding-bottom:4px;font-size:.73rem;font-weight:650;line-height:1.2}
+    .value{padding-bottom:4px;font-size:.8rem;font-weight:650;line-height:1.2;z-index:1;
+      text-shadow:0 0 3px var(--card-background-color,#fff)}
     .value.tilted{transform:translateX(-46%) rotate(-38deg);transform-origin:left bottom}
-    .stamp{color:var(--secondary-text-color);top:calc(100% + 6px);font-size:.72rem;max-width:60px;overflow:hidden;text-overflow:ellipsis}
+    .stamp{color:var(--secondary-text-color);top:calc(100% + 6px);font-size:.79rem;max-width:60px;overflow:hidden;text-overflow:ellipsis}
+    .column:first-child :is(.stamp,.value){left:max(50%,28px)}
+    .column:last-of-type .value.tilted{left:min(50%,calc(100% - 34px))}
     .missing{color:var(--secondary-text-color)}
-    .legend,.detail{display:flex;flex-wrap:wrap;gap:6px 12px;font-size:.78rem;line-height:1.5}
+    .legend,.detail,.provisional-key{font-size:.87rem;line-height:1.45}
+    .legend,.detail{display:flex;flex-wrap:wrap;gap:6px 12px}
     .legend{justify-content:center}.legend i{display:inline-block;width:.7em;height:.7em;border-radius:2px;border:1px solid var(--secondary-text-color);margin-right:4px}
     .detail{display:block;min-height:2em;margin-top:8px;color:var(--secondary-text-color)}.detail span{display:inline-block;margin-left:8px}
     .quiet{color:var(--secondary-text-color);font-size:.88rem}

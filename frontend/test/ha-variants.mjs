@@ -35,7 +35,7 @@ try {
     await panel.locator("eleconomy-bars").first().waitFor();
     await p.screenshot({path:resolve(captures,"r1-historique-sans-tarifs.png"),animations:"disabled"});
     await panel.getByRole("button",{name:"kWh",exact:true}).click();
-    await panel.locator(".periods select").selectOption("custom");
+    await panel.locator(".periods [data-period=custom]").click();
     const range=async(start,end)=>{
       await panel.locator("input[name=start]").fill(start);
       await panel.locator("input[name=end]").fill(end);

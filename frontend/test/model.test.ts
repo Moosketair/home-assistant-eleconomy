@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Polls, Reads, ui } from "../src/client.ts";
 import { configOf, models, presets } from "../src/card-config.ts";
-import { labelPlan, monotoneSegments, niceMax, powerPick, powerRuns } from "../src/charts.ts";
+import { barLabel, labelPlan, monotoneSegments, niceMax, powerPick, powerRuns } from "../src/charts.ts";
 import { chartStamp, civilDate, clock, closedRange, coverageLabel, fmt, labelOf, metricFor, metricStatus, observedRange, powerText, rangeFor, readTab, resolutionFor, validRange } from "../src/model.ts";
 import type { Hass } from "../src/model.ts";
-import { blocks, readPrefs, sanitizePrefs, writePrefs } from "../src/preferences.ts";
+import { blocks, homeLayout, readPrefs, sanitizePrefs, writePrefs } from "../src/preferences.ts";
 import { comparisonView } from "../src/analysis-view.ts";
 
 test("calendar civil ranges, limits, and tabs",()=>{
@@ -69,6 +69,21 @@ test("chart quality follows its metric, and annular windows use closed days",()=
   assert.equal(metricStatus({kwh:"0",coverage_us:1,day_us:24,status:"unavailable"},"kwh"),"partial");
   assert.deepEqual(closedRange("2026-12-01","month"),{start:"2026-11-01",end:"2026-12-01"});
   assert.deepEqual(closedRange("2026-12-02","day",-1),{start:"2026-11-30",end:"2026-12-01"});
+});
+test("small bar labels distinguish measured fractions, zero and absence",()=>{
+  assert.equal(barLabel(.012,"kWh","fr"),"0,012\u00a0kWh");
+  assert.equal(barLabel(.00012,"kWh","en"),"< 0.001\u00a0kWh");
+  assert.equal(barLabel(.00012,"kWh","en",true),"0.00012\u00a0kWh");
+  assert.equal(barLabel(.004,"€","fr"),"< 0,01\u00a0€");
+  assert.equal(barLabel(0,"€","fr"),"0\u00a0€");
+  assert.equal(barLabel(null,"€","fr"),"—");
+});
+test("automatic home widths fit gaps without moving a card or overriding a pinned size",()=>{
+  const p=sanitizePrefs({summary:["history","power","today","month"]});
+  assert.deepEqual(homeLayout(p),{spans:[12,6,3,3],stacked:false});
+  p.widths.history=8;
+  assert.deepEqual(homeLayout(p).spans,[8,6,3,3]);
+  assert.deepEqual(homeLayout(sanitizePrefs(null)),{spans:[6,6,3,3,3,3,8,4,4],stacked:true});
 });
 test("density adapts labels without silently hiding Always",()=>{
   const wide=labelPlan(7,750,"auto","auto",8);
