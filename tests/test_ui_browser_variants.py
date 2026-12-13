@@ -23,14 +23,16 @@ from tests.test_ui import browser_tokens
 
 @pytest.mark.asyncio
 @pytest.mark.ha
-@pytest.mark.parametrize("case", ["base", "tempo-winter", "tempo-summer", "power-estimate"])
+@pytest.mark.parametrize("case", ["base", "tempo-winter", "tempo-summer", "power-estimate", "partial-prefix"])
 async def test_browser_tariff_variants(setup_ha, case, monkeypatch):
     if not (captures := os.environ.get("ELECONOMY_CAPTURE_DIR")):
         pytest.skip("Set ELECONOMY_CAPTURE_DIR for the browser acceptance")
     hass, url = await setup_ha(browser=True)
     estimated = case == "power-estimate"
-    regime = "tempo" if case.startswith("tempo") else "base"
-    now = (datetime(2026, 12 if case=="tempo-winter" else 7, 2, 17, tzinfo=timezone.utc)
+    prefix = case == "partial-prefix"
+    regime = "hphc" if prefix else "tempo" if case.startswith("tempo") else "base"
+    now = (datetime(2026, 11, 12, 1, tzinfo=timezone.utc) if prefix else
+           datetime(2026, 12 if case=="tempo-winter" else 7, 2, 17, tzinfo=timezone.utc)
            if regime == "tempo" else datetime(2026, 2, 2, 17, tzinfo=timezone.utc)
            if estimated else dt_util.utcnow())
     from custom_components.eleconomy.runtime import Runtime
@@ -51,8 +53,9 @@ async def test_browser_tariff_variants(setup_ha, case, monkeypatch):
     result = await mgr.async_configure(flow, {
         "supplier":"Contrat synthétique",
         "effective":str(now.date()-timedelta(days=2)),
-        "monthly_subscription":"18.60","confirm_ttc":True,
-        **({"eur_base":".199"} if regime == "base" else {
+        "monthly_subscription":"30" if prefix else "18.60","confirm_ttc":True,
+        **({"eur_hp":".30","eur_hc":".10","hc":[{"start":"00:00","end":"00:15"}]}
+           if prefix else {"eur_base":".199"} if regime == "base" else {
             "eur_white_hp":".244", "eur_white_hc":".139", "allow_unknown":True,
             "colors":[{"date": str(tariff_day), "color": "white"}],
         }),
@@ -63,7 +66,18 @@ async def test_browser_tariff_variants(setup_ha, case, monkeypatch):
     if regime == "tempo" or estimated:
         assert runtime.store.zone.key == ("Europe/Paris" if regime == "tempo" else "UTC")
         hass.states.async_set(power, "732", POWER, timestamp=now.timestamp())
-    if estimated:
+    if prefix:
+        # Same two prefixes as test_partial_prefix_does_not_appear_to_save_money.
+        def partial_prefixes():
+            minute = 60_000_000
+            for day, split in ((now.date()-timedelta(days=1), 15), (now.date(), 10)):
+                start = bounds(day, runtime.store.zone)[0]
+                assert runtime.store.import_day(runtime.epochs["energy"], day, "recorder", [
+                    Span(start, start+split*minute, Decimal(1)),
+                    Span(start+split*minute, start+30*minute, Decimal(9)),
+                ])
+        await hass.async_add_executor_job(partial_prefixes)
+    elif estimated:
         def estimated_profiles():
             end = runtime.now()
             today = now.date()
@@ -119,7 +133,7 @@ async def test_browser_tariff_variants(setup_ha, case, monkeypatch):
     try:
         data, _ = await asyncio.wait_for(run.communicate(json.dumps({
              "url":url,"admin":admin,"regime":regime,"captures":captures,"case":case,
-             "now":now.isoformat() if regime=="tempo" or estimated else None,
+             "now":now.isoformat() if regime=="tempo" or estimated or prefix else None,
         }).encode()), timeout=20)
     finally:
         if run.returncode is None:

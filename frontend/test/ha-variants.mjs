@@ -81,6 +81,21 @@ try {
     await section.getByText("Abonnement annuel TTC",{exact:true}).waitFor();
     await section.getByText(/100,01\s*€/).waitFor();
     await p.screenshot({path:resolve(captures,`${fixture}.png`),animations:"disabled"});
+  } else if(fixture==="partial-prefix") {
+    await p.goto(`${url}/eleconomy/historique?period=day`);
+    const panel=p.locator("eleconomy-panel");
+    const details=panel.locator(".comparison-result");
+    await details.waitFor();
+    const text=await details.innerText();
+    assert.match(text,/même heure/);
+    assert.match(text,/Écart de dépenses\s+[-−]2,70\s*€\s*·\s*Partiel/);
+    assert.doesNotMatch(text,/[%↑↓→]/);
+    const cost=panel.locator(".metric").first();
+    await cost.locator(".amount").waitFor();
+    assert.match(await cost.innerText(),/Dépenses/);
+    assert.equal(await cost.locator(".variation").count(),0);
+    await details.scrollIntoViewIfNeeded();
+    await p.screenshot({path:resolve(captures,"historique-ecart-partiel.png"),animations:"disabled"});
   } else if(fixture==="power-estimate") {
     await p.goto(`${url}/eleconomy-vide/equipements`);
     const cards=p.locator("eleconomy-card");
