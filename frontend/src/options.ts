@@ -159,7 +159,7 @@ class Options extends LitElement {
           labelOf(c.mode,l),this.t("Mode de collecte","Collection mode"))}
         ${c.mode==="local"&&c.scope==="grid_import"&&c.zone==="Europe/Paris"?action("connect_existing","cloud-plus-outline",
           this.t("Relier une passerelle au compteur","Link a gateway to this meter")):nothing}
-        ${action("tariff_sources","clock-outline",this.t("Capteurs de prix et de période tarifaire","Price and rate period sensors"),
+        ${action("tariff_sources","clock-outline",this.t("Tarif actif et compteurs d’énergie par catégorie","Active tariff and energy meters by category"),
           String(sources("tariff").length+sources("period").length))}
         ${action("temperature_only","thermometer",this.t("Capteur météo pour l’historique","Weather sensor for history"),sources("temperature")[0]?.name)}
         ${action("comparisons_only","compare-horizontal",this.t("Compteurs utilisés pour les vérifications","Meters used for cross-checks"),count("comparison"))}

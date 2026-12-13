@@ -73,6 +73,14 @@ export async function gallery(page,url,dir) {
   }
   await page.setViewportSize({width:1366,height:900});
   await nav("configuration");
+  await settings.getByRole("button",{name:/Sources tarifaires.*Tarif actif et compteurs d’énergie par catégorie/}).click();
+  await settings.getByText("Sources tarifaires facultatives",{exact:true}).waitFor();
+  const tariffForm=settings.locator("dialog ha-form");
+  await tariffForm.waitFor();
+  const fields=await tariffForm.evaluate(el=>el.schema.map(f=>el.computeLabel(f)));
+  assert.ok(fields.includes("Tarif actuellement actif")&&fields.some(s=>s.includes("Compteur d’énergie")));
+  await shot("config-sources-tarifaires");
+  await settings.getByRole("button",{name:"Annuler"}).click();
   await settings.getByRole("button",{name:"Compteur électrique"}).click();
   await settings.locator("dialog").waitFor();
   await shot("config-capteurs");
@@ -154,6 +162,18 @@ export async function gallery(page,url,dir) {
     assert.equal(await choice.getAttribute("aria-pressed"),"true");
     assert.equal(await panel.locator(".periods [aria-pressed=true]").count(),1);
   }
+  await panel.getByRole("button",{name:"Période précédente",exact:true}).click();
+  await panel.locator("label").filter({hasText:/^Référence/}).locator("select").selectOption("custom");
+  const start=panel.getByLabel("Début de référence");
+  const chosen=new Date(Date.parse(await start.getAttribute("max"))-14*86400000).toISOString().slice(0,10);
+  await start.fill(chosen);
+  await start.blur();
+  await panel.locator(".comparison-result").waitFor();
+  const dates=await panel.locator(".date-nav b").innerText();
+  await panel.locator("[data-period=week]").click();
+  assert.equal(await panel.locator(".date-nav b").innerText(),dates);
+  assert.equal(await start.inputValue(),chosen);
+  await shot("semaine-reference-conservee");
   await nav("equipements");
   await panel.locator(".filters summary").click();
   const availability=panel.locator(".filters select").first();
@@ -169,6 +189,9 @@ export async function gallery(page,url,dir) {
   await panel.locator(".periods [data-period=day]").click();
   await panel.getByRole("button",{name:"Période précédente",exact:true}).click();
   await panel.locator(".device").first().waitFor();
+  const past=await panel.locator(".date-nav b").innerText();
+  await panel.locator("[data-period=day]").press("Enter");
+  assert.equal(await panel.locator(".date-nav b").innerText(),past);
   await shot("equipements-part");
   await panel.locator("label").filter({hasText:"Regrouper par"}).locator("select").selectOption("room");
   await panel.locator(".device button").first().click();

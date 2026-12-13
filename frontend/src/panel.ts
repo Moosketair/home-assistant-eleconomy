@@ -501,6 +501,7 @@ export class Panel extends LitElement {
       this.reference="";this.archivedScope="";
     };
     const choose=(p:Period)=>{
+      if(p===period)return;
       clear();
       if(device&&p!=="billing"){this.deviceOffset=0;this.change({equipmentPeriod:p});}
       else {this.offset=0;this.change({period:p});}
@@ -1207,26 +1208,36 @@ export class Panel extends LitElement {
     const report=this.reads.read<{days:ReliabilityDay[]}>("reliable");
     const remote=this.reads.read<{remote:Remote|null}>("remote");
     const live=this.reads.read<Live>("live");
-    const imports=c.imports?.some(j=>["failed","interrupted","partial"].includes(j.status)||j.issues);
+    const importIssue=c.imports?.findIndex(j=>["failed","interrupted","partial"].includes(j.status)||j.issues)??-1;
     const divergent=report.data?.days.some(r=>r.verification==="difference"||Object.values(r.differences).some(v=>v.concordance==="divergent"));
     const main=c.sources.filter(s=>["energy","power"].includes(s.role));
     const critical=main.length&&main.every(s=>s.status!=="available")&&c.mode==="local"||
       c.mode==="enedis"&&!!remote.data?.remote?.error||history==="failed";
-    const jump=(section:string,label:string)=>html`<button @click=${()=>{
+    const jump=(section:string,label:string,day?:string)=>html`<button @click=${()=>{
+      if(day){
+        const month=(key:string)=>Number(key.slice(0,4))*12+Number(key.slice(5,7));
+        const offset=month(day)-month(c.today);
+        if(offset!==this.calendarOffset)this.reads.drop("provenance");
+        if(day!==this.calendarDay)this.reads.drop("calendar_detail");
+        this.calendarOffset=offset;
+        this.calendarDay=day;
+        void this.fetchPage();
+      }
       const target=this.renderRoot.querySelector<HTMLElement>(`.${section}`);
       if(target){target.tabIndex=-1;target.focus();target.scrollIntoView({block:"start"});}
     }}>${label}</button>`;
     const compare=jump("source-check",this.t("Comparer les sources","Compare sources"));
-    const calendar=jump("origins",this.t("Voir les jours","View days"));
+    const issue=report.data?.days.find(r=>r.day<c.today&&(!r.reference||r.verification==="partial"));
     const contract=link("contrat",this.t("Vérifier le contrat","Check contract"));
     const diagnostics=html`<a href="/config/integrations/integration/eleconomy">${this.t("Diagnostics Home Assistant","Home Assistant diagnostics")}</a>`;
     const alerts=[
       remote.data?.remote?.error&&[this.t("Passerelle indisponible : les imports peuvent être en retard.","Gateway offline: imports may be delayed."),jump("gateway",this.t("Vérifier la connexion","Check connection"))],
-      imports&&[this.t("Import incomplet : certains jours sont à vérifier.","Incomplete import: check affected days."),calendar],
+      importIssue>=0&&[this.t("Import incomplet : certains jours sont à vérifier.","Incomplete import: check affected days."),
+        jump(`import-${importIssue}`,this.t("Voir le bilan","View import report"))],
       divergent&&[this.t("Les sources indiquent des consommations différentes. Vérifiez leurs périmètres.","Readings differ. Check what each source covers."),compare],
       live.data&&live.data.tariff.price_eur_per_kwh==null&&[this.t("Tarif inconnu : dépenses potentiellement partielles.","Unknown rate: costs may be partial."),contract],
-      report.data?.days.some(r=>r.day<c.today&&(!r.reference||r.verification==="partial"))&&
-        [this.t("Jours absents ou partiels : le cumul est incomplet.","Missing or partial days: totals are incomplete."),calendar],
+      issue&&[this.t("Jours absents ou partiels : le cumul est incomplet.","Missing or partial days: totals are incomplete."),
+        jump("origins",this.t("Voir les jours","View days"),issue.day)],
       unavailable>0&&[this.t("Des capteurs sont indisponibles. Les cumuls peuvent être incomplets.","Sensors unavailable. Totals may be incomplete."),jump("sensors",this.t("Voir les capteurs","View sensors"))],
       !c.recorder_ok&&c.mode!=="enedis"&&[this.t("Recorder indisponible : vérifiez la collecte de l’historique.","Recorder unavailable: check history collection."),diagnostics],
       (history==="running"||!!c.history_attention||history==="failed"||history==="paused")&&
@@ -1490,7 +1501,7 @@ export class Panel extends LitElement {
     };
     return (c.imports??[]).filter(job=>this.active==="fiabilite"||job.status==="active"||
       this.active==="historique"&&job.reconstruction||this.active==="resume"&&job.kind==="recorder")
-      .map(job=>html`<section class="callout" role="status">
+      .map((job,i)=>html`<section class="callout import-${i}" role="status">
       <strong>${job.reconstruction ? this.t("Reconstruction","Rebuilding history") : this.t("Import","Import")}
         · ${kinds[job.kind]}</strong>
       · ${status[job.status]??phases[job.phase]}

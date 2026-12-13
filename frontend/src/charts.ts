@@ -100,6 +100,9 @@ export class Bars extends LitElement {
     const vertical = max - min;
     const zero = -min / vertical * 100;
     const format = (v: number | null, precise = false) => barLabel(v,this.unit,this.lang,precise,this.decimals);
+    // Scale ticks are coordinates, not rounded observations or inequalities.
+    const tick=(v:number)=>fmt(v,this.unit,this.lang,this.decimals??
+      Math.min(20,Math.max(0,2-Math.floor(Math.log10(Math.abs(v)||1)))));
     const status = (r: Row) => metricStatus(r,metric);
     const dense=points.length*58>this.width;
     const display = points.map(n => dense?format(n).replace(`\u00a0${this.unit}`,""):format(n));
@@ -124,7 +127,7 @@ export class Bars extends LitElement {
         <button type="button" aria-label=${t("Défiler à droite","Scroll right")} @click=${()=>this.scrollPlot(1)}>›</button>
       </div>`:nothing}
       <div class="chart">
-        <div class="axis" aria-hidden="true">${[max, min + vertical/2, min].map(v => html`<span>${format(v)}</span>`)}</div>
+        <div class="axis" aria-hidden="true">${[max, min + vertical/2, min].map(v => html`<span>${tick(v)}</span>`)}</div>
         <div class="scroll" tabindex=${this.labels === "always" && layout.scroll > this.width ? "0" : "-1"}
              aria-label=${t("Graphique, défilement horizontal si nécessaire", "Chart, scroll horizontally if needed")}>
           <div class="plot ${layout.tilted&&this.labels!=="never"?"angled":""}" style=${styleMap({"--count": String(points.length), minWidth: this.labels === "always" ? `${layout.scroll}px` : "0"})}>

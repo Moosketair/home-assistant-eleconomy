@@ -31,6 +31,17 @@ try {
       await days.getByText(label,{exact:false}).first().waitFor();
     }
     await days.screenshot({path:resolve(captures,"r1-fiabilite-jours.png"),animations:"disabled"});
+    await panel.locator(".origins .origin-grid button").first().waitFor();
+    assert.match(await panel.locator(".origins .tools b").innerText(),/décembre 2026/);
+    await panel.locator(".source-check").getByRole("button",{name:"Période précédente",exact:true}).click();
+    await panel.locator(".source-check dt").filter({hasText:/23 nov/}).first().waitFor({state:"attached"});
+    await panel.getByRole("button",{name:"Voir les jours",exact:true}).click();
+    const selected=panel.locator(".origin-grid button[aria-pressed=true]");
+    await selected.waitFor();
+    assert.match(await panel.locator(".origins .tools b").innerText(),/novembre 2026/);
+    assert.match(await selected.getAttribute("aria-label"),/23 nov.*Sans donnée/);
+    await panel.locator(".origin-grid + p + h3").waitFor();
+    await p.screenshot({path:resolve(captures,"alerte-mois-precedent.png"),animations:"disabled"});
     await p.goto(`${url}/eleconomy/historique`);
     await panel.locator("eleconomy-bars").first().waitFor();
     await p.screenshot({path:resolve(captures,"r1-historique-sans-tarifs.png"),animations:"disabled"});
@@ -51,6 +62,21 @@ try {
     await range("2026-12-01","2026-12-05");
     assert.equal(await checks.count(),0);
     await p.screenshot({path:resolve(captures,"provenance-mixte.png")});
+    // Isolate the installed chart at mobile width with a sub-milli-kWh series.
+    await p.setViewportSize({width:320,height:844});
+    const axis=await p.evaluate(async()=>{
+      const graph=document.createElement("eleconomy-bars");
+      graph.unit="kWh";
+      graph.rows=[{day:"2026-12-01",kwh:"0.00012"},{day:"2026-12-02",kwh:"0.00004"}];
+      graph.style.cssText="position:fixed;inset:0 auto auto 0;width:100%;background:white;color:black;z-index:9999";
+      document.body.append(graph);
+      await graph.updateComplete;
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      const labels=[...graph.shadowRoot.querySelectorAll(".axis span")].map(s=>s.innerText);
+      return {labels,overflow:graph.scrollWidth-graph.clientWidth};
+    });
+    assert.deepEqual(axis,{labels:["0,0002 kWh","0,0001 kWh","0 kWh"],overflow:0});
+    await p.locator("body > eleconomy-bars").screenshot({path:resolve(captures,"graduations-320.png")});
   } else if(fixture.startsWith("season-")) {
     await p.goto(`${url}/eleconomy/contrat`);
     const panel=p.locator("eleconomy-panel");
