@@ -321,7 +321,8 @@ async def test_beta4_exact_transition_and_rollback(setup_ha, tmp_path, monkeypat
     hass, url = await setup_ha(fixture_dir=lab/"ha", recorder=True, browser=True, zone="Europe/Paris")
     entry = hass.config_entries.async_get_entry(entry_id)
     assert entry.state is ConfigEntryState.SETUP_ERROR and not new.exists()
-    assert str((await async_get_integration(hass, "eleconomy")).version) == "0.1.0-beta.5"
+    expected_version = json.loads((ROOT / "custom_components/eleconomy/manifest.json").read_text())["version"]
+    assert str((await async_get_integration(hass, "eleconomy")).version) == expected_version
     await _captures(hass, url, "before")
 
     from custom_components.eleconomy import nucleus_recorder

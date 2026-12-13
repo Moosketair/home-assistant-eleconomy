@@ -2,8 +2,8 @@
 
 | Environnement / Environment | Qualification |
 |---|---|
-| Home Assistant Container 2026.11.1, Linux `amd64` | Minimum retenu ; mode Local qualifié en isolation. / Minimum supported version; Local mode qualified in isolation. |
-| Home Assistant Container 2026.12.0, Linux `amd64` | Recette ciblée réussie ; ce n’est pas une qualification exhaustive. / Focused validation passed; not exhaustive qualification. |
+| Home Assistant Core 2026.11.1, Linux `amd64` | Minimum retenu ; essais locaux SQLite et Chromium. / Minimum supported version; local SQLite and Chromium tests. |
+| Home Assistant Core 2026.12.0 et 2026.12.2, Linux `amd64` | Essais locaux SQLite et Chromium. / Local SQLite and Chromium tests. |
 | Home Assistant OS, autres architectures / other architectures | Non qualifiés, pas déclarés incompatibles. / Not qualified, not declared incompatible. |
 
 La qualification initiale couvre le panneau et la carte, le mode Local hors ligne, et les restaurations native et à froid sur des volumes neufs. La bêta 2 conserve SQLite v10. Son remplacement local de paquet ne qualifie pas une mise à jour Marketplace. La restauration native chiffrée et la production ne sont pas qualifiées. MyElectricalData, Conso API et Hybride restent expérimentaux ; aucun compte Enedis réel, fichier authentique ou horaire HP/HC distant n’a été qualifié.
@@ -16,4 +16,4 @@ Le [rapport local bêta 4 R1](releases/0.1.0-beta.4-r1.md) décrit le remplaceme
 
 Pour 5.1.D, la matrice locale concerne Core 2026.11.1, 2026.12.0 et 2026.12.2 avec SQLite et Chromium. Le rapport 5.1.D associe les intégrales, les recettes ciblées et leurs réserves au commit testé. Aucun résultat de cette matrice ne qualifie MariaDB, PostgreSQL, HA OS, une mise à jour HACS réelle ou la production. / The 5.1.D local matrix targets Core 2026.11.1, 2026.12.0 and 2026.12.2 with SQLite and Chromium. See the 5.1.D delivery report for the full and targeted results and their limits on the tested commit.
 
-[Guide utilisateur](UTILISATION.md) · [User guide](USER-GUIDE.md) · [Notes bêta 2 FR/EN](releases/0.1.0-beta.2.md)
+[Guide utilisateur](UTILISATION.md) · [User guide](USER-GUIDE.md) · [Notes beta.6 FR/EN](releases/0.1.0-beta.6.md)

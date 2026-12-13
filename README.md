@@ -4,26 +4,24 @@
 
 ![Logo Eleconomy](docs/design/logo.png)
 
-Suivez votre consommation d’électricité, vos dépenses TTC et votre budget dans Home Assistant. Eleconomy propose un panneau dédié et une carte Lovelace, en français et en anglais.
+Suivez votre consommation d’électricité, vos dépenses TTC et votre budget dans Home Assistant. Eleconomy propose six pages, des entités facultatives et des cartes Lovelace, en français et en anglais.
 
-> **`0.1.0-beta.2` est une préversion expérimentale.** Installez uniquement une version proposée par Marketplace et sauvegardez Home Assistant avant de l’installer ou de la mettre à jour. Enedis et Hybride restent expérimentaux.
+> **`0.1.0-beta.6` est une préversion.** Utilisez Marketplace et sauvegardez Home Assistant avant la mise à jour. Enedis et Hybride restent expérimentaux.
 
 - **Consommation** : historique et comparaisons, calendrier, analyse par équipement ou groupe et estimation de la consommation de fond.
-- **Dépenses** : Base, heures pleines/heures creuses et Tempo ; prix et abonnement TTC, tarifs historiques et changements programmés, budget et prévisions. Renseignez vos prix exacts ou utilisez une source compatible : Eleconomy ne fournit pas un catalogue universel et ne remplace pas une facture.
-- **Confidentialité** : pas de télémétrie ni de compte Eleconomy. Après installation, le mode Local fonctionne sans Internet et sans Enedis. La finance détaillée utilise les permissions administrateur de Home Assistant.
+- **Dépenses** : Base, heures pleines/heures creuses et Tempo, avec la part fixe connue incluse dans les dépenses générales. Consultez le budget, la régularisation indicative et la mensualité conseillée. Eleconomy ne certifie pas les factures.
+- **Confidentialité** : pas de télémétrie ni de compte Eleconomy. Après installation, le mode Local fonctionne sans Internet et sans Enedis. Les nouvelles entités sont facultatives et leur exposition financière requiert une confirmation.
 
-Le panneau 5.1.C est décrit dans le [guide de l’interface](docs/INTERFACE.md). Les captures intégrées à ce document illustrent les versions antérieures.
+![Accueil Eleconomy beta.6 avec des données de démonstration](docs/design/captures-beta6/accueil.png)
 
-![Ancien accueil Eleconomy avec des données synthétiques](docs/design/captures-05a/01-resume.png)
+**Local** utilise les entités HA compatibles et constitue le parcours recommandé. **Enedis** utilise l’historique d’une passerelle consentie, sans mesure en direct. **Hybride** ajoute cet historique à une mesure locale sans additionner deux fois la même énergie. MyElectricalData et Conso API sont facultatifs, expérimentaux et sans garantie de disponibilité.
 
-**Local** utilise les entités HA compatibles et constitue le seul mode qualifié pour le premier pilote réel. **Enedis** utilise l’historique d’une passerelle consentie, sans mesure en direct. **Hybride** ajoute cet historique à une mesure locale sans additionner deux fois la même énergie. MyElectricalData et Conso API sont facultatifs, expérimentaux et sans garantie de disponibilité.
-
-**Compatibilité** : Home Assistant **2026.11.1** minimum ; Container Linux `amd64` qualifié en Local sur cette version, recette ciblée réussie sur Container 2026.12.0. HA OS et les autres architectures ne sont pas qualifiés.
+**Compatibilité** : Home Assistant **2026.11.1** minimum. Voir la [matrice et ses limites](docs/HA-COMPATIBILITY.md).
 
 ## Installation
 
-Dans **Paramètres → Marketplace → Ajouter depuis un lien**, ajoutez `https://github.com/Moosketair/home-assistant-eleconomy` comme intégration. Activez l’option de préversion, vérifiez le numéro affiché et installez la version publiée. Ajoutez **Eleconomy** dans **Appareils et services** et choisissez **Local** pour démarrer avec vos capteurs. Aucun référencement au catalogue n’est annoncé.
+Dans **Paramètres → Marketplace → Ajouter depuis un lien**, ajoutez `https://github.com/Moosketair/home-assistant-eleconomy` comme intégration. Si le dépôt est déjà présent, ouvrez sa fiche. Activez les préversions, sélectionnez **`0.1.0-beta.6`**, puis redémarrez Home Assistant après l’installation. Sur une installation neuve, ajoutez **Eleconomy** dans **Appareils et services** et choisissez **Local**. En mise à jour, conservez l’entrée existante.
 
-[Guide utilisateur : installation, sources, tarifs, carte et sauvegardes](docs/UTILISATION.md) · [Sauvegarde et repli manuel](docs/SAUVEGARDE.md) · [Notes bêta 2](docs/releases/0.1.0-beta.2.md)
+[Guide utilisateur](docs/UTILISATION.md) · [Entités et cartes Lovelace](docs/ENTITES-ET-CARTES.md) · [Sauvegarde et restauration](docs/SAUVEGARDE.md) · [Notes beta.6](docs/releases/0.1.0-beta.6.md)
 
 [Développement](docs/DEVELOPMENT.md) · [Licence MIT](LICENSE) · [Visuels élaborés à partir de références générées avec ChatGPT et notices tierces](THIRD-PARTY-NOTICES.md)

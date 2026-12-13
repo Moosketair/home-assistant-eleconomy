@@ -1,4 +1,6 @@
-# Entités et cartes Eleconomy 5.1.D
+# Entités et cartes Eleconomy
+
+**Français** · [English](ENTITIES-AND-CARDS.md)
 
 ## Utiliser les entités dans Home Assistant
 
@@ -68,4 +70,4 @@ Dans les Sections, dimensionnez la carte via l’onglet **Disposition** (`grid_o
 
 `tap_action`, `double_tap_action`, `hold_action` acceptent `action: none` (défaut), `eleconomy` (page ou détail associé), `navigate` (`navigation_path: /chemin-local`) ou `more-info` (`entity: sensor.…`). Les contrôles internes des graphes restent interactifs ; les actions configurées sont aussi accessibles au clavier via le volet **Actions**. Les actions de service, les URLs externes et les modifications de paiements ne sont pas prises en charge.
 
-Les cartes déjà enregistrées `custom:eleconomy-card` gardent leur type et leur YAML. Les cinq nouvelles cartes fonctionnent sans nouvelles entités actives. Après une installation via HACS, un rafraîchissement du navigateur suffit si le sélecteur avait été ouvert avant le chargement de la ressource.
+Les cartes déjà enregistrées `custom:eleconomy-card` gardent leur type et leur YAML. Les cinq nouvelles cartes fonctionnent sans nouvelles entités actives. Après une mise à jour dans Marketplace, redémarrez Home Assistant puis rechargez le navigateur si le sélecteur de cartes était déjà ouvert.

@@ -4,24 +4,24 @@
 
 ![Eleconomy logo](docs/design/logo.png)
 
-Track electricity use, tax-inclusive costs and your budget in Home Assistant. Eleconomy provides a dedicated panel and a Lovelace card, in English and French.
+Track electricity use, tax-inclusive costs and your budget in Home Assistant. Eleconomy provides a six-page panel, optional entities and Lovelace cards, in English and French.
 
-> **`0.1.0-beta.2` is an experimental pre-release.** Install only a version offered by Marketplace and back up Home Assistant before installing or updating. Enedis and Hybrid remain experimental.
+> **`0.1.0-beta.6` is a pre-release.** Use Marketplace and back up Home Assistant before updating. Enedis and Hybrid remain experimental.
 
 - **Consumption:** history and comparisons, an energy calendar, breakdowns by device or group, and estimated baseload.
-- **Costs:** flat rate, peak/off-peak and Tempo; tax-inclusive unit prices and standing charges, historical and scheduled rates, budgets and forecasts. Enter your exact prices or supply them from a compatible source. Eleconomy does not provide a universal price catalog or replace an official bill.
-- **Privacy:** no telemetry and no Eleconomy account. After installation, Local mode needs neither internet nor Enedis. Detailed costs use Home Assistant administrator permissions.
+- **Costs:** flat rate, peak/off-peak and Tempo, with known standing charges included in overall spending. See budgets, estimated reconciliation and recommended instalments. Eleconomy does not certify bills.
+- **Privacy:** no telemetry and no Eleconomy account. After installation, Local mode needs neither internet nor Enedis. New entities are optional; financial exposure requires confirmation.
 
-![Eleconomy overview using synthetic data](docs/design/captures-05a/01-resume.png)
+![Eleconomy beta.6 Home with demonstration data](docs/design/captures-beta6/accueil.png)
 
-**Local** uses compatible HA entities and is the only mode qualified for the first real pilot. **Enedis** provides history through a gateway you authorize, not live readings. **Hybrid** combines that history with local readings without counting the same energy twice. MyElectricalData and Conso API are optional, experimental and not guaranteed to be available.
+**Local** uses compatible HA entities and is the recommended setup. **Enedis** provides history through a gateway you authorize, not live readings. **Hybrid** combines that history with local readings without counting the same energy twice. MyElectricalData and Conso API are optional, experimental and not guaranteed to be available.
 
-**Compatibility:** Home Assistant **2026.11.1** minimum. Local mode was qualified on Linux `amd64` Container at that version; focused checks also passed on Container 2026.12.0. HA OS and other architectures have not been qualified.
+**Compatibility:** Home Assistant **2026.11.1** minimum. See the [test matrix and its limits](docs/HA-COMPATIBILITY.md).
 
 ## Installation
 
-In **Settings → Marketplace → Add from link**, add `https://github.com/Moosketair/home-assistant-eleconomy` as an integration. Enable pre-releases, check the displayed version and install the published release. Add **Eleconomy** in **Devices & services** and choose **Local** to start with your sensors. There is no catalog listing.
+In **Settings → Marketplace → Add from link**, add `https://github.com/Moosketair/home-assistant-eleconomy` as an integration. If the repository is already listed, open its page. Include pre-releases, select **`0.1.0-beta.6`**, then restart Home Assistant. For a fresh install, add **Eleconomy** in **Devices & services** and choose **Local**. For an update, keep the existing entry.
 
-[User guide: setup, sources, rates, card and backups](docs/USER-GUIDE.md) · [Backup and manual fallback (French)](docs/SAUVEGARDE.md) · [Beta 2 notes](docs/releases/0.1.0-beta.2.md#english)
+[User guide](docs/USER-GUIDE.md) · [Entities and Lovelace cards](docs/ENTITIES-AND-CARDS.md) · [Backup and restore](docs/USER-GUIDE.md#backup-and-restore) · [Beta.6 notes](docs/releases/0.1.0-beta.6.md#english)
 
 [Development](docs/DEVELOPMENT.md) · [MIT license](LICENSE) · [Visuals based on ChatGPT-generated references and third-party notices](THIRD-PARTY-NOTICES.md)

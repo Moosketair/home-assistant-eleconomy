@@ -2,7 +2,7 @@
 
 Le panneau local propose Accueil, Historique, Équipements, Contrat et budget, Fiabilité et Configuration. L’ancienne adresse `/eleconomy/resume` ouvre l’Accueil. Les vues distinguent total connu, jour ouvert provisoire, valeur partielle, estimation et prévision. Les couleurs complètent les libellés ; une lacune d’observation ne vaut pas zéro. Voir [tarifs](FINANCE.md) et [sources](COLLECTION.md).
 
-## Utiliser le panneau 5.1.C
+## Utiliser le panneau
 
 - **Accueil** : touchez une dépense pour ouvrir son historique. Survolez ou sélectionnez la flèche pour lire les deux valeurs et les dates. La coche au titre signifie uniquement que les consommations de la période entière proviennent des passerelles Enedis reconnues. Ni un fichier utilisateur, ni un mélange, ni une concordance locale ne certifient le montant.
 - **Personnaliser l’accueil** : cochez les cartes à afficher, utilisez les flèches pour les déplacer et choisissez leur largeur sur la grille PC. La grille s’adapte à la largeur du panneau. « Restaurer la disposition » conserve les autres préférences. Thème, animations, comparaison graphique, unités, ordre et apparence sont locaux au navigateur et au compte HA (`eleconomy.display.v1.<utilisateur>`). Aucune simulation ni montant financier n’y est stocké.
@@ -15,7 +15,7 @@ Le panneau local propose Accueil, Historique, Équipements, Contrat et budget, F
 
 En bêta 3, **Fiabilité → Couverture et provenance** sépare la source, la méthode et la vérification journalière. Les intervalles statistiques disponibles ne garantissent pas la couverture d’un compteur en direct. **Fiabilité → Actualiser** relit également l’état du dernier [import Home Assistant](HISTORY.md).
 
-### Finitions 5.1.C.R
+### Affichage et navigation
 
 Sur l’Accueil, **Auto** utilise les largeurs standard disponibles sur la ligne. Choisir une largeur explicite la réserve sur PC. Une ligne peut rester incomplète si les cartes ne tiennent pas ensemble : leur ordre reste celui de la navigation au clavier.
 
@@ -25,10 +25,10 @@ Dans **Équipements**, le volet **Filtres** indique les restrictions actives mê
 
 ## Carte Lovelace
 
-Voir [Entités et collection Lovelace 5.1.D](ENTITES-ET-CARTES.md) pour les capteurs natifs et les cinq nouveaux types de cartes.
+Voir [Entités et collection Lovelace](ENTITES-ET-CARTES.md) pour les capteurs natifs et les cinq nouveaux types de cartes.
 
 Dans le sélecteur de cartes, ajoutez **Eleconomy**, puis choisissez un préréglage : Consommation, Dépenses et budget, Tarif actuel, Équipements, Historique ou Fiabilité. Ces six modèles appartiennent à `custom:eleconomy-card` ; ils n’exigent pas de seconde installation. Rechargez la page Home Assistant si le sélecteur était déjà ouvert et ne propose pas encore la carte. Les données détaillées et les opérations sensibles restent soumises aux permissions administrateur.
 
 L’accueil de l’éditeur bêta.4 regroupe modèle de départ, style et en-tête. Les pages Disposition, Contenu et ordre, Graphiques et périodes, Apparence et couleurs et Réglages avancés donnent accès aux réglages détaillés. Un style absent conserve la présentation existante ; les styles facultatifs sont Classique, Premium, Minimaliste et Technique. Les dimensions et la visibilité extérieures restent natives. Une simple ouverture ne sauvegarde rien ; les valeurs des réglages masqués restent dans la carte. Le choix de l’organisation de l’éditeur s’inspire de Tracearr HA (`bed667915d60ce2427e5056d37d953b8ada65e73`), sans code chargé depuis Tracearr ni dépendance envers cette intégration.
 
-Exemple de [résumé synthétique mobile](design/captures-05a/12-mobile.png). L’[identité visuelle et les notices](../THIRD-PARTY-NOTICES.md) sont documentées séparément.
+Captures beta.6 sur données de démonstration : [Accueil mobile](design/captures-beta6/mobile.png), [Historique](design/captures-beta6/historique.png), [Simulateur annuel](design/captures-beta6/simulateur.png) et [cartes Lovelace](design/captures-beta6/lovelace.png). Voir l’[identité visuelle et les notices](../THIRD-PARTY-NOTICES.md).

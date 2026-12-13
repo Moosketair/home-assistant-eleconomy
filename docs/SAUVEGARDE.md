@@ -7,6 +7,7 @@
 | Programme et ressources installés | `/config/custom_components/eleconomy/`, remplaçable lors d’une mise à jour. Conserver la version et l’empreinte du paquet qui accompagne la sauvegarde. |
 | Entrée de configuration, registres, tableaux de bord | Stockage natif de Home Assistant (`/config/.storage/` pour les éléments gérés en stockage natif). Ne pas recréer une entrée pour restaurer son identité. |
 | Tarifs, historiques et provenance | Dans `/config/.storage/eleconomy/`, `<entry_id>.sqlite` pour beta.4 et `<entry_id>.nucleus.sqlite` dès beta.5 ; conserver leurs éventuels `-wal`, `-shm`, `-journal` avec la base correspondante. |
+| Consentement aux entités financières | Store Home Assistant sous `/config/.storage/` ; inclure tout le volume pour restaurer les choix avec le registre correspondant. |
 | Identifiants de passerelle expérimentale | `/config/.storage/eleconomy.gateway.<référence>` ; Store séparé, pas une preuve de chiffrement au repos. |
 
 Les préférences du panneau qui résident dans le navigateur ne suivent pas la sauvegarde Home Assistant. Sauvegarder les données de Recorder externe séparément : elles ne sont pas dans la copie de `/config`.
@@ -25,6 +26,12 @@ Ne pas remplacer un fichier SQLite isolé pendant le fonctionnement. Le remplace
 4. Extrayez dans un **volume de remplacement vide**, jamais sur l’instance active. Vérifiez les permissions et lancez la même version Core avec le paquet correspondant, en réseau isolé et sans appareils réels. Contrôlez `PRAGMA quick_check` sur la **copie**, avec SQLite compatible, ainsi que l’entrée, les options, un barème connu, un jour comptabilisé, la reprise des imports et les cartes. Une collecte synthétique ajoutée après redémarrage doit créer un nouvel incrément sans doubler les profils restaurés. Une fois la copie vérifiée, conservez le volume original pour pouvoir revenir à l’état récent.
 
 Une sauvegarde peut inclure des secrets HA, des identifiants de passerelle, l’historique Recorder et des tableaux de bord privés. Ne la publiez pas et ne la joignez pas à un diagnostic. Une sauvegarde ancienne ne contient ni le nouvel historique ni les réglages acquis après sa date. Un **retour du code seul** vers la bêta 3 ne restaure pas un point cohérent et n’est pas qualifié après utilisation des nouveaux réglages de la bêta 4.
+
+## Retour à beta.5 après beta.6
+
+Arrêtez Home Assistant et conservez à part une copie complète à froid du volume beta.6. Dans un volume de remplacement vide, restaurez le point cohérent pris avant la mise à jour : version Core, code beta.5, configuration et `.storage` au complet, dont l’entrée, les registres, les cartes, la base Nucleus et ses éventuels fichiers auxiliaires. Restaurez le point Recorder correspondant s’il est externe. Contrôlez sur une instance isolée avant toute remise en service. Les nouveaux relevés et réglages de beta.6 ne figurent pas dans le point restauré.
+
+Sélectionner beta.5 dans Marketplace remplace le code ; cela ne restaure ni les données ni les choix faits depuis la mise à jour. Conservez les deux volumes sans fusion manuelle.
 
 ## Retour à beta.4 après une reconstruction beta.5
 
