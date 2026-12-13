@@ -138,9 +138,7 @@ def _period_values(runtime, now, requests, graph_info):
             if summary.get("pending") or summary.get("pending_days"):
                 quality = "pending"
             estimates = (metric.unit == "€" and summary.get("estimated_energy") is not None
-                         or summary.get("estimated") or any(
-                item.startswith("estimated") for item in summary.get("qualities", ())
-            ))
+                         or any(item.startswith("estimated") for item in summary.get("qualities", ())))
             values[key] = _value(summary.get(field), quality, (start, end), "estimated" if estimates else None)
         return values
 
@@ -160,7 +158,8 @@ def _forecast_values(runtime, now, plan):
         "recommended_payment": _value(annual["recommended"], "estimated" if annual["recommended"] is not None
                                       else "unknown", (annual["start"], annual["end"])),
         "current_payment": _value(annual["current"], "configured" if annual["current"] is not None else "unknown"),
-        "budget_remaining": _value(d["budget"]["remaining"], d["observed"]["month"]["status"], month_span),
+        "budget_remaining": _value(d["budget"]["remaining"], d["observed"]["month"]["status"], month_span,
+                                   "estimated" if d["observed"]["month"].get("estimated_energy") is not None else None),
     }
 
 

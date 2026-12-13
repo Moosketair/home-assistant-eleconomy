@@ -208,10 +208,31 @@ def compare_series(finance, scope, start, end, now, lag, resolution, reference):
         return result
 
 
-def equipment_report(finance, scope, start, end, graph, bindings, now, lag, detail, resolution):
+def _focus_equipment(graph, detail):
+    """Keep the selected perimeter and the ancestry needed to verify it."""
+    devices = graph["devices"]
+    if detail in devices:
+        return {**graph, "devices": {detail: {**devices[detail], "parent": None}}, "disjoint": False}
+    field, _, name = detail.partition(":")
+    if field not in ("room", "category"):
+        raise ValueError("Unknown equipment selection")
+    selected = {key for key, row in devices.items() if row["include"] and row[field] == name}
+    if not selected:
+        raise ValueError("Unknown equipment group")
+    needed = set(selected)
+    for key in selected:
+        while (parent := devices[key]["parent"]) is not None and parent not in needed:
+            needed.add(parent)
+            key = parent
+    return {**graph, "devices": {key: {**devices[key], "include": key in selected} for key in needed}}
+
+
+def equipment_report(finance, scope, start, end, graph, bindings, now, lag, detail, resolution, *, focus=False):
     """Compare the same attested roots; group totals never feed the site total."""
     from .engine.equipment import analysis
 
+    if focus:
+        graph = _focus_equipment(graph, detail)
     today = day_at(now, finance.store.zone)
     target = (_month(start, -1 if lag == "month" else -12) if lag in ("month", "year")
               else start - (end-start if lag == "custom" else ONE_DAY * (7 if lag == "week" else 1)))
@@ -252,7 +273,7 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
         result["tracked"] = aggregate(roots)
         if result["tracked"]:
             result["comparison"] = compare(roots)
-        if result["shares"] and all(r.get("kwh") is not None for r in (result["unidentified"] or {}).values()):
+        if result.get("shares") and all(r.get("kwh") is not None for r in (result["unidentified"] or {}).values()):
             result["share"] = sum(result["shares"].values())
         else:
             result["shares"] = {}
@@ -299,7 +320,8 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
             if row["kwh"] and row["status"] in ("complete", "estimated"):
                 row["average"] = Decimal(rounded(row["energy"] * 10000 / row["kwh"])) / 10000
 
-    return analysis(finance, scope, start, end, graph, attested_epochs=bindings, with_shares=True, enrich=enrich)
+    return analysis(finance, scope, start, end, graph, attested_epochs=bindings, with_shares=not focus,
+                    with_reference=not focus, enrich=enrich)
 
 
 def background(finance, scope, now):

@@ -14,4 +14,6 @@ Le [rapport local bêta 3](releases/0.1.0-beta.3.md) distingue les nouveaux essa
 
 Le [rapport local bêta 4 R1](releases/0.1.0-beta.4-r1.md) décrit le remplacement exact de bêta 3 et le retour avec restauration d’un volume cohérent ; un retour du code seul n’est pas qualifié. / The [local beta.4 R1 report](releases/0.1.0-beta.4-r1.md) covers exact beta.3 package replacement and rollback with a consistent restored volume; a code-only rollback is not qualified.
 
+Pour 5.1.D, la matrice locale concerne Core 2026.11.1, 2026.12.0 et 2026.12.2 avec SQLite et Chromium. Le rapport 5.1.D associe les intégrales, les recettes ciblées et leurs réserves au commit testé. Aucun résultat de cette matrice ne qualifie MariaDB, PostgreSQL, HA OS, une mise à jour HACS réelle ou la production. / The 5.1.D local matrix targets Core 2026.11.1, 2026.12.0 and 2026.12.2 with SQLite and Chromium. See the 5.1.D delivery report for the full and targeted results and their limits on the tested commit.
+
 [Guide utilisateur](UTILISATION.md) · [User guide](USER-GUIDE.md) · [Notes bêta 2 FR/EN](releases/0.1.0-beta.2.md)

@@ -116,11 +116,12 @@ def shares(general, assets, attested):
     return {key: 100 * sum(r["kwh"] for r in rows) / total for key, rows in assets.items()}
 
 
-def analysis(finance, scope, start, end, graph, *, attested_epochs=None, with_shares=False, enrich=None):
+def analysis(finance, scope, start, end, graph, *, attested_epochs=None, with_shares=False, enrich=None,
+             with_reference=True):
     graph_nodes = graph.get("devices", {})
     with finance.store.transaction(write=False) as db:
         catalog = catalog_from(db, finance.store.zone)
-        main = finance.rows(db, catalog, scope, start, end)
+        main = finance.rows(db, catalog, scope, start, end) if with_reference else []
         assets = {node: finance.rows(db, catalog, node, start, end) for node in graph_nodes}
         summaries = {node: finance.period_summary(db, catalog, node, series) for node, series in assets.items()}
         result = _attribution(graph, scope, main, assets, summaries, attested_epochs, with_shares)
@@ -162,7 +163,7 @@ def _attribution(graph, scope, main, assets, summaries, attested_epochs, with_sh
                 else:
                     group["status"] = "unattested_epoch"
             output["groups"][field][label] = group
-    if disjoint:
+    if disjoint and main:
         output["unidentified"] = {}
         for index, row in enumerate(main):
             peers = [assets[node][index] for node in top]

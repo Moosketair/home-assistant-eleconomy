@@ -85,7 +85,7 @@ def _without_schedule(payload):
 
 def evidence_sums(rows):
     sums = {}
-    for key in ("kwh", "priced_kwh", "unpriced_kwh", "unallocated_kwh", "energy", "subscription"):
+    for key in ("kwh", "priced_kwh", "unpriced_kwh", "unallocated_kwh", "energy", "subscription", "estimated_energy"):
         known = [row[key] for row in rows if row.get(key) is not None]
         sums[key] = sum(known) if known else None
     for key in ("categories_kwh", "category_cost"):

@@ -32,7 +32,7 @@ async def until(check):
             await asyncio.sleep(.035)
 
 
-async def test_native_selection_with_permissions_and_restart(setup_ha):
+async def test_native_selection_with_permissions_and_restart(setup_ha, monkeypatch):
     hass, url = await setup_ha(recorder=True, history=True)
     registry = er.async_get(hass)
     energy = registry.async_get_or_create("sensor", "fixture", "electric").entity_id
@@ -94,9 +94,28 @@ async def test_native_selection_with_permissions_and_restart(setup_ha):
         await until(lambda: state("active_power")=="unavailable")
         hass.states.async_set(power,"500",POWER)
         await until(lambda: state("active_power") in ("500","500.0"))
-        disabled = await send(admin,"select",changes={"current_price":False},confirm_financial=False)
-        assert disabled["result"]["current_price"] == {"id":ids["current_price"],"enabled":False}
-        await until(lambda: state("current_price") is None)
+        from custom_components.eleconomy import sensor as projections
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def hold_result(rt, lane, selected):
+            result = await read_values(rt, lane, selected)
+            if lane=="live" and "current_price" in selected:
+                entered.set()
+                await release.wait()
+            return result
+
+        with monkeypatch.context() as patch:
+            patch.setattr(projections, "read_values", hold_result)
+            runtime.entity_collection.lanes["live"].schedule(0)
+            await asyncio.wait_for(entered.wait(), 5)
+            try:
+                disabled = await send(admin,"select",changes={"current_price":False},confirm_financial=False)
+                assert disabled["result"]["current_price"] == {"id":ids["current_price"],"enabled":False}
+                await until(lambda: state("current_price") is None)
+            finally:
+                release.set()
+            await until(lambda: runtime.entity_collection.lanes["live"].task is None)
+        assert state("current_price") is None
         assert registry.async_get(ids["current_price"]).disabled_by is er.RegistryEntryDisabler.USER
 
         # A registry rename, HA reload and cold restart preserve the same binding.

@@ -8,7 +8,7 @@ Ouvrez **Eleconomy → Configuration → Entités Eleconomy** avec un compte adm
 
 ### Confidentialité
 
-Une confirmation explicite est demandée quand une sélection comporte une **activation financière**. Cette autorisation concerne les états natifs sélectionnés. Une fois publiés, ces états suivent les règles de Home Assistant : selon la configuration et les services, ils sont accessibles à des comptes non administrateurs, à des automatisations, à Recorder et à des services externes. Le registre natif permet aussi à un administrateur de désactiver ou réactiver une entité déjà créée. Seules les entités déjà choisies sont réactivables par ce chemin. Les capteurs non financiers n’incluent ni prix, ni montants, ni informations sur les paiements.
+Une confirmation explicite est demandée quand une sélection comporte une **activation financière**. Cette autorisation concerne les états natifs sélectionnés. Une fois publiés, ces états suivent les règles de Home Assistant : selon la configuration et les services, ils sont accessibles à des comptes non administrateurs, à des automatisations, à Recorder et à des services externes. Le registre natif permet à un administrateur de suspendre ou réactiver une entité déjà autorisée. Retirer une exposition dans Eleconomy annule aussi le consentement : une nouvelle autorisation dans Eleconomy est alors requise. Eleconomy enregistre uniquement les choix d’exposition financière, sans montants, avant de confirmer l’opération. Les capteurs non financiers n’incluent ni prix, ni montants, ni informations sur les paiements.
 
 Pour interrompre la publication, décochez l’entité et appliquez. **Désactiver ne supprime pas l’historique Recorder ni les valeurs déjà transmises.** Consultez [les filtres de Recorder](https://www.home-assistant.io/integrations/recorder/#configure-filter) pour exclure les identifiants concernés (`recorder.exclude.entities`), et le service natif `recorder.purge_entities` pour l’historique déjà enregistré. L’exclusion n’agit pas sur les services externes.
 
@@ -24,7 +24,7 @@ Les appels du panneau et des cinq cartes restent administrateur côté serveur, 
 | Tarification | Coût instantané | `€/h` | Puissance active fraîche et prix applicable ; sans abonnement |
 | Tarification | Tarif actuel | `enum` | `base`, `hp`, `hc`, `blue_hp`, `blue_hc`, `white_hp`, `white_hc`, `red_hp`, `red_hc` |
 | Tarification | Prix actuel du kWh | `€/kWh` | Prix TTC courant |
-| Tarification | Prochain changement tarifaire | `timestamp` | Prochaine échéance certaine connue du catalogue ; aucun état inventé en Base sans échéance ou avant une limite inconnue |
+| Tarification | Prochain changement tarifaire | `timestamp` | Prochaine échéance certaine détectée sur le jour courant et les deux suivants. Un tarif Base sans changement dans cette fenêtre ou une borne intermédiaire inconnue laisse l’état `unknown`. |
 | Budget | Régularisation estimée | `€` | Coût du cycle moins versements pris en compte ; **positif à payer, négatif à récupérer, zéro à l’équilibre**, selon l’arrondi au centime du moteur |
 | Budget | Mensualité conseillée | `€` | Scénario annuel qualifié et nombre d’échéances configuré |
 

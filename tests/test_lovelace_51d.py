@@ -18,6 +18,8 @@ from homeassistant.util import dt as dt_util
 from homeassistant.util.yaml import load_yaml
 
 from custom_components.eleconomy.engine.model import HOUR, Span, bounds
+from custom_components.eleconomy.nucleus.proofs import cell
+from custom_components.eleconomy.nucleus.store import Change
 from tests.test_ha import ENERGY, POWER, command, complete, finance_options, init, setup_ha
 from tests.test_ui import browser_tokens
 
@@ -31,15 +33,15 @@ async def test_lovelace_collection(setup_ha):
         pytest.skip("Set ELECONOMY_CAPTURE_DIR in the isolated Chromium recipe")
     hass,url=await setup_ha(recorder=True,history=True,browser=True)
     reg=er.async_get(hass)
-    power,energy,parent,child=[reg.async_get_or_create("sensor","fixture",f"d_{key}").entity_id
-                               for key in ("power","energy","parent","child")]
-    for entity in (energy,parent,child):
+    power,energy,parent,child,peer_a,peer_b=[reg.async_get_or_create("sensor","fixture",f"d_{key}").entity_id
+                               for key in ("power","energy","parent","child","peer_a","peer_b")]
+    for entity in (energy,parent,child,peer_a,peer_b):
         hass.states.async_set(entity,"1000",ENERGY)
     hass.states.async_set(power,"985",POWER)
     today=dt_util.utcnow().date()
     day=timedelta(days=1)
     first=today-65*day
-    settings={"energy":energy,"power":power,"equipment":[parent,child],"regime":"hphc"}
+    settings={"energy":energy,"power":power,"equipment":[parent,child,peer_a,peer_b],"regime":"hphc"}
     entry=await complete(hass,await init(hass),settings)
     flow, ident=await finance_options(hass,entry,settings)
     result=await flow.async_configure(ident,{
@@ -57,7 +59,9 @@ async def test_lovelace_collection(setup_ha):
            "payments":[{"date":str(today-20*day),"status":"paid","amount":"20"},
                        {"date":str(today+10*day),"status":"planned"}]},
         "confirm_graph":True,"equipment_graph":{"disjoint":True,"devices":[
-            {"entity":parent,"room":"Atelier"},{"entity":child,"room":"Atelier","parent":parent},
+            {"entity":parent,"room":"Atelier","category":"Synthétique"},
+            {"entity":child,"room":"Atelier","parent":parent},
+            {"entity":peer_a},{"entity":peer_b},
         ]},
     })
     assert result["type"]=="create_entry",result.get("errors",result)
@@ -72,7 +76,7 @@ async def test_lovelace_collection(setup_ha):
 
     def seed():
         srcs=runtime.sources
-        roles=[srcs[id_].role for id_ in (energy,parent,child)]
+        roles=[srcs[id_].role for id_ in (energy,parent,child,peer_a,peer_b)]
         for i in range((today-first).days+1):
             date=first+i*day
             a,b=bounds(date,runtime.store.zone)
@@ -81,6 +85,12 @@ async def test_lovelace_collection(setup_ha):
                 runtime.store.close(b,era=runtime.store.era())
             for idx,role in enumerate(roles):
                 epoch=runtime.epochs[role]
+                if idx==0 and date==today-day:
+                    scope,series=runtime.store.series(epoch,"direct")
+                    pivot=a+8*HOUR
+                    change=Change(scope,date,series,(cell(pivot-HOUR//12,pivot+HOUR//12,Decimal(1),index=True),))
+                    assert runtime.store.apply((change,),runtime.store.ticket((change,)))
+                    continue
                 edges=[a,a+8*HOUR,b] if date<today-2*day else [*range(a,b,HOUR//2),b]
                 parts=[Span(s,min(t,end),Decimal(9+i%6)/(idx+1)*Decimal(min(t,end)-s)/Decimal(b-a))
                        for s,t in zip(edges,edges[1:]) if s<end]
@@ -108,7 +118,12 @@ async def test_lovelace_collection(setup_ha):
         {**left[2],"title":"Grand graphique","unit":"kWh","grid_options":{"columns":8,"rows":6}},
         empty,old,
     ]}]}
-    overall={"views":[doc, sizes,{"title":"Sans cartes","path":"vide","cards":[{"type":"markdown","content":"Témoin"}]}]}
+    selected=[runtime.sources[id_].scope for id_ in (parent,child,peer_a,peer_b)]
+    charge={"type":"masonry","title":"Charge","path":"charge","cards":[compact,*[
+        {"type":"custom:eleconomy-equipment-card","period":"year","asset":asset,
+         "indicators":["spending","consumption"]} for asset in selected
+    ]]}
+    overall={"views":[doc,sizes,charge,{"title":"Sans cartes","path":"vide","cards":[{"type":"markdown","content":"Témoin"}]}]}
     async with ClientSession() as session:
         async def send(payload):
             result=await command(session,url,admin["access_token"],payload)

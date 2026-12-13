@@ -36,7 +36,7 @@ export function liveView(v: Live, samples: Sample[], c: Context, cfg: CardOption
 
 function quality(row: Row, metric: Metric, l: string) {
   const status = metricStatus(row,metric) ?? "unavailable";
-  const estimated = (metric !== "kwh" && row.estimated_energy != null) || row.estimated ||
+  const estimated = (metric !== "kwh" && (row.estimated_energy != null || row.estimated)) ||
     (row.qualities??[row.quality]).some(x=>x?.startsWith("estimated"));
   const tags = [
     status === "partial" && metric === "total" && row.energy == null && row.subscription != null ?

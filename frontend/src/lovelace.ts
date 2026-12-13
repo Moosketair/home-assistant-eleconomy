@@ -39,6 +39,7 @@ export class LovelaceCard extends LitElement {
   private visible = true;
   private hadPanel = false;
   private observed?: IntersectionObserver;
+  private lastRefresh = 0;
   private deadline?: number;
   private tap?: number;
   private hold?: number;
@@ -59,6 +60,7 @@ export class LovelaceCard extends LitElement {
     if (this.config && this.config.entry_id!==config.entry_id) this.reads.clear();
     else if (this.config && this.config.asset!==config.asset) this.reads.drop("equipment");
     this.cancelActions();
+    this.lastRefresh=0;
     this.config = config;
     if (this.isConnected) this.startReading();
   }
@@ -74,7 +76,7 @@ export class LovelaceCard extends LitElement {
     this.visible = true;
     this.observed = new IntersectionObserver(([entry])=>{
       this.visible = entry.isIntersecting;
-      if (this.visible) void this.refresh(true);
+      if (this.visible) void this.refresh(performance.now()-this.lastRefresh>90_000);
     });
     this.observed.observe(this);
     this.reads.update(this.hass);
@@ -154,6 +156,7 @@ export class LovelaceCard extends LitElement {
   private async refresh(force = false) {
     const cfg=this.config;
     if (!cfg || !this.usable || !this.hasData) return;
+    this.lastRefresh=performance.now();
     const ctx=(await this.reads.load<Context>("context",ui("context",cfg.entry_id?{entry_id:cfg.entry_id}:{}),force)) ??
       this.reads.read<Context>("context").data;
     if (!ctx || !this.usable || cfg!==this.config) return;
@@ -172,9 +175,12 @@ export class LovelaceCard extends LitElement {
       const p=cfg.periods[0], span=periodRange(p,ctx);
       if (asset && span && this.usable && cfg===this.config && cfg.indicators.some(i=>i!=="name")) {
         const bins = resolution(p,span);
+        const terms = {...params,...span,lag:p==="yesterday"?"day":p,resolution:bins};
         void this.reads.load("equipment", ui("equipment_report",{
-          ...params,...span,lag:p==="yesterday"?"day":p,detail:asset.detail,resolution:bins,
+          ...terms,detail:asset.detail,focus:true,
         }),force);
+        if (cfg.indicators.includes("share"))
+          void this.reads.load("equipment-shares",ui("equipment_report",{...terms,detail:""}),force);
       }
       return;
     }
@@ -263,8 +269,8 @@ export class LovelaceCard extends LitElement {
         "Report unavailable: check coverage and group attestation.")}</p>`;
       const span=periodRange(p,c);
       return html`${span?html`<small>${civilLabel(span,l)}</small>`:nothing}
-        ${periodView(undefined,e.detail?.summary??summary,c,cfg,l,false,
-          e.detail,e.comparisons?.[asset.detail],e.shares?.[asset.detail])}`;
+        ${periodView(undefined,e.detail?.summary??summary,c,cfg,l,false,e.detail,e.comparisons?.[asset.detail],
+          this.reads.read<Equipment>("equipment-shares").data?.shares?.[asset.detail])}`;
     })}`;
   }
   private content(c: Context,cfg: CardOptions,asset?: AssetChoice) {

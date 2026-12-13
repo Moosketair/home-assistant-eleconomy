@@ -74,10 +74,9 @@ async def entities(hass, connection, msg):
     try:
         if action == "catalogue":
             translations = await async_get_translations(hass, msg["language"], "entity", {DOMAIN})
-            selected = {
-                key: {"id": row.entity_id, "enabled": not row.disabled}
-                for key in records if (row := collection.registered(key))
-            }
+            selected = {key: {"id": row.entity_id, "enabled": not row.disabled and
+                              (not metric.financial or key in collection.authorized)}
+                        for key, (metric, _) in records.items() if (row := collection.registered(key))}
             result = {
                 "metrics": [{"key": m.key, "category": m.category, "unit": m.unit, "financial": m.financial,
                              "name": translations[f"component.{DOMAIN}.entity.sensor.{m.key}.name"]}

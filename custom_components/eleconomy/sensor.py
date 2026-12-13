@@ -7,10 +7,12 @@ from fractions import Fraction
 import sqlite3
 
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
-from homeassistant.core import callback
+from homeassistant.core import CoreState, callback
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity import EntityCategory, EntityPlatformState
 from homeassistant.helpers.entity_platform import async_get_current_platform
+from homeassistant.helpers.storage import Store
 
 from .engine.model import bounds, day_at, SECOND
 from .engine.tariffs import ONE_DAY
@@ -22,12 +24,28 @@ from .sources import DOMAIN
 async def async_setup_entry(hass, entry, async_add_entities):
     runtime = entry.runtime_data
     collection = runtime.entity_collection = EntityCollection(runtime, async_get_current_platform())
-    registered = {row.unique_id for row in er.async_entries_for_config_entry(collection.registry, entry.entry_id)
+    try:
+        collection.authorized = await collection.load_authorizations()
+    except (OSError, HomeAssistantError, ValueError):
+        # A damaged preference file cannot authorize publishing states.
+        collection.authorized = set()
+    registered = {row.unique_id: row for row in er.async_entries_for_config_entry(collection.registry, entry.entry_id)
                   if row.domain == "sensor" and row.platform == DOMAIN and not row.disabled}
-    async_add_entities([CollectionStatus(entry), *(
-        Projection(collection, key, metric, asset) for key, (metric, asset) in catalogue(runtime).items()
-        if collection.unique_id(key) in registered
-    )])
+    loaded = [CollectionStatus(entry)]
+    for key, (metric, asset) in catalogue(runtime).items():
+        if not (row := registered.get(collection.unique_id(key))):
+            continue
+        if metric.financial and key not in collection.authorized:
+            collection.registry.async_update_entity(row.entity_id, disabled_by=er.RegistryEntryDisabler.INTEGRATION)
+            hass.states.async_remove(row.entity_id)
+        else:
+            loaded.append(Projection(collection, key, metric, asset))
+    async_add_entities(loaded)
+
+
+def exposure_store(hass, entry):
+    """Only consent keys, never values. The native registry still owns identities."""
+    return Store(hass, 1, f"eleconomy.entities.{entry.entry_id}", private=True, atomic_writes=True)
 
 
 SCAN_INTERVAL = timedelta(seconds=60)
@@ -114,6 +132,8 @@ class EntityCollection:
         self.hass = runtime.hass
         self.platform = platform
         self.registry = er.async_get(self.hass)
+        self.store = exposure_store(self.hass, runtime.entry)
+        self.authorized = set()
         self.sensors = {}
         self.lanes = {}
         self.unlisten = None
@@ -125,7 +145,30 @@ class EntityCollection:
         entity_id = self.registry.async_get_entity_id("sensor", DOMAIN, self.unique_id(key))
         return self.registry.async_get(entity_id) if entity_id else None
 
+    async def load_authorizations(self):
+        stored = await self.store.async_load()
+        if not isinstance(stored, dict) or not isinstance(keys := stored.get("financial"), list):
+            return set()
+        return {key for key in keys if isinstance(key, str)}
+
     async def select(self, changes, records):
+        if self.hass.state is CoreState.stopping:
+            raise OSError("Home Assistant is stopping")
+        allowed = set(self.authorized)
+        for key, enabled in changes.items():
+            if records[key][0].financial:
+                if enabled:
+                    allowed.add(key)
+                else:
+                    allowed.discard(key)
+        if allowed != self.authorized:
+            await self.store.async_save({"financial": sorted(allowed)})
+            # Store logs I/O errors, and a stopping Core may defer a write.
+            # A fresh reader must see committed consent before success.
+            persisted = await exposure_store(self.hass, self.runtime.entry).async_load()
+            if persisted != {"financial": sorted(allowed)}:
+                raise OSError("Could not save Eleconomy exposure selection")
+            self.authorized = allowed
         added = []
         for key, enabled in changes.items():
             row = self.registered(key)
@@ -233,7 +276,9 @@ class SensorLane:
                     values = {key: Value(quality="unavailable") for key in sensors}
                 if runtime.history_reset is reset and not runtime.stopping.is_set():
                     for key, value in values.items():
-                        if self.sensors.get(key) is sensors[key]:
+                        sensor = sensors[key]
+                        if (self.sensors.get(key) is sensor and
+                                (not sensor.request[0].financial or key in self.collection.authorized)):
                             sensors[key]._set_value(value)
         finally:
             self.task = None

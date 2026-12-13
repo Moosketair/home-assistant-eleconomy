@@ -62,7 +62,7 @@ def test_no_false_origin_or_complete_month_reference(tmp_path):
     assert first["eur"]["reference"] == 0 and first["eur"]["percent"] is None
 
 
-def test_device_report_excludes_children_and_rejects_missing_peer(tmp_path):
+def test_device_report_excludes_children_and_rejects_missing_peer(tmp_path, monkeypatch):
     a,b = [Source("equipment:"+s, "sensor."+s, s, "energy", "equipment:"+s) for s in ("a","b")]
     store, fin, epoch = build(tmp_path, extra=(a,b))
     contract(fin, prices={"base":".2"}, monthly="30")
@@ -81,5 +81,18 @@ def test_device_report_excludes_children_and_rejects_missing_peer(tmp_path):
     assert result["shares"]["room:Kitchen"] == 40
     assert result["detail"]["summary"]["energy"] == result["tracked"]["energy"] == Fraction(".8")
     assert result["detail"]["summary"]["subscription"] is None
+    original_rows = fin.rows
+    scopes = []
+
+    def record_rows(db,catalog,scope,*span):
+        scopes.append(scope)
+        return original_rows(db,catalog,scope,*span)
+
+    monkeypatch.setattr(fin, "rows", record_rows)
+    focused = equipment_report(fin,"grid",day,day+ONE,graph,bindings,now,"day",a.scope,"day",focus=True)
+    assert set(scopes) == {a.scope}
+    assert focused["detail"]["summary"]["energy"] == Fraction(".8")
+    group = equipment_report(fin,"grid",day,day+ONE,graph,bindings,now,"day","room:Kitchen","day",focus=True)
+    assert group["detail"] == result["detail"] and not group["shares"]
     import_day(store, epoch[a.role], day-ONE, [(None, None, "2")])
     assert report()["comparison"]["eur"]["percent"] == 100

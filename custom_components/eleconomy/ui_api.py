@@ -154,6 +154,7 @@ def _live_day(runtime, now, watts, period):
     vol.Optional("reference"): vol.Any(None, DATE),
     vol.Optional("count"): vol.All(int, vol.Range(min=1, max=24)),
     vol.Optional("detail"): vol.All(str, vol.Length(max=96)),
+    vol.Optional("focus"): bool,
     vol.Optional("language"): vol.In(("fr", "en")),
     vol.Optional("rate_edit"): {
         vol.Required("action"): vol.In(("prices", "contract", "correct", "reschedule", "cancel")),
@@ -181,7 +182,8 @@ async def interface(hass, connection, msg):
         connection.send_error(msg["id"], const.ERR_UNAUTHORIZED, "Administrator required")
         return
     view = msg["view"]
-    if msg.keys() - {"type", "id", "view", "entry_id"} != PARAMETERS[view]:
+    optional = {"focus"} if view == "equipment_report" else set()
+    if msg.keys() - ({"type", "id", "view", "entry_id"} | optional) != PARAMETERS[view]:
         connection.send_error(msg["id"], const.ERR_INVALID_FORMAT, "Invalid UI parameters")
         return
     if "entry_id" in msg:
@@ -254,9 +256,10 @@ async def interface(hass, connection, msg):
             result = await execute(timeline, runtime.finance, scope, start, end, msg["resolution"], now)
         elif view == "equipment_report":
             graph = _equipment_graph(runtime)
-            result = await execute(equipment_report, runtime.finance, scope, start, end, *graph,
-                                   now, msg["lag"], msg["detail"], msg["resolution"])
-            result["metadata"] = graph[0]["devices"]
+            result = await execute(partial(equipment_report, runtime.finance, scope, start, end, *graph,
+                                           now, msg["lag"], msg["detail"], msg["resolution"],
+                                           focus=msg.get("focus", False)))
+            result["metadata"] = {key: node for key, node in graph[0]["devices"].items() if key in result["devices"]}
         elif view == "equipment":
             graph = _equipment_graph(runtime)
             result = await execute(partial(analysis, runtime.finance, scope, start, end, graph[0],

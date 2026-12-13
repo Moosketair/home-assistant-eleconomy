@@ -122,6 +122,7 @@ async def async_remove_entry(hass, entry):
     from .gateway_secrets import remove_gateway
     from .incarnations import incarnations
     from .repairs import clear, issue_id
+    from .sensor import exposure_store
     from homeassistant.helpers import issue_registry as ir
 
     unregister(hass)
@@ -130,6 +131,7 @@ async def async_remove_entry(hass, entry):
     tracker = incarnations(hass)
     tracker.configured.clear()
     tracker.submitted.clear()
+    await exposure_store(hass, entry).async_remove()
     options = entry.options or entry.data
     for reference in (options.get("remote", {}).get("credential_id"), options.get("retired_gateway")):
         if reference:

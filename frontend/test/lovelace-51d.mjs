@@ -70,7 +70,12 @@ const ready=async page=>{
   for(const [kind,selector] of [["live",".reading"],["spending",".amount"],["history","eleconomy-bars .stack"],
       ["equipment",".amount"],["budget",".reading"]]) {
     const item=card(page,kind);
-    await item.scrollIntoViewIfNeeded();
+    // Lovelace rebuilds its view during reconnect. Re-find the card if the
+    // scroller's first element was detached in that transition.
+    for(let attempt=0;;attempt++){
+      try {await item.scrollIntoViewIfNeeded();break;}
+      catch(error){if(attempt>=2 || !String(error).includes("not attached to the DOM"))throw error;}
+    }
     await assertVisible(item,selector);
   }
 };
@@ -99,6 +104,12 @@ try {
   await ready(page);
   const cat=await ws(page,{type:"eleconomy/entities",entry_id:entry,action:"catalogue",language:"fr"});
   assert.deepEqual(cat.selected,{});
+  const estimate=await ws(page,{type:"eleconomy/entities",entry_id:entry,action:"preview",keys:["cost_yesterday","kwh_yesterday"]});
+  assert.equal(estimate.cost_yesterday.evidence,"estimated");
+  assert.equal(estimate.cost_yesterday.quality,"partial");
+  assert.equal(estimate.kwh_yesterday.evidence,undefined);
+  const yesterday=card(page,"spending").locator(".period-block").filter({has:page.getByRole("heading",{name:"Hier",exact:true})});
+  await yesterday.getByText("Partiel · Estimé",{exact:true}).waitFor();
   assert.equal(log.filter(x=>x==="subscribe").length,1);
   assert.equal(await page.evaluate(()=>window.customCards.filter(c=>c.type.startsWith("eleconomy-")).length),6);
   assert.doesNotMatch(await card(page,"live").locator("ha-card").innerText(),/\bVA\b/);
@@ -124,6 +135,8 @@ try {
   await settings.getByLabel("Puissance active actuelle",{exact:false}).check();
   await settings.locator("select").first().selectOption("tariff");
   await settings.getByLabel("Prix actuel du kWh",{exact:false}).check();
+  await settings.locator("select").first().selectOption("expenses");
+  await settings.getByLabel("Dépenses hier",{exact:false}).check();
   const apply=settings.getByRole("button",{name:/Appliquer la sélection/});
   assert.ok(await apply.isDisabled());
   await settings.getByLabel(/J’autorise/).check();
@@ -132,6 +145,8 @@ try {
   const exposed=await ws(page,{type:"eleconomy/entities",entry_id:entry,action:"catalogue",language:"fr"});
   assert.equal(exposed.selected.active_power.enabled,true);
   assert.equal(exposed.selected.current_price.enabled,true);
+  await page.waitForFunction(id=>document.querySelector("home-assistant")?.hass?.states?.[id]?.attributes?.evidence==="estimated",
+    exposed.selected.cost_yesterday.id);
   await save(settings,"fr-configuration-activation");
   await go(page,`${dashboard}/collection`);
   await ready(page);
@@ -164,6 +179,18 @@ try {
   await assertVisible(card(page,"live"),".reading");
   await tags.click();
   await page.waitForURL(/\/eleconomy\/resume/);
+
+  await go(page,`${dashboard}/charge`);
+  const batchStart=performance.now(), equipmentBefore=log.filter(x=>x==="equipment_report").length;
+  for(let i=0;i<4;i++){
+    const equipment=card(page,"equipment").nth(i);
+    await equipment.scrollIntoViewIfNeeded();
+    await assertVisible(equipment,".amount");
+  }
+  telemetry.annualEquipment={count:4,ms:Math.round(performance.now()-batchStart),
+    queries:log.filter(x=>x==="equipment_report").length-equipmentBefore};
+  assert.ok(telemetry.annualEquipment.queries<=5);
+  await save(page,"fr-charge-quatre-equipements-annuels");
 
   await page.goto(`${url}${dashboard}/collection?edit=1`);
   for(const kind of types) {
@@ -203,7 +230,8 @@ try {
   await ready(page);
   const priorSubscribe=log.filter(x=>x==="subscribe").length;
   await page.evaluate(()=>window.testSocket.close(4001,"Synthetic reconnect"));
-  await page.waitForFunction(()=>window.testSocket?.readyState===WebSocket.OPEN);
+  await page.waitForFunction(()=>window.testSocket?.readyState===WebSocket.OPEN &&
+    document.querySelector("home-assistant")?.hass?.connected);
   await ready(page);
   assert.ok(log.filter(x=>x==="subscribe").length>priorSubscribe);
   telemetry.subscriptionsAfterNavigation={subscribe:log.filter(x=>x==="subscribe").length,
