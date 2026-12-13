@@ -14,7 +14,7 @@ import {design} from "./design.ts";
 import {rowStyles,settingRow} from "./options.ts";
 import type { Block, Preferences } from "./preferences.ts";
 import { budget, chip, common, comparisonTable, definitions, devices, financeRow, forecast, graph, icon, link,
-  manageLink, missing, observedBill, power, precision, sourceList, sourceName, splitBill, tabsText, tariff, tariffEvidence, tile, unlinkedPayments, wait } from "./views.ts";
+  manageLink, missing, observedBill, power, precision, sourceList, sourceName, splitBill, staleNote, tabsText, tariff, tariffEvidence, tile, unlinkedPayments, wait } from "./views.ts";
 import type { Appearance } from "./views.ts";
 import { analysisStyles, backgroundView, calendarView, climateView, comparisonView, deviceRows } from "./analysis-view.ts";
 import type { Background, CalendarDetail, CalendarMonth, Comparison } from "./analysis-view.ts";
@@ -108,7 +108,6 @@ export class Panel extends LitElement {
   private poll = new Polls();
   private detailsKey = "";
   private pageGeneration = 0;
-  private contextKey = "";
   private importOpen = false;
   private importing = false;
   private importPreview?: ImportResult;
@@ -241,12 +240,9 @@ export class Panel extends LitElement {
     const tab = this.active;
     const generation=++this.pageGeneration;
     const context = !refresh&&this.context || await this.reads.load<Context>("context",ui("context"),refresh) || this.context;
-    if (!context || this.pageGeneration!==generation || this.active !== tab || !this.visible()) return;
+    if (!context || this.reads.read("context").staleSince!==undefined
+        || this.pageGeneration!==generation || this.active !== tab || !this.visible()) return;
     const {today,entry_id} = context;
-    const identity=JSON.stringify([entry_id,today,context.zone,context.scope,context.mode,context.billing,
-      context.sources.map(s=>[s.role,s.entity,s.epoch,s.status==="suspended"||s.status==="reconfirm"])]);
-    if(this.contextKey&&identity!==this.contextKey) this.reads.invalidate(["context"]);
-    this.contextKey=identity;
     if (this.detailsKey && this.detailsKey !== entry_id) this.resetDetails();
     this.detailsKey = entry_id;
     const getTimeline = (key: string, range: Range, resolution: Timeline["resolution"]) =>
@@ -306,11 +302,13 @@ export class Panel extends LitElement {
       const span = this.equipmentRange(today);
       if (validRange(span)) void this.reads.load("equipment",ui("equipment_report",{entry_id,...span,
         lag:this.prefs.equipmentPeriod,resolution:resolutionFor(this.prefs.equipmentPeriod,span),detail:this.detail??""}),refresh);
+      else this.reads.drop("equipment");
       if (this.detail?.startsWith("equipment:")) void this.reads.load("device",ui("device",{entry_id,asset:this.detail,share_only:true}),refresh);
       else this.reads.drop("device");
       if (this.archivedScope && validRange(span,31)) void this.reads.load("archived",{
         type:"eleconomy/finance",view:"history",entry_id,scope:this.archivedScope,...span,
       },refresh);
+      else this.reads.drop("archived");
     } else if (tab === "configuration") {
       void this.reads.load("settings-summary",ui("settings",{entry_id}),refresh);
     } else if (tab === "contrat") {
@@ -803,6 +801,7 @@ export class Panel extends LitElement {
     const pastScope = this.archivedScope;
     return html`<div class="section-stack">
       ${this.periodTools(c,true)}
+      ${staleNote(body,l)}
       ${visibleId?html`<section class="tile device-sheet"><header class="tile-heading"><h2>${icon(appearance[visibleId]?.icon??"mdi:power-plug-outline")} ${title}</h2>
         <button @click=${()=>this.navigate(tabPath("equipements"))}>${this.t("Fermer","Close")}</button></header>
         ${detail?html`<p class="quiet">${[field?.room,field?.category].filter(Boolean).join(" · ")}</p>
@@ -1562,7 +1561,7 @@ export class Panel extends LitElement {
       </header>
       <nav aria-label="Eleconomy">${tabs.map((key,i)=>html`<a aria-label=${tabsText(i,l)} href=${tabPath(key)} aria-current=${key===tab?"page":"false"} @click=${(e:MouseEvent)=>this.goto(e,key)}>
         ${icon(tabIcons[i])}<span>${tabsText(i,l)}</span><span class="short">${[tabsText(0,l),tabsText(1,l),this.t("Appareils","Devices"),"Budget",tabsText(4,l),this.t("Réglages","Settings")][i]}</span></a>`)}</nav>
-        ${context.data ? html`${this.importProgress(context.data)}
+        ${context.data ? html`${staleNote(context,l)}${this.importProgress(context.data)}
           ${this.renderPage(tab,context.data)}` : this.pageShell(tab,context)}
     </main>`;
   }

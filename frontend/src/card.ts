@@ -126,7 +126,7 @@ export class Card extends LitElement {
     const cfg=this.config;
     if (!this.usable() || !cfg) return;
     const ctx=(await this.reads.load<Context>("context",ui("context"),refresh))??this.reads.read<Context>("context").data;
-    if (!ctx || !this.usable() || cfg !== this.config) return;
+    if (!ctx || this.reads.read("context").staleSince!==undefined || !this.usable() || cfg !== this.config) return;
     const entry_id=ctx.entry_id,today=ctx.today;
     if (cfg.blocks.includes("today"))
       void this.reads.load("today",ui("home_observed",{entry_id,periods:["today"], compare:false}),refresh);

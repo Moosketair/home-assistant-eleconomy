@@ -71,10 +71,14 @@ export const tabsText = (index: number, l: string) => [
 ][index];
 export const missing = (l: string) => tr(l,"Indisponible","Unavailable");
 
-export function wait<T>(data: Result<T>, l: string, render: (value: T) => unknown) {
-  if (data.state === "ready" && data.data) return data.staleSince===undefined ? render(data.data) : html`
+export function staleNote(data:Result<unknown>,l:string) {
+  return data.staleSince===undefined ? nothing : html`
     <span class="read-stale-anchor"><span class="read-stale" role="status">${tr(l,"Dernière valeur connue","Last known value")}
-      · ${new Intl.DateTimeFormat(l,{hour:"2-digit",minute:"2-digit"}).format(data.staleSince)}</span></span>${render(data.data)}`;
+      · ${new Intl.DateTimeFormat(l,{hour:"2-digit",minute:"2-digit"}).format(data.staleSince)}</span></span>`;
+}
+
+export function wait<T>(data: Result<T>, l: string, render: (value: T) => unknown) {
+  if (data.state === "ready" && data.data) return html`${staleNote(data,l)}${render(data.data)}`;
   return html`<p class="quiet" role="status">${({
     loading: tr(l,"Chargement…","Loading…"),
     denied: tr(l,"Accès non autorisé · administrateur Home Assistant requis.","Access denied · Home Assistant administrator required."),

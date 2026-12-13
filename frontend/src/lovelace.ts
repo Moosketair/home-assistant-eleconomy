@@ -160,7 +160,7 @@ export class LovelaceCard extends LitElement {
     this.lastRefresh=performance.now();
     const ctx=(await this.reads.load<Context>("context",ui("context",cfg.entry_id?{entry_id:cfg.entry_id}:{}),force)) ??
       this.reads.read<Context>("context").data;
-    if (!ctx || !this.usable || cfg!==this.config) return;
+    if (!ctx || this.reads.read("context").staleSince!==undefined || !this.usable || cfg!==this.config) return;
     const params={entry_id:ctx.entry_id};
     if (this.kind==="live") {
       void this.refreshLive(force,true);

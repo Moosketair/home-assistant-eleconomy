@@ -251,6 +251,65 @@ test("queued projections from a departed page are skipped and instant reads bypa
   assert.equal((await Promise.all([first,second,abandoned,watts]))[2],undefined);
   assert.equal(sent.length,3);
 });
+
+test("a new civil day or source epoch clears active and saved reads before context resolves",async()=>{
+  const pending:((value:unknown)=>void)[]=[];
+  const reader=new Reads(()=>{});
+  reader.update({connection:{},user:{id:"a",is_admin:true},
+    callWS:()=>new Promise(resolve=>pending.push(resolve))} as Hass);
+  const context=ui("context"), daily=ui("home_observed",{entry_id:"fixture",periods:["today"]});
+  const scope={entry_id:"fixture",today:"2026-12-13",zone:"UTC",scope:"grid_import",
+    sources:[{role:"energy",entity:"sensor.synthetic",epoch:4}],billing:{}};
+  const first=reader.load("context",context);
+  pending[0](scope);
+  await first;
+  const expense=reader.load("today",daily);
+  pending[1]({today:"old"});
+  await expense;
+  const refreshed=reader.load("context",context,true);
+  const following=reader.load("context",context);
+  const old=reader.load("today",daily,true);
+  pending[2]({...scope,today:"2026-12-14"});
+  assert.deepEqual(await refreshed,await following);
+  assert.deepEqual(reader.read("today"),{state:"loading"});
+  pending[3]({today:"delayed"});
+  assert.equal(await old,undefined);
+  const current=reader.load("today",daily);
+  pending[4]({today:"current"});
+  await current;
+  reader.retain(["context"]);
+  const changed=reader.load("context",context,true);
+  pending[5]({...scope,today:"2026-12-14",sources:[{...scope.sources[0],epoch:5}]});
+  await changed;
+  const fresh=reader.load("today",daily);
+  assert.equal(pending.length,7);
+  pending[6]({today:"new source"});
+  await fresh;
+  reader.update();
+});
+
+test("retained instant data stops rendering at its validity deadline",async()=>{
+  const original=Date.now;
+  let now=Date.now();
+  Date.now=()=>now;
+  const reader=new Reads(()=>{});
+  try {
+    let available=true;
+    reader.update({connection:{},user:{id:"a",is_admin:true},callWS:async()=>{
+      if(!available)throw {code:"eleconomy_storage"};
+      return {power:{valid_until:(now+2500)*1000},tariff:{next_at:(now+5000)*1000}};
+    }} as Hass);
+    await reader.load("instant",ui("instant"));
+    available=false;
+    await reader.load("instant",ui("instant"),true);
+    assert.equal(reader.read("instant").expires,now+2500);
+    now+=2500;
+    assert.deepEqual(reader.read("instant"),{state:"error"});
+  } finally {
+    reader.update();
+    Date.now=original;
+  }
+});
 test("editing a trial clears the in-flight answer before the debounced request",async()=>{
   const pending:((obj:unknown)=>void)[]=[];
   const client=new Reads(()=>{});

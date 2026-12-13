@@ -1,4 +1,4 @@
-import type { Hass } from "./model.ts";
+import type { Context, Hass } from "./model.ts";
 
 type Status = "loading" | "ready" | "offline" | "denied" | "not_found" | "error";
 export interface Result<T> { state: Status; data?: T; staleSince?: number; expires?: number }
@@ -20,6 +20,12 @@ function staleDeadline(view:string|undefined, lane:Lane) {
   if(view!=="instant") return lane.at+STALE_MS;
   const live=lane.result.data as {power?:{valid_until?:number};tariff?:{next_at?:number}}|undefined;
   return Math.min(lane.at+15_000,(live?.power?.valid_until??Infinity)/1000,(live?.tariff?.next_at??Infinity)/1000);
+}
+
+function contextAuthority(context: Context) {
+  const {entry_id,today,zone,scope,mode,billing,recorder_ok,sources}=context;
+  return JSON.stringify([entry_id,today,zone,scope,mode,billing,recorder_ok,sources?.map(s=>
+    [s.role,s.entity,s.scope,s.epoch,s.status==="suspended"||s.status==="reconfirm",s.issue==="incompatible"])]);
 }
 
 // Coalesce simultaneous identical requests on the same connection/identity.
@@ -71,6 +77,8 @@ export class Reads {
   private connection?: object;
   private socket?: object;
   private denied = false;
+  private contextKey = "";
+  private expiry?: ReturnType<typeof setTimeout>;
   private hass?: Hass;
   private readonly redraw: () => void;
 
@@ -93,11 +101,30 @@ export class Reads {
     this.clear();
     return true;
   }
-  clear() { this.lanes.clear(); this.saved.clear(); this.redraw(); }
-  drop(name: string) { if (this.lanes.delete(name)) this.redraw(); }
+  clear() { this.contextKey=""; this.saved.clear(); this.retain([]); }
+  drop(name: string) {
+    if (this.lanes.delete(name)) {
+      this.scheduleExpiry();
+      this.redraw();
+    }
+  }
   retain(names: readonly string[]) {
     for (const name of this.lanes.keys()) if (!names.includes(name)) this.lanes.delete(name);
+    this.scheduleExpiry();
     this.redraw();
+  }
+  private scheduleExpiry() {
+    clearTimeout(this.expiry);
+    const now=Date.now();
+    let next=Infinity;
+    for (const lane of this.lanes.values()) {
+      const expiry=lane.result.expires;
+      if(expiry!==undefined&&expiry>now) next=Math.min(next,expiry);
+    }
+    if(Number.isFinite(next)) this.expiry=setTimeout(()=>{
+      this.scheduleExpiry();
+      this.redraw();
+    },next-now);
   }
   forget() { this.saved.clear(); }
   invalidate(names: readonly string[] = []) {
@@ -131,9 +158,7 @@ export class Reads {
     }
     if (old?.key === key && (old.busy || !refresh)) {
       if (old.busy && refresh) old.again = true;
-      if(old.result.state==="ready"&&old.result.staleSince===undefined)
-        return old.result.data as T;
-      return (old.pending??(!refresh&&this.read(name).data)) as Promise<T|undefined>|T|undefined;
+      return (old.pending??this.read(name).data) as Promise<T|undefined>|T|undefined;
     }
     const lane:Lane = {key, result: old?.result.state === "ready" ? old.result : {state: "loading"},
         at:old?.at??0,busy: true, again: false};
@@ -142,6 +167,11 @@ export class Reads {
       try {
         const data = await call<T>(hass,user,key,message,()=>this.lanes.get(name)===lane&&connection.socket===socket);
         if (this.lanes.get(name) !== lane||connection.socket!==socket) return;
+        if (terms.type==="eleconomy/ui"&&terms.view==="context"&&data) {
+          const authority=contextAuthority(data as unknown as Context);
+          if (this.contextKey&&authority!==this.contextKey) this.invalidate([name]);
+          this.contextKey=authority;
+        }
         lane.result = {state: "ready", data};
         lane.at=Date.now();
         if(!inert){
@@ -159,7 +189,7 @@ export class Reads {
           return;
         }
         if (this.lanes.get(name) !== lane) return;
-        const keep=terms.type==="eleconomy/ui"&&(!inert||terms.view==="instant");
+         const keep=terms.type==="eleconomy/ui"&&(!inert||terms.view==="instant"||terms.view==="context");
         const transient = code==="eleconomy_busy" || code==="eleconomy_storage" || code==="timeout" || code==="unknown_error";
         const expires=staleDeadline(terms.view,lane);
         this.saved.delete(key);
@@ -174,6 +204,7 @@ export class Reads {
         lane.busy = false;
         lane.pending = undefined;
         if (this.lanes.get(name) === lane) {
+          this.scheduleExpiry();
           this.redraw();
           if (lane.again && lane.result.state !== "denied" && lane.result.state !== "not_found")
             void this.load(name,message,true);
