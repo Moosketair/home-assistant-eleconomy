@@ -152,7 +152,7 @@ export class Card extends LitElement {
     }
     if (cfg.blocks.includes("comparison"))
       void this.reads.load("reliable",ui("reliability",{entry_id,start:addDays(today,-6),end:addDays(today,1)}),refresh);
-    if (live) void this.fetchLive(refresh);
+    if (live||!this.reads.has("live")) void this.fetchLive(refresh);
   }
   private show(key:CardBlock,ctx:Context,c:CardConfig) {
     const l=this.l;

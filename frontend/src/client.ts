@@ -139,16 +139,27 @@ export class Reads {
     // Detach affected lanes, including queued reads: their old promises can no
     // longer publish. Shared in-flight requests were fenced once by listen().
     const touches=(start:string,end:string)=>days.some(day=>start<=day&&day<end);
+    // A close for the last known day can already belong to the next civil day.
+    // Revalidate with the server, not the browser's clock or time zone.
+    const checkDay=today&&days.some(day=>day>=today);
+    type Reference={reference_start:string;reference_end:string};
     const filter=(lane:Lane): Lane|undefined=>{
       const {view,start,end,periods,compare}=JSON.parse(lane.key);
+      if(view==="context"&&checkDay)
+        return {key:lane.key,at:lane.at,dirty:true,result:lane.result};
       if(["context","instant","power","contracts","settings","assets","rate_edit"].includes(view)) return lane;
       if(["timeline","equipment","reliability"].includes(view)&&start&&end&&!touches(start,end)) return lane;
-      if((view==="comparison"||view==="compare_series")&&start&&end&&!lane.busy&&!touches(start,end)){
-        const ref=(lane.result.data as {reference_start?:string}|undefined)?.reference_start;
+      if((view==="comparison"||view==="compare_series")&&start&&end&&!touches(start,end)){
+        const ref=(lane.result.data as Reference|undefined)?.reference_start;
         if(ref&&!touches(ref,addDays(ref,dayCount({start,end})))) return lane;
       }
       if(view==="home_observed"&&today){
-        const data=lane.result.data as Record<string,{row:unknown;comparison?:{reference_start:string;reference_end:string}}>;
+        const data=lane.result.data as Record<string,{row:{day?:string};comparison?:Reference}>;
+        // Relative periods are resolved at request time. A newer signal can
+        // overtake both the context and a response crossing midnight.
+        const observedDay=data?.today?.row.day;
+        if(observedDay&&observedDay!==today) return;
+        if((lane.busy||!observedDay)&&days.some(day=>day>today)) return;
         const remaining={...data};
         let changed=false;
         for(const p of periods){
@@ -158,7 +169,7 @@ export class Reads {
             changed=true;
           } else if(compare!==false){
             const ref=data?.[p]?.comparison;
-            if(lane.busy||!ref||touches(ref.reference_start,
+            if(!ref||touches(ref.reference_start,
               ref.reference_end>ref.reference_start?ref.reference_end:addDays(ref.reference_start,1))){
               if(data?.[p]) remaining[p]={row:data[p].row};
               changed=true;
@@ -170,6 +181,10 @@ export class Reads {
           return {key:lane.key,at:lane.at,dirty:true,result:{...lane.result,data:remaining}};
       }
       if(view==="equipment_report"&&start&&end&&!touches(start,end)&&lane.result.data){
+        // All eligible branches and groups share the report's closed prefix.
+        const report=lane.result.data as {comparisons:Record<string,Reference|null>;comparison?:Reference};
+        const ref=report.comparison??Object.values(report.comparisons).find(Boolean);
+        if(ref&&!touches(ref.reference_start,ref.reference_end)) return lane;
         const data={...lane.result.data,comparisons:{},comparison:null};
         return {key:lane.key,at:lane.at,dirty:true,result:{...lane.result,data}};
       }

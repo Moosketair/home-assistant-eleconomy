@@ -243,7 +243,7 @@ export class Panel extends LitElement {
     if (!this.visible() || !this.hass?.user?.is_admin || this.hass.connected === false) return;
     const tab = this.active;
     const generation=++this.pageGeneration;
-    const context = !refresh&&this.context || await this.reads.load<Context>("context",ui("context"),refresh) || this.context;
+    const context = await this.reads.load<Context>("context",ui("context"),refresh) || this.context;
     if (!context || this.reads.read("context").staleSince!==undefined
         || this.pageGeneration!==generation || this.active !== tab || !this.visible()) return;
     const {today,entry_id} = context;
@@ -261,7 +261,7 @@ export class Panel extends LitElement {
     if (tab === "resume") {
       const selection = this.prefs.summary;
       const periods=(["today","yesterday","month","year"] as const).filter(period=>selection.includes(period));
-      if(live) void this.fetchLive(refresh);
+      if(live||!this.reads.has("live")) void this.fetchLive(refresh);
       if(selection.includes("today")) void this.reads.load("observed-today",ui("home_observed",{entry_id,periods:["today"],compare:false}),refresh);
       else this.reads.drop("observed-today");
       if(periods.length) void this.reads.load("observed",ui("home_observed",{entry_id,periods}),refresh);
@@ -319,13 +319,13 @@ export class Panel extends LitElement {
       void this.reads.load("dashboard",ui("dashboard",{entry_id}),refresh);
       void this.reads.load("contracts",{type:"eleconomy/finance",view:"contracts",entry_id},refresh);
       if (context.mode!=="local") void this.reads.load("remote",ui("remote_status",{entry_id}),refresh);
-      if (live) void this.fetchLive(refresh);
+      if (live||!this.reads.has("live")) void this.fetchLive(refresh);
     } else if(tab==="fiabilite") {
        void this.reads.load("provenance",ui("provenance",{entry_id,day:rangeFor(today,"month",this.calendarOffset).start}),refresh);
        if(this.calendarDay)void this.reads.load("calendar_detail",ui("calendar_detail",{entry_id,day:this.calendarDay,include_curve:false}),refresh);
       const span = this.reliabilityRange(today);
       if (validRange(span,31)) void this.reads.load("reliable",ui("reliability",{entry_id,...span}),refresh);
-      if (live) void this.fetchLive(refresh);
+      if (live||!this.reads.has("live")) void this.fetchLive(refresh);
       if (context.mode && context.mode!=="local")
         void this.reads.load("remote",ui("remote_status",{entry_id}),refresh);
     }

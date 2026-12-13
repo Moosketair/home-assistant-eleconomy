@@ -461,3 +461,69 @@ test("dated corrections separate the actual, reference, hidden days and forecast
   assert.equal(calls.length,5);
   reader.update();
 });
+
+test("an unrelated correction leaves visible comparisons intact during refresh",async()=>{
+  const today="2026-12-13", span={start:today,end:"2026-12-14"};
+  const comparison={reference_start:"2026-12-12",reference_end:today};
+  const pending:((value:unknown)=>void)[]=[];
+  const reader=new Reads(()=>{});
+  reader.update({user:{id:"fixture",is_admin:true},connection:{},
+    callWS:()=>new Promise(resolve=>pending.push(resolve))} as Hass);
+  for(const [message,value] of [
+    [ui("comparison",{...span,lag:"day"}),comparison],
+    [ui("compare_series",{...span,lag:"day",resolution:"half"}),{...comparison,points:[]}],
+    [ui("home_observed",{periods:["today"]}),{today:{row:{day:today},comparison}}],
+  ] as const){
+    const first=reader.load("ref",message);
+    pending.shift()!(value);
+    await first;
+    const old=reader.load("ref",message,true);
+    reader.invalidateDays(["2024-01-01"],today);
+    assert.deepEqual(reader.read("ref").data,value);
+    reader.invalidateDays([comparison.reference_start],today);
+    pending.shift()!(value);
+    assert.equal(await old,undefined);
+    assert.notDeepEqual(reader.read("ref").data,value);
+    reader.drop("ref");
+  }
+  reader.update();
+});
+
+test("annual equipment comparisons depend on the paired year, not every prior year",async()=>{
+  const reader=new Reads(()=>{});
+  const ref={reference_start:"2025-01-01",reference_end:"2025-12-13"};
+  const report={comparison:ref,comparisons:{meter:ref},assets:["meter"]};
+  let calls=0;
+  reader.update({user:{id:"fixture",is_admin:true},connection:{},callWS:async()=>{calls++;return report;}} as Hass);
+  const message=ui("equipment_report",{start:"2026-01-01",end:"2026-12-14",lag:"year"});
+  await reader.load("annual",message);
+  reader.invalidateDays(["2024-01-01"],"2026-12-13");
+  assert.deepEqual(reader.read("annual").data,report);
+  reader.retain([]);
+  await reader.load("annual",message);
+  assert.equal(calls,1);
+  reader.invalidateDays(["2025-02-01"],"2026-12-13");
+  assert.deepEqual(reader.read("annual").data,{...report,comparison:null,comparisons:{}});
+  await reader.load("annual",message);
+  assert.equal(calls,2);
+  reader.update();
+});
+
+test("a closing signal rechecks the civil day and a newer correction fences a stale context",async()=>{
+  const reader=new Reads(()=>{});
+  const before="2026-12-31",after="2027-01-01";
+  let today=before;
+  const context=ui("context"),day=ui("home_observed",{periods:["today"],compare:false});
+  reader.update({user:{id:"fixture",is_admin:true},connection:{},callWS:async(m:{view:string})=>
+    m.view==="context"?{today}:{today:{row:{day:today}}}} as Hass);
+  await reader.load("context",context);
+  await reader.load("actual",day);
+  today=after;
+  reader.invalidateDays([before],before);
+  await reader.load("actual",day);
+  reader.invalidateDays([after],before);
+  assert.equal(reader.read("actual").data,undefined);
+  assert.deepEqual(await reader.load("context",context),{today:after});
+  assert.deepEqual(await reader.load("actual",day),{today:{row:{day:after}}});
+  reader.update();
+});
