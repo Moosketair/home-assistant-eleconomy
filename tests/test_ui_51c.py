@@ -96,3 +96,44 @@ def test_device_report_excludes_children_and_rejects_missing_peer(tmp_path, monk
     assert group["detail"] == result["detail"] and not group["shares"]
     import_day(store, epoch[a.role], day-ONE, [(None, None, "2")])
     assert report()["comparison"]["eur"]["percent"] == 100
+
+
+def test_focused_equipment_groups_keep_attested_physical_ancestors(tmp_path, monkeypatch):
+    parent_a, parent_b, child_a, child_b, sibling, spare = (
+        Source("equipment:"+key,"sensor."+key,key,"energy","equipment:"+key)
+        for key in ("parent_a","parent_b","child_a","child_b","sibling","spare")
+    )
+    sources = (parent_a,parent_b,child_a,child_b,sibling,spare)
+    store, fin, epoch = build(tmp_path,extra=sources)
+    contract(fin,prices={"base":".2"},monthly="30")
+    first = date(2026,11,12)
+    for role, q in [("energy","24"),*((src.role,str(q)) for src,q in zip(sources,[9,8,2,3,1,1]))]:
+        import_day(store,epoch[role],first,[(None,None,q)])
+    end = first+ONE
+    now = bounds(end,store.zone)[0]
+    bindings = {"grid":[epoch["energy"]], **{src.scope:[epoch[src.role]] for src in sources}}
+    original_rows = fin.rows
+    scopes = []
+
+    def observe_rows(db,catalog,scope,*span):
+        scopes.append(scope)
+        return original_rows(db,catalog,scope,*span)
+
+    monkeypatch.setattr(fin,"rows",observe_rows)
+    for members, kwh in [((child_a,child_b),5),((child_a,sibling),None),((parent_a,child_a,child_b),12)]:
+        nodes = {src.entity:{"room":"Kitchen" if src in members else ""} for src in sources}
+        for child,parent in [(child_a,parent_a),(child_b,parent_b),(sibling,parent_a)]:
+            nodes[child.entity]["parent"] = parent.entity
+        graph = graph_settings({"disjoint":True,"devices":nodes},{src.entity:src.scope for src in sources},"grid")
+        args = (fin,"grid",first,end,graph,bindings,now,"day","room:Kitchen","day")
+        full = equipment_report(*args)
+        scopes.clear()
+        focus = equipment_report(*args,focus=True)
+        assert focus.get("detail") == full.get("detail")
+        assert set(scopes).isdisjoint({"grid",spare.scope})
+        if kwh is None:
+            assert focus["groups"]["room"]["Kitchen"]["summary"] is None
+        else:
+            summary = focus["detail"]["summary"]
+            assert summary["kwh"] == kwh and summary["energy"] == Fraction(kwh,5)
+            assert summary["subscription"] is None

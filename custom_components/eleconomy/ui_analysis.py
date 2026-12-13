@@ -224,7 +224,9 @@ def _focus_equipment(graph, detail):
         while (parent := devices[key]["parent"]) is not None and parent not in needed:
             needed.add(parent)
             key = parent
-    return {**graph, "devices": {key: {**devices[key], "include": key in selected} for key in needed}}
+    # Ancestors are not group members unless their configured label matches,
+    # but their inclusion is part of the proof that branches are disjoint.
+    return {**graph, "devices": {key: devices[key] for key in needed}}
 
 
 def equipment_report(finance, scope, start, end, graph, bindings, now, lag, detail, resolution, *, focus=False):
