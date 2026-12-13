@@ -127,7 +127,11 @@ export class Panel extends LitElement {
         if(!document.hidden) void this.fetchPage();
         return;
       }
-      if(change.kind==="days") this.reads.forget();
+      if(change.kind==="days" && this.context?.entry_id===change.entry_id){
+        this.reads.invalidate(["context","live","power","contracts","remote","settings-summary","rate-edit"],false);
+        if(!document.hidden && this.visible()) void this.fetchPage(false,false);
+        return;
+      }
       if (!this.visible() || this.context?.entry_id!==change.entry_id) return;
       if (change.kind==="live") void this.fetchLive(true,false);
       // Reliability also shows the import status from its own read, not only the context.

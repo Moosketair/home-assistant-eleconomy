@@ -128,10 +128,9 @@ export class Reads {
       this.redraw();
     },next-now);
   }
-  forget() { this.saved.clear(); }
   invalidate(names: readonly string[] = [], shared = true) {
     if (shared && this.connection) inflight.delete(this.connection);
-    this.forget();
+    this.saved.clear();
     this.retain(names);
   }
   has(name: string) { return this.lanes.has(name); }
@@ -251,7 +250,7 @@ function listen(hass: Hass, user: string, listener: Listener) {
     list.set(user,group);
     state = group;
     void c.subscribeMessage<Change>(event=>{
-      if (invalidates(event)) inflight.delete(c);
+      if (invalidates(event) || event.kind==="days") inflight.delete(c);
       for (const f of group.listeners) f(event);
     }, {type:"eleconomy/subscribe"}).then(stop=>{
       if (!group.listeners.size) stop();

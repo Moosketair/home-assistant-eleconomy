@@ -389,22 +389,41 @@ test("cut rejects old reads in every mounted view and does not coalesce new work
   }
 });
 
-test("dated historical changes are delivered even while the document is hidden",async()=>{
+test("a dated correction fences the old in-flight result even while the card is hidden",async()=>{
   const changes:{kind:string; entry_id:string; days?:string[]}[]=[];
   let event:(change:typeof changes[number])=>void=()=>{};
   const root=globalThis as unknown as Record<string,unknown>;
   root.document={hidden:true,addEventListener:()=>{},removeEventListener:()=>{}};
   root.window={setInterval:()=>1,clearInterval:()=>{}};
-  const poll=new Polls();
+  const poll=new Polls(), reader=new Reads(()=>{});
+  const pending:((value:unknown)=>void)[]=[];
+  const hass={user:{id:"fixture",is_admin:true},
+    connection:{subscribeMessage:async (on:typeof event)=>{event=on;return ()=>{};}},
+    callWS:()=>new Promise(resolve=>pending.push(resolve))} as Hass;
+  const request=ui("timeline",{entry_id:"fixture",start:"2026-12-13",end:"2026-12-14"});
   try {
-    poll.start(0,0,()=>{},()=>{},change=>changes.push(change),()=>{});
-    poll.sync({user:{id:"fixture",is_admin:true},
-      connection:{subscribeMessage:async on=>{event=on as typeof event;return ()=>{};}}});
+    reader.update(hass);
+    poll.start(0,0,()=>{},()=>{},change=>{
+      changes.push(change);
+      reader.invalidate(["context"],false);
+    },()=>{});
+    poll.sync(hass);
+    const obsolete=reader.load("day",request);
+    reader.retain(["context"]);
     event({entry_id:"fixture",kind:"live"});
     event({entry_id:"fixture",kind:"days",days:["2026-12-13"]});
     assert.deepEqual(changes,[{entry_id:"fixture",kind:"days",days:["2026-12-13"]}]);
+    assert.equal(pending.length,1);
+    const afterReturn=reader.load("day",request);
+    assert.equal(pending.length,2);
+    pending[1]({total:"14"});
+    assert.deepEqual(await afterReturn,{total:"14"});
+    pending[0]({total:"13"});
+    assert.equal(await obsolete,undefined);
+    assert.deepEqual(reader.read("day").data,{total:"14"});
   } finally {
     poll.stop();
+    reader.update();
     delete root.document;
     delete root.window;
   }
