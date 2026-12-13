@@ -6,6 +6,7 @@ from dataclasses import asdict, replace
 from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
+from functools import cached_property
 from itertools import chain, islice
 import json
 from os.path import lexists
@@ -25,6 +26,26 @@ from .nucleus.store import Change, Store, dump
 from .nucleus.valuation import Tariffs, value
 
 _READ_ROWS = ContextVar("eleconomy_read_rows", default=None)
+
+
+class _Snapshot:
+    """Owned by a single read transaction. No data cross a commit."""
+
+    def __init__(self, db):
+        self.db = db
+        self.rows = {}
+        self.proofs = {}
+        self.halves = {}
+
+    @cached_property
+    def closed_before(self):
+        return Store._get(self.db, "closed_before", "")
+
+
+def _snapshot(db):
+    current = _READ_ROWS.get()
+    return current if current is not None and current.db is db else None
+
 
 class TransitionRequired(ValueError):
     """Do not open, repair or replace an older database."""
@@ -180,11 +201,24 @@ class HAStore(Store):
     @contextmanager
     def transaction(self, *, write=True):
         with self._tx(write) as db:
-            token = _READ_ROWS.set((db, {}) if not write else None)
+            token = _READ_ROWS.set(_Snapshot(db) if not write else None)
             try:
                 yield db
             finally:
                 _READ_ROWS.reset(token)
+
+    def _published(self, db, key, anchor):
+        snapshot = _snapshot(db)
+        if snapshot is None or key[2]:
+            return super()._published(db, key, anchor)
+        # A prefix comparison needs the two daily proofs again, not a year
+        # of decoded cells. Keep just the last pair, including empty proofs.
+        proofs = snapshot.proofs
+        if key not in proofs:
+            if len(proofs) >= 2:
+                del proofs[next(iter(proofs))]
+            proofs[key] = super()._published(db, key, anchor)
+        return proofs[key]
 
     def _catalog(self, db):
         return catalog_from(db, self.zone)
@@ -759,29 +793,37 @@ class HAStore(Store):
 
     def half_rows(self, db, catalog, scope, day, now, *, expenses=False, until=None):
         a, b = bounds(day, self.zone)
+        snapshot = _snapshot(db)
+        key = (catalog, scope, day, now if now is not None and now < b else None, expenses)
         if until is not None:
             b = min(b, until)
-        closed_before = self._get(db, "closed_before")
+        closed_before = snapshot.closed_before if snapshot else self._get(db, "closed_before")
         observed = instant(now).astimezone(self.zone).date() if now is not None else None
         floor = max(filter(None, (observed, date.fromisoformat(closed_before) if closed_before else None)),
                     default=None)
         if floor and day < floor - timedelta(days=self.policy.half_days):
             return []
+        cached = snapshot.halves.get(key, {}) if snapshot else {}
+        if until is None and cached.get("complete"):
+            return [row.copy() for row in cached["rows"]]
         _, selected, _, _, _ = self._published(db, (_scope(scope), str(day), 0), a)
         tariffs = Tariffs(catalog)
         parts = {}
+        previous = cached.get("rows", ())
+        resume = min(b, cached.get("through", a))
+        resume -= (resume-a) % HALF
         for g in selected.native:
             buckets = {}
             for c in g.cells:
                 # Only cells wholly owned by a bin. No synthetic half-hours from stats.
                 at = a + (c.start-a)//HALF*HALF
-                if c.end <= at + HALF and (until is None or c.end <= until) and (now is None or c.end <= now):
+                if at >= resume and c.end <= at + HALF and (until is None or c.end <= until) and (now is None or c.end <= now):
                     buckets.setdefault(at, []).append(c)
             for at, cells in buckets.items():
                 parts.setdefault(at, []).append(Group(g.series, tuple(cells)))
-        output = []
+        output = [r.copy() for r in previous[:(resume-a)//HALF]]
         general = expenses and scope in ("grid", "grid_import", "site_load")
-        for at in range(a, b, HALF):
+        for at in range(resume, b, HALF):
             view = View(tuple(parts.get(at, ())))
             end = min(at+HALF, b)
             cost = value(view, tariffs, valued=scope != "site_load", complete=view.support == ((at, end),),
@@ -791,7 +833,11 @@ class HAStore(Store):
             if not expenses:
                 row["total"] = None  # The raw history detail is not an expense series.
             output.append(row)
-        return output if parts or any(row["subscription"] is not None for row in output) else []
+        if not parts and not any(row["subscription"] is not None or row["kwh"] is not None for row in output):
+            return []
+        if snapshot and len(snapshot.halves) < 4 and len(output) > len(previous):
+            snapshot.halves[key] = {"rows": [r.copy() for r in output], "through": b, "complete": until is None}
+        return output
 
 
 class HAFinance(Finance):
@@ -804,6 +850,21 @@ class HAFinance(Finance):
         if not 0 < (end-start).days <= 3660:
             raise ValueError("Finance range out of bounds")
         tariffs = Tariffs(catalog)
+        if scope.startswith("equipment:") and _snapshot(db) and (end-start).days > 1:
+            # Walk one indexed cursor per branch. Missing civil days still
+            # project an empty proof; never zip sparse evidence to dense dates.
+            records = iter(db.execute(
+                "SELECT day,revision,payload FROM days WHERE scope=? AND bridge=0 AND day>=? AND day<? ORDER BY day",
+                (scope, str(start), str(end))))
+            record = next(records, None)
+            output = []
+            for day in days(start, end):
+                raw = None
+                if record and record[0] == str(day):
+                    raw = record[1:]
+                    record = next(records, None)
+                output.append(self.day_row(db, catalog, scope, day, tariffs=tariffs, packet=raw))
+            return output
         return [self.day_row(db, catalog, scope, day, tariffs=tariffs) for day in days(start, end)]
 
     def period_summary(self, db, catalog, scope, rows, *, now=None):
@@ -836,14 +897,16 @@ class HAFinance(Finance):
                         out.update(through=through, includes_today=True)
         return out
 
-    def day_row(self, db, catalog, scope, day, *, open_at=None, tariffs=None):
-        snapshot = _READ_ROWS.get()
-        rows = snapshot[1] if snapshot is not None and snapshot[0] is db else None
+    def day_row(self, db, catalog, scope, day, *, open_at=None, tariffs=None, packet=...):
+        snapshot = _snapshot(db)
+        rows = snapshot.rows if snapshot else None
         key = (catalog, scope, day, open_at)
         if rows is not None and key in rows:
             return rows[key].copy()
         tariffs = tariffs or Tariffs(catalog)
-        report = self.store._report(db, _scope(scope), day, tariffs, open_at=open_at)
+        published = None if packet is ... else self.store._decode(packet, bounds(day, self.store.zone)[0])
+        report = self.store._report(db, _scope(scope), day, tariffs, open_at=open_at,
+                                    closed_before=snapshot.closed_before if snapshot else None, published=published)
         row = self.project(report.view, report.cost, report.domain, day, scope, tariffs,
                            open_at=open_at, local=report.local, local_cost=report.local_cost)
         if rows is not None and len(rows) < 1200:

@@ -72,6 +72,44 @@ def _priced(s, c, tariffs):
     return rows
 
 
+def _priced_cells(cells, tariffs):
+    """Combine contiguous energy only inside one unchanged tariff slice.
+
+    Never split a cell, cross a revision, change its quality or coalesce
+    competing claims. The original cells still determine coverage and rank.
+    """
+    start = stop = 0
+    i = 0
+    while i < len(cells):
+        begin = i
+        first = cells[i]
+        i += 1
+        left, right = first.start, first.end
+        if len(first.support) != 1:
+            yield first
+            continue
+        if not start <= left < stop:
+            day = day_at(left, tariffs.catalog.zone)
+            start, stop, _ = next(row for row in tariffs.catalog.slices(day) if row[0] <= left < row[1])
+        repeated = True
+        while i < len(cells) and right < stop:
+            c = cells[i]
+            if (c.start != right or c.end > stop or len(c.support) != 1
+                    or c.quality != first.quality):
+                break
+            repeated = repeated and c.kwh is first.kwh
+            right = c.end
+            i += 1
+        if right == first.end:
+            yield first
+        else:
+            quantity = first.kwh * (i-begin) if repeated else sum(c.kwh for c in cells[begin:i])
+            if quantity <= 10**12:
+                yield Cell(((left, right),), quantity, first.quality)
+            else:
+                yield from cells[begin:i]
+
+
 def _allocate(groups, tariffs, *, compare):
     q = eq = Fraction()
     value = estimate = None
@@ -93,6 +131,8 @@ def _allocate(groups, tariffs, *, compare):
             proved = sum((c.kwh for c in cells if c.quality not in UNCERTAIN), Fraction())
             quality = "estimated" if any(c.quality in UNCERTAIN for c in cells) else cells[0].quality
             cells = (Cell(support, sum(c.kwh for c in cells), quality),)
+        elif not compare and s.role == "energy" and len(cells) > 1:
+            cells = _priced_cells(cells, tariffs)
         for c in cells:
             rows = _priced(s, c, tariffs)
             cats = {r[3] for r in rows}
@@ -195,7 +235,7 @@ def value(view, tariffs, *, day=None, general=False, complete=False, provisional
         excess = max(max(bound, register_claim)-view.kwh, _support_excess(alt_support, native_support)) or None
         if excess is not None:
             variants.pop()
-    result, _ = max(variants, key=lambda pair: (
+    result, _ = variants[0] if len(variants) == 1 else max(variants, key=lambda pair: (
         pair[0][0], any(g.series.category for g in pair[1]),
         min((QUALITIES.index(c.quality) for g in pair[1] for c in g.cells), default=-1),
         -max((c.resolution for g in pair[1] for c in g.cells), default=0),

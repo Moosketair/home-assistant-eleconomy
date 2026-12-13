@@ -4,6 +4,7 @@ from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from fractions import Fraction
+from functools import cached_property
 from hashlib import sha256
 
 from ..engine.model import HOUR, REGIMES
@@ -61,11 +62,12 @@ class Cell:
         for (_, end), (start, _) in zip(self.support, self.support[1:]):
             if end > start:
                 raise ValueError("Invalid support order")
-        quantity = Fraction(self.kwh)
-        if not 0 <= quantity <= 10**12:
+        quantity = self.kwh if type(self.kwh) is Fraction else Fraction(self.kwh)
+        if not 0 <= quantity.numerator <= 10**12 * quantity.denominator:
             raise ValueError("Invalid quantity")
         object.__setattr__(self, "kwh", quantity)
-        object.__setattr__(self, "support", union(self.support))
+        if len(self.support) != 1 or type(self.support) is not tuple:
+            object.__setattr__(self, "support", union(self.support))
         if self.index and (self.quality not in ("measured", "corrected") or len(self.support) != 1):
             raise ValueError("Invalid index delta")
 
@@ -148,11 +150,17 @@ class View:
     native: tuple[Group, ...] = ()
     alternative: tuple[Group, ...] = ()
 
-    @property
+    @cached_property
     def kwh(self):
-        return sum((c.kwh for g in self.native for c in g.cells), Fraction()) if self.native else None
+        if not self.native:
+            return None
+        if len(self.native) == 1 and (cells := self.native[0].cells):
+            quantity = cells[0].kwh
+            if all(c.kwh is quantity for c in cells):
+                return quantity * len(cells)
+        return sum((c.kwh for g in self.native for c in g.cells), Fraction())
 
-    @property
+    @cached_property
     def support(self):
         return union(s for g in self.native for c in g.cells for s in c.support)
 
@@ -366,7 +374,13 @@ def unpack(raw, anchor):
             else:
                 width, quality, step, index = spec
                 start = anchor + offset
-                cells.extend(cell(start + i*width, start + (i+1)*width, q, quality=quality, step=step, index=index)
-                             for i, q in enumerate(values))
+                # Repeated quantities in a run share only their immutable exact
+                # fraction. Each cell retains its own validated support and flags.
+                previous = quantity = None
+                for i, q in enumerate(values):
+                    if type(q) is not str or q != previous:
+                        previous = q
+                        quantity = Fraction(q) if type(q) is str else q
+                    cells.append(Cell(((start + i*width, start + (i+1)*width),), quantity, quality, step, index))
         result.append(Group(Series(*series), tuple(cells)))
     return tuple(result)

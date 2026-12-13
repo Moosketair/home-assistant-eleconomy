@@ -104,8 +104,8 @@ export class Card extends LitElement {
       }
       if (current?.entry_id !== change.entry_id || change.kind==="import") return;
       if(change.kind==="days"){
-        this.reads.invalidate(["context","live","power"],false);
-        if (this.usable()&&!document.hidden) void this.fetchAll(true,false);
+        const changed=this.reads.invalidateDays(change.days!,current.today);
+        if (changed && this.usable()&&!document.hidden) void this.fetchAll(false,false);
         return;
       }
       if(!this.usable()) return;

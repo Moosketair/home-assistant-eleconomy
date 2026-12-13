@@ -1,9 +1,10 @@
+import { addDays, dayCount, rangeFor } from "./model.ts";
 import type { Context, Hass, Live } from "./model.ts";
 
 type Status = "loading" | "ready" | "offline" | "denied" | "not_found" | "error";
 export interface Result<T> { state: Status; data?: T; staleSince?: number; expires?: number }
 type Lane = {key:string; result:Result<unknown>; at:number; powerUntil?:number;
-  busy?:boolean; again?:boolean; pending?:Promise<unknown>};
+  dirty?:boolean; busy?:boolean; again?:boolean; pending?:Promise<unknown>};
 type Request = {promise:Promise<unknown>; consumers:Set<()=>boolean>};
 type Queue = {active:number; pending:(()=>void)[]};
 
@@ -133,6 +134,58 @@ export class Reads {
     this.saved.clear();
     this.retain(names);
   }
+  invalidateDays(days: string[], today: string) {
+    // Unknown dependencies (forecast training, maintenance, imports…) fail closed.
+    // Detach affected lanes, including queued reads: their old promises can no
+    // longer publish. Shared in-flight requests were fenced once by listen().
+    const touches=(start:string,end:string)=>days.some(day=>start<=day&&day<end);
+    const filter=(lane:Lane): Lane|undefined=>{
+      const {view,start,end,periods,compare}=JSON.parse(lane.key);
+      if(["context","instant","power","contracts","settings","assets","rate_edit"].includes(view)) return lane;
+      if(["timeline","equipment","reliability"].includes(view)&&start&&end&&!touches(start,end)) return lane;
+      if((view==="comparison"||view==="compare_series")&&start&&end&&!lane.busy&&!touches(start,end)){
+        const ref=(lane.result.data as {reference_start?:string}|undefined)?.reference_start;
+        if(ref&&!touches(ref,addDays(ref,dayCount({start,end})))) return lane;
+      }
+      if(view==="home_observed"&&today){
+        const data=lane.result.data as Record<string,{row:unknown;comparison?:{reference_start:string;reference_end:string}}>;
+        const remaining={...data};
+        let changed=false;
+        for(const p of periods){
+          const first=p==="yesterday"?addDays(today,-1):rangeFor(today,p==="today"?"day":p).start;
+          if(touches(first,p==="yesterday"?today:addDays(today,1))){
+            delete remaining[p];
+            changed=true;
+          } else if(compare!==false){
+            const ref=data?.[p]?.comparison;
+            if(lane.busy||!ref||touches(ref.reference_start,
+              ref.reference_end>ref.reference_start?ref.reference_end:addDays(ref.reference_start,1))){
+              if(data?.[p]) remaining[p]={row:data[p].row};
+              changed=true;
+            }
+          }
+        }
+        if(!changed) return lane;
+        if(periods.some((p:string)=>remaining[p]))
+          return {key:lane.key,at:lane.at,dirty:true,result:{...lane.result,data:remaining}};
+      }
+      if(view==="equipment_report"&&start&&end&&!touches(start,end)&&lane.result.data){
+        const data={...lane.result.data,comparisons:{},comparison:null};
+        return {key:lane.key,at:lane.at,dirty:true,result:{...lane.result,data}};
+      }
+    };
+    for(const [key,lane] of this.saved) if(filter(lane)!==lane) this.saved.delete(key);
+    let changed=false;
+    for(const [name,lane] of this.lanes){
+      const next=filter(lane);
+      if(next===lane) continue;
+      changed=true;
+      if(next) this.lanes.set(name,next);
+      else this.lanes.delete(name);
+    }
+    if(changed){this.scheduleExpiry();this.redraw();}
+    return changed;
+  }
   has(name: string) { return this.lanes.has(name); }
   read<T>(name: string): Result<T> {
     if (!this.hass?.user) return {state: "loading"};
@@ -163,7 +216,7 @@ export class Reads {
       this.lanes.set(name,old);
       this.redraw();
     }
-    if (old?.key === key && (old.busy || !refresh)) {
+    if (old?.key === key && (old.busy || !refresh&&!old.dirty)) {
       if (old.busy && refresh) old.again = true;
       return (old.pending??this.read(name).data) as Promise<T|undefined>|T|undefined;
     }

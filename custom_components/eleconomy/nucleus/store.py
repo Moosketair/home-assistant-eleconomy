@@ -344,6 +344,10 @@ class Store:
 
     def _published(self, db, key, anchor):
         row = db.execute("SELECT revision,payload FROM days WHERE (scope,day,bridge)=(?,?,?)", key).fetchone()
+        return self._decode(row, anchor)
+
+    @staticmethod
+    def _decode(row, anchor):
         if not row:
             return 0, View(), View(), None, ()
         raw = json.loads(row[1])
@@ -657,11 +661,11 @@ class Store:
     def _catalog_stamp(self, db):
         return self._get(db, "contracts"), self._get(db, "colors")
 
-    def _report(self, db, scope, day, tariffs, *, open_at=None):
+    def _report(self, db, scope, day, tariffs, *, open_at=None, closed_before=None, published=None):
         key = (scope, day.isoformat(), 0)
         a, b = self._domain(key)
-        revision, view, local, delta, _ = self._published(db, key, a)
-        closed = key[1] < self._get(db, "closed_before", "")
+        revision, view, local, delta, _ = self._published(db, key, a) if published is None else published
+        closed = key[1] < (self._get(db, "closed_before", "") if closed_before is None else closed_before)
         provisional = (not closed and open_at is not None and a < open_at <= b
                        and bool(view.support) and view.support == ((a, view.support[-1][1]),)
                        and view.support[-1][1] <= open_at)

@@ -51,6 +51,8 @@ export const design=css`
   .tile .device button{min-height:34px}
   .tile .device-name ha-icon{align-self:center}
   .slot .amount{font-size:clamp(1.38rem,10cqi,2.1rem)}
+  .slot.today .money{display:grid;grid-template-columns:minmax(0,1fr) min(42%,6.5rem);min-height:2.25rem}
+  .slot.today .variation{max-width:100%;justify-self:start}
   .slot.settlement .amount{font-size:clamp(1.25rem,6.6cqi,1.85rem)}
   .metric,.slot .metric{display:flex;flex-direction:column;justify-content:center;min-height:136px}
   .metric .quiet{min-height:1.4em}

@@ -136,8 +136,8 @@ export class LovelaceCard extends LitElement {
     }
     if (context && context.entry_id!==change.entry_id) return;
     if (change.kind==="days" && this.kind!=="live") {
-      this.reads.invalidate(["context"],false);
-      if (this.usable && !document.hidden) void this.refresh(true);
+      const changed=this.reads.invalidateDays(change.days!,context?.today??"");
+      if (changed && this.usable && !document.hidden) void this.refresh();
       return;
     }
     if (!this.usable) return;

@@ -128,8 +128,8 @@ export class Panel extends LitElement {
         return;
       }
       if(change.kind==="days" && this.context?.entry_id===change.entry_id){
-        this.reads.invalidate(["context","live","power","contracts","remote","settings-summary","rate-edit"],false);
-        if(!document.hidden && this.visible()) void this.fetchPage(false,false);
+        const changed=this.reads.invalidateDays(change.days!,this.context.today);
+        if(changed && !document.hidden && this.visible()) void this.fetchPage(false,false);
         return;
       }
       if (!this.visible() || this.context?.entry_id!==change.entry_id) return;
@@ -260,9 +260,9 @@ export class Panel extends LitElement {
     };
     if (tab === "resume") {
       const selection = this.prefs.summary;
-      const periods=(["yesterday","month","year"] as const).filter(period=>selection.includes(period));
+      const periods=(["today","yesterday","month","year"] as const).filter(period=>selection.includes(period));
       if(live) void this.fetchLive(refresh);
-      if(selection.includes("today")) void this.reads.load("observed-today",ui("home_observed",{entry_id,periods:["today"]}),refresh);
+      if(selection.includes("today")) void this.reads.load("observed-today",ui("home_observed",{entry_id,periods:["today"],compare:false}),refresh);
       else this.reads.drop("observed-today");
       if(periods.length) void this.reads.load("observed",ui("home_observed",{entry_id,periods}),refresh);
       else this.reads.drop("observed");
@@ -391,9 +391,19 @@ export class Panel extends LitElement {
     else if (b === "today" || b === "month" || b === "year" || b==="yesterday"){
       const period=b==="today"||b==="yesterday"?"day":b;
       const href=`${tabPath("historique")}?period=${period}${b==="yesterday"?"&previous=1":""}`;
-      return wait(this.reads.read<Partial<Record<typeof b,{row:Row;comparison:Comparison}>>>(b==="today"?"observed-today":"observed"),l,v=>{
+      type Observed=Partial<Record<typeof b,{row:Row;comparison?:Comparison}>>;
+      const observed=this.reads.read<Observed>("observed");
+      const actual=b==="today"?this.reads.read<Observed>("observed-today"):observed;
+      return wait(actual,l,v=>{
         const period=v[b];
-        return metric(title,ico,period?.row??{},period?.comparison,c,l,"€",true,false,href);
+        if(!period) return wait({state:"loading"},l,()=>nothing);
+        // The slow snapshot also carries the exact row used by the comparison.
+        // Do not mix two different open prefixes, even during a manual refresh.
+        const paired=observed.data?.[b];
+        const comparison=b!=="today"?period.comparison:
+          !actual.staleSince&&!observed.staleSince&&JSON.stringify(period.row)===JSON.stringify(paired?.row)
+            ? paired?.comparison : undefined;
+        return metric(title,ico,period.row,comparison,c,l,"€",true,false,href);
       });
     }
     else if (b === "history") body = html`<div class="tools">${this.units()}${this.compareToggle()}</div>

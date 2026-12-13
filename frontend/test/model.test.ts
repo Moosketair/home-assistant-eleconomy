@@ -405,7 +405,7 @@ test("a dated correction fences the old in-flight result even while the card is 
     reader.update(hass);
     poll.start(0,0,()=>{},()=>{},change=>{
       changes.push(change);
-      reader.invalidate(["context"],false);
+      reader.invalidateDays(change.days!,"2026-12-13");
     },()=>{});
     poll.sync(hass);
     const obsolete=reader.load("day",request);
@@ -427,4 +427,37 @@ test("a dated correction fences the old in-flight result even while the card is 
     delete root.document;
     delete root.window;
   }
+});
+
+test("dated corrections separate the actual, reference, hidden days and forecast training",async()=>{
+  const reader=new Reads(()=>{});
+  const today="2026-12-13", yesterday="2026-12-12";
+  const comparison={reference_start:yesterday,reference_end:today};
+  const row={total:"1.20"};
+  const calls:string[]=[];
+  reader.update({user:{id:"fixture",is_admin:true},connection:{},
+    callWS:async(m:{view:string})=>{
+      calls.push(m.view);
+      return m.view==="comparison"?comparison:{today:{row,comparison}};
+    }} as Hass);
+  const span={start:today,end:"2026-12-14"};
+  const message=ui("timeline",span);
+  await reader.load("actual",message);
+  await reader.load("reference",ui("comparison",{...span,lag:"day"}));
+  await reader.load("observed",ui("home_observed",{periods:["today"]}));
+  await reader.load("forecast",ui("home_forecast",{forecasts:["month"]}));
+  reader.invalidateDays(["2024-01-01"],today);
+  assert.equal(reader.read("forecast").state,"loading");
+  assert.equal(reader.read("reference").state,"ready");
+  reader.invalidateDays([yesterday],today);
+  assert.equal(reader.read("reference").state,"loading");
+  assert.deepEqual(reader.read("observed").data,{today:{row}});
+  reader.retain([]);
+  await reader.load("actual",message);
+  assert.equal(calls.length,4);
+  reader.retain([]);
+  reader.invalidateDays([today],today);
+  await reader.load("actual",message);
+  assert.equal(calls.length,5);
+  reader.update();
 });

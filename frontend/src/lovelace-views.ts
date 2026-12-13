@@ -84,7 +84,7 @@ export function periodView(title: string | undefined, row: Row, c: Context, cfg:
       ${shown(cfg,"comparison")?indicator(cmp,unit,c,l):nothing}</div>${quality(row,key,l)}${estimate}` : nothing}
     ${cost && consumption?html`<b class="secondary-value">${money(row.kwh,l,"kWh")}</b>${quality(row,"kwh",l)}`:nothing}
     ${cost && !fixed?html`<small>${tr(l,"Coût énergétique hors abonnement","Energy cost excluding subscription")}</small>`:nothing}
-    ${shown(cfg,"comparison") && (!cmp || !cost && !consumption) ? html`<div class="money">
+    ${shown(cfg,"comparison") && !cost && !consumption ? html`<div class="money">
       <small>${tr(l,"Évolution","Change")}</small>${cmp ? indicator(cmp,cfg.unit,c,l) : nothing}
       ${!cmp || (cfg.unit==="kWh" ? cmp.kwh?.percent : cmp.eur?.percent)==null ?
         html`<small>${missing(l)}</small>` : nothing}</div>` : nothing}

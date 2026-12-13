@@ -28,6 +28,21 @@ HPHC = {"hp": ".17568", "hc": ".135828"}
 FIXTURES = json.loads((Path(__file__).parent / "reference/nucleus_n1/cases.json").read_text())
 
 
+def test_contiguous_cells_keep_exact_cost_across_tariff_edges(tmp_path):
+    lab = Lab(tmp_path / "edges.sqlite")
+    lab.hc()
+    lab.price(".271", at="08:00", version=2)
+    lab.put([("04:00", "05:00", F(1, 3)), ("05:00", "05:59", F(2, 7)),
+             ("05:59", "06:01", F(1, 11)), ("06:01", "07:00", 1),
+             ("07:00", "08:00", 2), ("08:00", "09:00", F(1, 7)),
+             ("09:00", "10:00", F(2, 7))], index=True)
+    cost = lab.read().cost
+    hp, hc = F(HPHC["hp"]), F(HPHC["hc"])
+    assert cost.justified == (F(1, 3)+F(2, 7))*hc + 3*hp + F(3, 7)*F(".271")
+    assert cost.estimated == (hp+hc)/22
+    assert cost.estimated_kwh == F(1, 11)
+
+
 class Lab:
     def __init__(self, path, mode="local"):
         self.store = Store(path, mode=mode)
