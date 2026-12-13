@@ -202,6 +202,7 @@ export class Reads {
     return changed;
   }
   has(name: string) { return this.lanes.has(name); }
+  needsRefresh(name: string) { return this.lanes.get(name)?.dirty; }
   read<T>(name: string): Result<T> {
     if (!this.hass?.user) return {state: "loading"};
     if (!this.hass.user.is_admin||this.denied) return {state: "denied"};

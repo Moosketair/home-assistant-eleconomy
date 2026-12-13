@@ -243,7 +243,9 @@ export class Panel extends LitElement {
     if (!this.visible() || !this.hass?.user?.is_admin || this.hass.connected === false) return;
     const tab = this.active;
     const generation=++this.pageGeneration;
-    const context = await this.reads.load<Context>("context",ui("context"),refresh) || this.context;
+    // Replace incompatible block keys synchronously when preferences change.
+    const context = !refresh&&!this.reads.needsRefresh("context")&&this.context
+      || await this.reads.load<Context>("context",ui("context"),refresh) || this.context;
     if (!context || this.reads.read("context").staleSince!==undefined
         || this.pageGeneration!==generation || this.active !== tab || !this.visible()) return;
     const {today,entry_id} = context;
