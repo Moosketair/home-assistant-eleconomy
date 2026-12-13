@@ -19,13 +19,14 @@ export type CalendarDetail = {row:Row; devices:Record<string,Row>; outdoor_c:Dec
   curve?:import("./model.ts").Curve|null};
 export type Background = {watts:Decimal; nights:number; remote_nights?:number; eur_day:Decimal; eur_month:Decimal; eur_year:Decimal};
 
-export function comparisonView(value:Comparison,l:string,zone:string,mode:IndicatorMode) {
+export function comparisonView(value:Comparison,l:string,zone:string,mode:IndicatorMode,detailsOnly=false) {
   const {reference_start:a,reference_end:b,start,end} = value;
   const prefix = value.method === "energy_prefix";
   const ranges = prefix ? `${labelDate(start,l)} · ${clock(value.through,l,zone,false,true)} / ${labelDate(a,l)} · ${clock(value.reference_through,l,zone,false,true)}`
     : start===end || a===b ? tr(l,"aucune période équivalente","no equivalent period")
       : `${civilLabel({start,end},l)} / ${civilLabel({start:a,end:b},l)}`;
   const delta = (d:Delta,unit:Unit,semantic:boolean,partial=false) => {
+    if(detailsOnly)return `${precision(d.current,unit,l)} / ${precision(d.reference,unit,l)}`;
     if(partial) return precision(d.difference,unit,l);
     const tone = semantic && mode!=="neutral" ? ({higher:"bad",lower:"good",equal:"",unknown:""}[d.direction]) : "";
     const arrow = {higher:"↑",lower:"↓",equal:"→",unknown:""}[d.direction];
@@ -37,8 +38,8 @@ export function comparisonView(value:Comparison,l:string,zone:string,mode:Indica
     · ${prefix ? tr(l,"même heure, part journalière d’abonnement comprise","same time, including the daily subscription share")
        : tr(l,"jours clos","closed days")}
     ${value.estimated ? ` · ${tr(l,"estimé","estimated")}` : ""}</p>
-    ${definitions([[tr(l,"Écart de consommation","Consumption change"),delta(value.kwh,"kWh",false)],
-      [tr(l,"Écart de dépenses","Cost change"),html`${delta(value.eur,"€",value.eur_status!=="estimated",value.eur_status==="partial")}${
+    ${definitions([[detailsOnly?tr(l,"Consommation","Consumption"):tr(l,"Écart de consommation","Consumption change"),delta(value.kwh,"kWh",false)],
+      [detailsOnly?tr(l,"Dépenses","Spending"):tr(l,"Écart de dépenses","Cost change"),html`${delta(value.eur,"€",value.eur_status!=="estimated",value.eur_status==="partial")}${
         value.eur_status==="partial"||value.eur_status==="estimated"?` · ${labelOf(value.eur_status,l)}`:""}`]])}</div>`;
 }
 

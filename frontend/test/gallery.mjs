@@ -6,6 +6,13 @@ import {join} from "node:path";
 export async function gallery(page,url,dir) {
   await mkdir(dir,{recursive:true});
   const panel=page.locator("eleconomy-panel");
+  const requests=[];
+  page.on("websocket",socket=>socket.on("framesent",frame=>{
+    try{
+      const {view,start,end,resolution}=JSON.parse(String(frame.payload));
+      if(view==="equipment_report")requests.push({start,end,resolution});
+    }catch{}
+  }));
   const nav=async tab=>{
     await panel.locator(`nav a[href="/eleconomy/${tab}"]`).click();
     await panel.locator(`nav a[aria-current=page][href="/eleconomy/${tab}"]`).waitFor();
@@ -86,6 +93,14 @@ export async function gallery(page,url,dir) {
   await edit.locator("[data-block=month] select").selectOption("6");
   await edit.locator("[data-block=yesterday] input").uncheck();
   await edit.locator("[data-block=year] button").first().click();
+  const up=edit.locator("[data-block=history] button").first();
+  for(let i=0;i<10&&await up.isEnabled();i++)await up.click();
+  await edit.locator("[data-block=tariff] input").uncheck();
+  const firstThree=await panel.locator(".tiles .slot").evaluateAll(els=>els.slice(0,3).map(el=>{
+    const {x,y}=el.getBoundingClientRect();return [el.classList[1],x,y];
+  }));
+  assert.deepEqual(firstThree.map(r=>r[0]),["history","power","today"]);
+  assert.ok(firstThree[2][2]>=firstThree[1][2]);
   await shot("edition-accueil");
   await edit.locator("summary").click();
   await page.reload();
@@ -101,6 +116,14 @@ export async function gallery(page,url,dir) {
   await page.goBack();
   await panel.locator(".slot.month .open-card").click({position:{x:16,y:24}});
   await panel.locator("eleconomy-bars .reference").waitFor();
+  const change=panel.locator(".metric").first().locator(".variation");
+  await change.focus();
+  await change.getByRole("tooltip").waitFor();
+  assert.equal(await change.count(),1);
+  assert.doesNotMatch(await panel.locator(".comparison-result").innerText(),/[%↑↓→]/);
+  await shot("comparaison-clavier");
+  await page.keyboard.press("Escape");
+  await change.getByRole("tooltip").waitFor({state:"hidden"});
   await panel.locator("eleconomy-bars .column").nth(1).hover();
   await shot("historique-euros");
   await panel.getByRole("button",{name:"kWh",exact:true}).click();
@@ -127,6 +150,19 @@ export async function gallery(page,url,dir) {
   await panel.locator(".device-name").first().click();
   await panel.locator(".device-sheet .amount").waitFor();
   await shot("fiche-equipement");
+  const presentation=panel.locator("label").filter({hasText:"Présentation"}).locator("select");
+  await presentation.selectOption("ring");
+  const last=panel.locator(".device-sheet eleconomy-bars .column").last();
+  await panel.locator(".device-sheet .amount").waitFor();
+  const today=(await page.evaluate(()=>document.querySelector("home-assistant").hass.callWS({type:"eleconomy/ui",view:"context"}))).today;
+  const prior=new Date(Date.parse(today)-86400000).toISOString().slice(0,10);
+  await panel.locator(`.device-sheet eleconomy-bars .column[data-label="${prior}"]:last-of-type`).waitFor();
+  assert.equal(await last.getAttribute("data-label"),prior);
+  await last.click();
+  await panel.locator(".device-sheet").getByRole("button",{name:"Explorer"}).click();
+  await panel.locator(`.device-sheet eleconomy-bars .column[data-label^="${prior}T"]`).first().waitFor();
+  assert.deepEqual(requests.at(-1),{start:prior,end:today,resolution:"half"});
+  await shot("anneau-jour-explore");
   await nav("contrat");
   const sim=panel.locator(".simulator");
   await sim.locator("input[name=count]").fill("11");
@@ -141,7 +177,29 @@ export async function gallery(page,url,dir) {
   assert.equal(Number(await sim.locator("input[name=trial]").inputValue()),Number(previous.annual.recommended));
   await sim.getByRole("button",{name:"Revenir au montant actuel"}).click();
   assert.equal(Number(await sim.locator("input[name=trial]").inputValue()),Number(previous.annual.current));
-  assert.deepEqual((await dashboard()).plan.payments,previous.plan.payments);
+  for(const count of [1,24]){
+    const reference=await page.evaluate(({count,monthly})=>document.querySelector("home-assistant").hass.callWS({
+      type:"eleconomy/ui",view:"annual_trial",monthly,count}),{count,monthly:previous.annual.current});
+    await sim.locator("input[name=count]").fill(String(count));
+    await sim.getByRole("button",{name:"Utiliser le conseil"}).click();
+    await sim.getByText("Régularisation annuelle estimée").waitFor();
+    for(const input of ["input[name=trial]","input[type=range]"]){
+      assert.equal(Number(await sim.locator(input).inputValue()),Number(reference.recommended));
+      assert.ok(await sim.locator(input).evaluate(el=>el.checkValidity()));
+    }
+    const applied=await page.evaluate(({count,monthly})=>document.querySelector("home-assistant").hass.callWS({
+      type:"eleconomy/ui",view:"annual_trial",monthly,count}),{count,monthly:reference.recommended});
+    const formatted=n=>Number(n).toLocaleString("fr-FR",{minimumFractionDigits:2}).replace(/\s/g,"");
+    const due=await sim.locator("dd").last().innerText();
+    if(Number(applied.settlement)===0)assert.match(due,/Équilibre/);
+    else assert.ok(due.replace(/\s/g,"").includes(formatted(Math.abs(Number(applied.settlement)))));
+    assert.ok((await panel.locator(".quartet .amount").last().innerText()).replace(/\s/g,"").includes(formatted(applied.recommended)));
+    assert.equal((await sim.locator(".slider i").boundingBox()).x,marker.x);
+    await shot(`conseil-${count}`,false);
+  }
+  const after=await dashboard();
+  assert.deepEqual(after.plan,previous.plan);
+  assert.deepEqual(after.cycle,previous.cycle);
   await nav("fiabilite");
   await panel.locator(".origin-grid button").first().click();
   await panel.locator(".origin-grid + p + h3").waitFor();

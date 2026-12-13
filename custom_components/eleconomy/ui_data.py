@@ -176,12 +176,13 @@ def annual_scenario(data, plan, monthly=None, count=None):
     paid = trial * count if trial is not None and count else None
     end = period.get("end", period.get("end_exclusive"))
     start = period.get("start")
+    recommendation = total / count if total is not None and count else None
     return {
         "start": start, "end": end, "total": total, "count": count, "current": current,
         "monthly": trial, "payments": paid,
         "difference": trial - Fraction(current) if trial is not None and current is not None else None,
         "settlement": total - paid if total is not None and paid is not None else None,
-        "recommended": total / count if total is not None and count else None,
+        "recommended": recommendation if recommendation is not None and recommendation <= 1_000_000 else None,
         "basis": sha256(dump([start, end, str(total), current, configured]).encode()).hexdigest(),
     }
 

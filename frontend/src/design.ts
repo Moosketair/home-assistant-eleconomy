@@ -29,7 +29,7 @@ export const design=css`
   .tile-heading{flex-wrap:wrap}
   .tile h3,.metric h3{display:flex;align-items:center;gap:7px;font-size:1rem;font-weight:600;line-height:1.35}
   .tile h3 ha-icon{color:color-mix(in srgb,var(--econ-accent) 75%,var(--primary-text-color))}
-  .tiles{gap:14px;align-items:stretch;grid-auto-flow:row dense}
+  .tiles{gap:14px;align-items:stretch;grid-auto-flow:row}
   .tiles>.slot,.tiles>.slot:is(.history,.devices,.sources,.power){grid-column:span var(--span);container:slot / inline-size}
   .slot>.tile{height:100%}.slot.history{grid-row:span 2;--econ-chart-min:185px;--econ-chart-max:280px}
   .slot.power .power-window{float:right;margin-left:10px}
@@ -52,7 +52,8 @@ export const design=css`
   .tip span{display:none;position:absolute;left:4px;right:4px;top:calc(100% - 8px);padding:10px;
     color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);
     border-radius:8px;line-height:1.45;font-size:.85rem;box-shadow:0 5px 16px #09153125;overflow-wrap:anywhere}
-  .tip:is(:hover,:focus) span{display:block}.slot:has(.tip:is(:hover,:focus)),.tile:has(.tip:is(:hover,:focus)){z-index:5}
+  .tip:not([data-dismissed]):is(:hover,:focus) span{display:block}
+  .slot:has(.tip:is(:hover,:focus)),.tile:has(.tip:is(:hover,:focus)){z-index:5}
   .personalize>summary{list-style:none;color:var(--secondary-text-color);display:inline-flex;align-items:center;gap:6px}
   .personalize[open]{background:var(--card-background-color);padding:16px;border-radius:14px}
   .custom-list .tools{padding:8px;border-bottom:1px solid var(--divider-color);margin:0}

@@ -5,9 +5,13 @@ import type {Comparison} from "./analysis-view.ts";
 import {icon, precision, missing} from "./views.ts";
 
 function tip(text:string, body:unknown, kind:string) {
+  const reveal=(e:Event)=>(e.currentTarget as HTMLElement).removeAttribute("data-dismissed");
   return html`<button type="button" class="tip ${kind}" aria-label=${text}
-    @click=${(e:Event)=>{e.stopPropagation();(e.currentTarget as HTMLElement).focus();}}
-    @keydown=${(e:KeyboardEvent)=>{if(e.key==="Escape")(e.currentTarget as HTMLElement).blur();}}>
+    @pointerenter=${reveal} @focus=${reveal}
+    @click=${(e:Event)=>{e.stopPropagation();reveal(e);(e.currentTarget as HTMLElement).focus();}}
+    @keydown=${(e:KeyboardEvent)=>{
+      if(e.key==="Escape")(e.currentTarget as HTMLElement).setAttribute("data-dismissed","");
+    }}>
     ${body}<span role="tooltip">${text}</span></button>`;
 }
 

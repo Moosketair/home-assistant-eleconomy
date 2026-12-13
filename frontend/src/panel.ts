@@ -327,8 +327,9 @@ export class Panel extends LitElement {
     const drill=(label:string)=>{
       const month=label.length===7, day=month?label+"-01":label;
       const period=month?"month":"day", today=this.context!.today;
-      const offset=month?(+day.slice(0,4)- +today.slice(0,4))*12+ +day.slice(5,7)- +today.slice(5,7)
-        :dayCount({start:today,end:day});
+      const anchor=device&&this.prefs.devices==="ring"?closedRange(today,period).start:today;
+      const offset=month?(+day.slice(0,4)- +anchor.slice(0,4))*12+ +day.slice(5,7)- +anchor.slice(5,7)
+        :dayCount({start:anchor,end:day});
       if(device){this.deviceOffset=offset;this.change({equipmentPeriod:period});}
       else{
         if(this.active==="historique"&&location.search)history.replaceState(history.state,"",location.pathname);
@@ -558,7 +559,7 @@ export class Panel extends LitElement {
          ${this.breakdown(v.summary)}
          ${curveView(v.curve,l,c.zone,fixedDay&&c.mode!=="local"&&span.start<c.today)}
         </section>${this.prefs.compare?tile(this.t("Comparaison","Comparison"),"mdi:compare-horizontal",
-          wait(this.reads.read<Comparison>("history-comparison"),l,r=>comparisonView(r,l,c.zone,this.prefs.indicators))):nothing}</div>
+          wait(this.reads.read<Comparison>("history-comparison"),l,r=>comparisonView(r,l,c.zone,this.prefs.indicators,true))):nothing}</div>
       `):html`<p class="quiet">${this.t("Aucune période constatée disponible pour ce choix.","No observed period available for this choice.")}</p>`}
        </div>`;
   }
@@ -868,21 +869,27 @@ export class Panel extends LitElement {
       [this.t("Reliquat d’arrondi","Rounding balance"),precision(s.rounding_balance,"€",l)],
     ]);
   }
-  private simulate(c:Context, monthly:string, count:number, delay=0) {
+  private simulate(c:Context, monthly:string, count:number, max:number, delay=0) {
     window.clearTimeout(this.simTimer);
     this.reads.drop("trial");
     this.sim=monthly;this.count=count;
     const value=monthly.replace(",",".");
-    this.trialRequested=Number.isInteger(count)&&count>=1&&count<=24&&/^\d{1,7}(?:\.\d{1,8})?$/.test(value) && Number(value)<=1_000_000;
+    this.trialRequested=Number.isInteger(count)&&count>=1&&count<=24&&/^\d{1,7}(?:\.\d{1,8})?$/.test(value) && Number(value)<=max;
     if(!this.trialRequested) return;
     this.simTimer=window.setTimeout(()=>void this.reads.load("trial",ui("annual_trial",{entry_id:c.entry_id,monthly:value,count}),true),delay);
+  }
+  private annualTrial(a:Annual){
+    if(this.count===undefined)return a;
+    const trial=this.trialRequested?this.reads.read<Annual>("trial").data:undefined;
+    return trial?.basis===a.basis?trial:undefined;
   }
   private annualSimulator(c:Context,a:Annual){
     const l=this.l,current=num(a.current),value=this.count===undefined?String(a.current??""):this.sim, count=this.count??a.count??0;
     const result=this.trialRequested?this.reads.read<Annual>("trial"):undefined;
-    const trial=result?.data?.basis===a.basis?result.data:this.count===undefined?a:undefined;
-    const max=Math.min(1_000_000,Math.max(100,Math.ceil(Math.max(current??0,num(a.recommended)??0)*2)));
-    const run=(n:string,k=count,delay=0)=>this.simulate(c,n,k,delay);
+    const trial=this.annualTrial(a);
+    // Keep a single scale for every count, including one annual payment.
+    const max=Math.min(1_000_000,Math.ceil(Math.max(100,(current??0)*2,num(a.total)??0)));
+    const run=(n:string,k=count,delay=0)=>this.simulate(c,n,k,max,delay);
     return html`<section class="tile simulator">
       <h2>${this.t("Simulateur annuel","Annual simulator")}</h2>
       <p class="quiet">${civilLabel(a,l)} · ${this.t("Simulation théorique sans modification des paiements ni du cycle.","Theoretical simulation. Payments and cycle stay unchanged.")}</p>
@@ -1085,8 +1092,8 @@ export class Panel extends LitElement {
              labelOf(d.billing?.observed?.status??d.billing?.actual.status,l)],
            [this.t("Dépenses restantes estimées","Estimated remaining spending"),d.remaining,""],
            [this.t("Mensualité actuelle","Current instalment"),d.annual.current,""],
-           [this.t("Mensualité conseillée","Suggested instalment"),d.annual.recommended,
-             d.annual.count?`${d.annual.count} × · ${civilLabel(d.annual,l)}`:this.t("Nombre de versements inconnu","Unknown instalment count")],
+            [this.t("Mensualité conseillée","Suggested instalment"),this.annualTrial(d.annual)?.recommended,
+              (this.count??d.annual.count)?`${this.count??d.annual.count} × · ${civilLabel(d.annual,l)}`:this.t("Nombre de versements inconnu","Unknown instalment count")],
          ].map(([title,value,detail])=>html`<section class="tile"><h3>${title}</h3><div class="amount">${value!=null?precision(value,"€",l):missing(l)}</div><small>${detail}</small></section>`)}</div>
          <div class="split">${tile(this.t("Mon cycle de facturation","My billing cycle"),"mdi:chart-line",html`
            ${d.cycle_lines?cycleChart(d,c,l):html`<p class="quiet">${this.t("Cycle, historique ou versements insuffisants.","Insufficient cycle, history or payment data.")}</p>`}
