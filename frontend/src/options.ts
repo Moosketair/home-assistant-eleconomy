@@ -186,8 +186,9 @@ class Options extends LitElement {
           `${c.retention_days} ${this.t("jours","days")}`)}
         ${settingRow("shield-check-outline",labels.maintenance,this.t("Contrôler les sources et les imports","Check sources and imports"),"/eleconomy/fiabilite")}
         <details><summary>${this.t("Confidentialité et à propos","Privacy and about")}</summary>
-          <p>Eleconomy · ${c.retention_days} ${this.t("jours de détail à la demi-heure. Données financières réservées aux administrateurs. Préférences locales par utilisateur.",
-          "days of half-hour details. Financial data is restricted to administrators. Local per-user preferences.")}</p></details>`)}
+          <p>Eleconomy · ${c.retention_days} ${this.t(
+           "jours de détail à la demi-heure. Les interfaces financières d’Eleconomy restent réservées aux administrateurs. Les entités activées suivent les accès Home Assistant. Préférences locales par utilisateur.",
+           "days of half-hour details. Eleconomy financial views remain admin-only. Enabled entities follow Home Assistant access. Local per-user preferences.")}</p></details>`)}
       ${tile("Home Assistant","mdi:home-assistant",html`
         ${settingRow("view-dashboard-outline",this.t("Tableaux de bord","Dashboards"),this.t("Ajouter une carte → Eleconomy","Add card → Eleconomy"),"/lovelace")}
         ${settingRow("cog-outline",this.t("Secours natif Home Assistant","Home Assistant fallback"),this.t("Ouvrir l’intégration et ses options","Open integration and options"),"/config/integrations/integration/eleconomy")}`)}

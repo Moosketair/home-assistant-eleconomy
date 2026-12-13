@@ -248,13 +248,15 @@ export function power(live: Live, samples: Sample[], l: string, zone: string, mi
       .picker=${picker}></eleconomy-curve>` : nothing}`;
 }
 export function graph(result: Timeline, l: string, unit: Unit, fixed: boolean, labels: Labels,
-                      orientation: Orientation, decimals?: number, palette?: Record<string,string>) {
+                      orientation: Orientation, decimals?: number, palette?: Record<string,string>,
+                      options?: { reference?: Row[]; legend?: boolean; stacked?: boolean }) {
   const crossings=result.summary.trans_civil;
   return html`${crossings?.length?html`<p class="quiet">${tr(l,
     "Relevés traversant minuit inclus dans le bilan de la période, sans répartition par jour.",
     "Readings spanning midnight are included in the period report, without splitting them into days.")}</p>`:nothing}
      <eleconomy-bars .rows=${result.bars} .lang=${l} .unit=${unit} .fixed=${fixed}
-       .labels=${labels} .orientation=${orientation} .decimals=${decimals} .palette=${palette ?? {}}></eleconomy-bars>`;
+        .labels=${labels} .orientation=${orientation} .decimals=${decimals} .palette=${palette ?? {}}
+        .reference=${options?.reference} .legend=${options?.legend??true} .stacked=${options?.stacked??true}></eleconomy-bars>`;
 }
 export function forecast(data: Forecast | null, l: string, decimals?: number) {
   if (!data) return html`<p class="quiet">${missing(l)}</p>`;

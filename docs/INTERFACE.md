@@ -25,6 +25,8 @@ Dans **Équipements**, le volet **Filtres** indique les restrictions actives mê
 
 ## Carte Lovelace
 
+Voir [Entités et collection Lovelace 5.1.D](ENTITES-ET-CARTES.md) pour les capteurs natifs et les cinq nouveaux types de cartes.
+
 Dans le sélecteur de cartes, ajoutez **Eleconomy**, puis choisissez un préréglage : Consommation, Dépenses et budget, Tarif actuel, Équipements, Historique ou Fiabilité. Ces six modèles appartiennent à `custom:eleconomy-card` ; ils n’exigent pas de seconde installation. Rechargez la page Home Assistant si le sélecteur était déjà ouvert et ne propose pas encore la carte. Les données détaillées et les opérations sensibles restent soumises aux permissions administrateur.
 
 L’accueil de l’éditeur bêta.4 regroupe modèle de départ, style et en-tête. Les pages Disposition, Contenu et ordre, Graphiques et périodes, Apparence et couleurs et Réglages avancés donnent accès aux réglages détaillés. Un style absent conserve la présentation existante ; les styles facultatifs sont Classique, Premium, Minimaliste et Technique. Les dimensions et la visibilité extérieures restent natives. Une simple ouverture ne sauvegarde rien ; les valeurs des réglages masqués restent dans la carte. Le choix de l’organisation de l’éditeur s’inspire de Tracearr HA (`bed667915d60ce2427e5056d37d953b8ada65e73`), sans code chargé depuis Tracearr ni dépendance envers cette intégration.

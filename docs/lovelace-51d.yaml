@@ -1,0 +1,42 @@
+# Exemple d’une vue Sections. Pour configurer une carte seule, copier un
+# élément de cards, sans son tiret, dans l’éditeur YAML de la carte.
+type: sections
+path: collection
+title: Eleconomy
+sections:
+  - type: grid
+    cards:
+      - type: custom:eleconomy-live-card
+        layout: horizontal
+        indicators: [power, hourly_cost, tariff, price, next_tariff, power_chart, availability]
+        minutes: 60
+        tap_action:
+          action: eleconomy
+        double_tap_action:
+          action: navigate
+          navigation_path: /eleconomy/fiabilite
+        hold_action:
+          action: navigate
+          navigation_path: /eleconomy/contrat
+        grid_options: {columns: 12, rows: auto}
+      - type: custom:eleconomy-spending-card
+        periods: [day, yesterday, week, month, year, billing]
+        layout: horizontal
+        indicators: [spending, consumption, comparison, enedis, chart, breakdown, reliability]
+        grid_options: {columns: 12, rows: auto}
+      - type: custom:eleconomy-history-card
+        period: month
+        unit: €
+        indicators: [comparison, stacked, legend]
+        grid_options: {columns: 12, rows: auto}
+      - type: custom:eleconomy-equipment-card
+        # Choisir la pièce dans l’éditeur, ou remplacer Atelier par son nom exact.
+        asset: "room:Atelier"
+        period: month
+        layout: vertical
+        indicators: [name, spending, consumption, comparison, chart, breakdown, share, reliability]
+        grid_options: {columns: 5, rows: 8}
+      - type: custom:eleconomy-budget-card
+        layout: vertical
+        indicators: [settlement, cycle_cost, payment_progress, current_payment, recommended_payment, next_payment, remaining]
+        grid_options: {columns: 7, rows: auto}

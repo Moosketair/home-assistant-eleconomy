@@ -13,7 +13,7 @@ from .engine.finance import days, known_spending, rounded, summarize
 from .engine.model import HALF, HOUR, bounds, day_at, instant
 from .engine.remote_sync import GATEWAYS
 from .engine.tariffs import ONE_DAY
-from .ui_data import _half_hours, _summary, _timeline_rows, chart_row, consumption_status
+from .ui_data import _consumption_summary, _half_hours, _summary, _timeline_rows, chart_row, consumption_status
 
 TRUSTED_REMOTE = frozenset(GATEWAYS) | {f"{gateway}_curve" for gateway in GATEWAYS}
 
@@ -244,6 +244,7 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
             if keys and all(key in pairs for key in keys):
                 return {"start": str(start), "end": str(start + closed*ONE_DAY),
                         "reference_start": str(target), "reference_end": str(target + closed*ONE_DAY),
+                        "kwh": _delta(*(sum(r["kwh"] for k in keys for r in pairs[k][i]) for i in (0, 1))),
                         "eur": _delta(*(sum(r["energy"] for k in keys for r in pairs[k][i]) for i in (0, 1)))}
 
         for key in pairs:
@@ -261,6 +262,7 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
                     continue
                 members = group["disjoint_members"]
                 key = f"{field}:{name}"
+                group["summary"].update(_consumption_summary([r for k in members for r in assets[k]]))
                 deltas[key] = compare(members)
                 if all(k in result["shares"] for k in members):
                     result["shares"][key] = sum(result["shares"][k] for k in members)
@@ -288,7 +290,8 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
                 for i, row in enumerate(assets[members[0]]):
                     bins.setdefault(row["day"][:7 if resolution == "month" else 10], []).append(i)
                 for label, indices in bins.items():
-                    bars.append(chart_row(summarize([assets[k][i] for k in members for i in indices]), label))
+                    rows = [assets[k][i] for k in members for i in indices]
+                    bars.append(chart_row({**summarize(rows), **_consumption_summary(rows)}, label))
                 result["detail"] = {"summary": group["summary"], "bars": bars,
                                     "resolution": "month" if resolution == "month" else "day"}
         if "detail" in result:

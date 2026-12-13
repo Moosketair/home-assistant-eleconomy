@@ -1,8 +1,20 @@
-import {html, nothing, svg} from "lit";
+import {css, html, nothing, svg} from "lit";
 import {addDays, civil, civilDate, civilLabel, clock, fmt, labelOf, num, tr} from "./model.ts";
-import type {Context, Dashboard, Decimal, Row, Unit} from "./model.ts";
+import type {Context, Dashboard, Decimal, Row, Settlement, Unit} from "./model.ts";
 import type {Comparison} from "./analysis-view.ts";
 import {icon, precision, missing} from "./views.ts";
+
+export const metricStyles = css`
+  .money{display:flex;align-items:center;gap:7px;margin:9px 0 5px}
+  .tip,.tip:hover{padding:0;background:none;min-height:24px;border:0;line-height:1.12;min-width:0;
+    font-weight:650;z-index:2;max-width:42%;font-size:.92rem}
+  .tip.lower,.check{color:var(--positive)}.tip.higher{color:var(--negative)}
+  .tip.check{width:22px;font-size:1.12rem}
+  .tip span{display:none;position:absolute;left:4px;right:4px;top:calc(100% - 8px);padding:10px;
+    color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);
+    border-radius:8px;line-height:1.45;font-size:.85rem;box-shadow:0 5px 16px #09153125;overflow-wrap:anywhere}
+  .tip:not([data-dismissed]):is(:hover,:focus) span{display:block}
+`;
 
 function tip(text:string, body:unknown, kind:string) {
   const reveal=(e:Event)=>(e.currentTarget as HTMLElement).removeAttribute("data-dismissed");
@@ -27,12 +39,15 @@ export function indicator(cmp:Comparison|undefined, unit:Unit, c:Context, l:stri
   return tip(text,`${arrow} ${fmt(Math.abs(percent),"%",l,1)}`,`variation ${delta.direction}`);
 }
 
+export const enedisCheck = (l:string) => tip(tr(l,
+  "Consommation entièrement issue d’Enedis. Le montant reste une estimation.",
+  "All consumption comes from Enedis. Cost is still an estimate."),"✓","check");
+
 export function metric(title:string, ico:string, row:Row, cmp:Comparison|undefined,c:Context,l:string,
                        unit:Unit="€",secondary=true,device=false,href?:string) {
   const key=unit==="kWh"?"kwh":device?"energy":"total";
   const status=row.pending||row.pending_days?"pending":key==="kwh"?row.kwh_status:row.status;
-  const provenance=row.enedis&&tip(tr(l,"Consommation entièrement issue d’Enedis. Le montant reste une estimation.",
-    "All consumption comes from Enedis. Cost is still an estimate."),"✓","check");
+   const provenance=row.enedis&&enedisCheck(l);
   return html`<section class="tile metric">
     <h3>${icon(ico)}${title}${provenance||nothing}</h3>
     <div class="money"><strong class="amount">${row[key]==null?missing(l):precision(row[key],unit,l)}</strong>${indicator(cmp,unit,c,l)}</div>
@@ -50,6 +65,14 @@ export function balance(value:Decimal,l:string) {
     `${precision(Math.abs(n),"€",l)} ${n>0?tr(l,"à payer","to pay"):tr(l,"à récupérer","to receive")}`;
 }
 
+export function paymentProgress(s:Settlement,l:string) {
+  const paid=(num(s.presumed_paid)??0)+(num(s.confirmed_paid)??0);
+  const remaining=num(s.future_planned);
+  if(remaining==null || paid+remaining<=0 || s.unresolved_past)return undefined;
+  const label=tr(l,"Progression des versements (présumés et confirmés)","Payment progress (presumed and confirmed)");
+  return html`<p class="quiet">${label} · ${fmt(100*paid/(paid+remaining),"%",l,0)}</p>
+    <progress aria-label=${label} .value=${paid} .max=${paid+remaining}></progress>`;
+}
 export function cycleChart(d:Dashboard,c:Context,l:string) {
   const lines=d.cycle_lines,bill=d.billing;
   if(!bill||!lines)return nothing;

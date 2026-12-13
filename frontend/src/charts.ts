@@ -64,13 +64,15 @@ export function niceMax(value: number) {
 
 export class Bars extends LitElement {
   static properties = {rows: {}, lang: {}, unit: {}, fixed: {}, labels: {}, orientation: {}, decimals: {},
-    palette: {}, selected: {state: true}, width: {state: true}, metric: {}, reference:{}, drill:{}};
+    palette: {}, selected: {state: true}, width: {state: true}, metric: {}, reference:{}, drill:{}, legend:{}, stacked:{}};
   reference?:Row[];
   drill?:(label:string)=>void;
   rows: Row[] = [];
   lang = "fr";
   unit: Unit = "€";
   fixed = true;
+  legend = true;
+  stacked = true;
   labels: Labels = "auto";
   orientation: Orientation = "auto";
   decimals?: number;
@@ -108,8 +110,9 @@ export class Bars extends LitElement {
     const display = points.map(n => dense?format(n).replace(`\u00a0${this.unit}`,""):format(n));
     const layout = labelPlan(points.length, this.width, this.labels, this.orientation, Math.max(...display.map(v => v.length)));
     const dayStep = Math.max(1, Math.ceil(points.length * 62 / layout.scroll));
-    const legend = new Set(this.rows.flatMap((r, i) => points[i] === null ? [] : (r.segments?.[metric] ?? []).map(s => s.key)));
-    if (this.rows.some((r, i) => points[i] !== null && !(r.segments?.[metric]?.length))) legend.add(metric === "total" ? "undivided_total" : metric);
+    const undivided = metric === "total" ? "undivided_total" : metric;
+    const legend = new Set(this.rows.flatMap((r, i) => points[i] === null ? [] :
+      this.stacked && r.segments?.[metric]?.length ? r.segments[metric]!.map(s => s.key) : [undivided]));
     const pick = this.rows[this.selected];
     const ref=this.reference?.[this.selected];
     const runs:Point[][]=[];
@@ -135,7 +138,7 @@ export class Bars extends LitElement {
               const v = points[i];
               const label = r.label ?? r.day ?? String(i + 1);
               const val = v ?? 0;
-              const seg = r.segments?.[metric]?.length ? r.segments[metric]! : [{key: metric === "total" ? "undivided_total" : metric, ratio: 1, value: v}];
+               const seg = this.stacked && r.segments?.[metric]?.length ? r.segments[metric]! : [{key:undivided, ratio:1, value:v}];
                const show = v !== null && this.labels !== "never" && i % layout.step === 0 &&
                  (i===0||this.labels==="always"||points.length-i>layout.step/2);
               const y = Math.max(0, Math.min(100, (Math.max(0, val) - min) / vertical * 100));
@@ -159,7 +162,7 @@ export class Bars extends LitElement {
           </div>
         </div>
       </div>
-      ${keys.length ? html`<div class="legend">${this.reference?html`<span>┄ ${refs.some(v=>v!=null)?t("Référence","Reference"):t("Référence indisponible","Reference unavailable")}</span>`:nothing}${keys.map(key => html`<span><i style=${styleMap({background: color(key)})}></i>
+       ${this.legend && keys.length ? html`<div class="legend">${this.reference?html`<span>┄ ${refs.some(v=>v!=null)?t("Référence","Reference"):t("Référence indisponible","Reference unavailable")}</span>`:nothing}${keys.map(key => html`<span><i style=${styleMap({background: color(key)})}></i>
         ${key === "energy" ? t("Énergie sans ventilation", "Energy without breakdown")
           : key === "undivided_total" ? t("Total TTC sans ventilation", "Total incl. tax without breakdown")
           : key === "kwh" ? t("Consommation sans ventilation", "Consumption without breakdown") : labelOf(key, this.lang)}</span>`)}</div>` : nothing}

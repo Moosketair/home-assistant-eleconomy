@@ -9,7 +9,7 @@ import type { Context, Contract, Contracts, Dashboard, Device, Equipment, Hass, 
 import { available, blocks, homeLayout, minuteOptions, readPrefs, sanitizePrefs, sizes, writePrefs } from "./preferences.ts";
 import {dayCount, civil} from "./model.ts";
 import type {Annual,Period} from "./model.ts";
-import {metric,balance,cycleChart,indicator} from "./metrics.ts";
+import {metric,balance,cycleChart,indicator,paymentProgress} from "./metrics.ts";
 import {design} from "./design.ts";
 import {rowStyles,settingRow} from "./options.ts";
 import type { Block, Preferences } from "./preferences.ts";
@@ -1125,7 +1125,7 @@ export class Panel extends LitElement {
             [this.t("Prochain prélèvement","Next payment"),d.settlement.next_payment?`${civilDate(d.settlement.next_payment,l)} · ${precision(d.next_amount,"€",l)}`:"—"],
             [this.t("Régularisation prévue","Expected settlement"),d.plan.schedule?.balance_date?civilDate(d.plan.schedule.balance_date,l):missing(l)],
            ])}
-           ${this.paymentProgress(d.settlement,l)}
+            ${paymentProgress(d.settlement,l)}
            <p class="quiet">${this.t("Après la date locale d’échéance, le débit est présumé, sans preuve bancaire.",
              "After the local payment date, payment is presumed; this is not bank confirmation.")}</p></section>`:nothing}
           <details><summary>${this.t("Versements, hypothèses et couverture","Payments, assumptions and coverage")}</summary>
@@ -1189,14 +1189,6 @@ export class Panel extends LitElement {
         <p class="quiet">${this.t("Saisies, instantanés et publications HA datées. Aucune passerelle de prix commerciale.",
           "Manual entries, snapshots and dated HA publications. No commercial price gateway.")}</p>`))}
     </div>`;
-  }
-  private paymentProgress(s:Settlement,l:string) {
-    const paid=(num(s.presumed_paid)??0)+(num(s.confirmed_paid)??0);
-    const remaining=num(s.future_planned);
-    if(remaining==null || paid+remaining<=0 || s.unresolved_past)return nothing;
-    const label=this.t("Progression des versements (présumés et confirmés)","Payment progress (presumed and confirmed)");
-    return html`<p class="quiet">${label} · ${fmt(100*paid/(paid+remaining),"%",l,0)}</p>
-        <progress aria-label=${label} .value=${paid} .max=${paid+remaining}></progress>`;
   }
   private reliability(c: Context) {
     const l=this.l;
@@ -1379,6 +1371,7 @@ export class Panel extends LitElement {
     const p=this.prefs;
     return keyed(`${c.entry_id}/${this.prefUser}`,html`<eleconomy-options .hass=${this.hass} .context=${c}
       .dashboard=${this.reads.read<Dashboard>("settings-summary").data} @refresh=${()=>void this.fetchPage(true)}>
+      <eleconomy-entity-settings .hass=${this.hass} .context=${c}></eleconomy-entity-settings>
       ${tile(this.t("Personnalisation","Personalization"),"mdi:tune-variant",html`
         <div class="tools">${this.select(this.t("Thème","Theme"),p.theme,[["auto","Home Assistant"],["light",this.t("Clair","Light")],["dark",this.t("Sombre","Dark")]],theme=>this.change({theme}))}
           ${this.compareToggle()}${this.toggle("Animations",p.animations,animations=>this.change({animations}))}</div>

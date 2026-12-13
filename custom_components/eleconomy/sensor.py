@@ -1,13 +1,33 @@
-"""An optional native status entity with no energy or source details."""
+"""Opt-in native projections. The registry tracks explicit selection and native disable."""
 
+import asyncio
 from datetime import timedelta
+from decimal import Decimal
+from fractions import Fraction
+import sqlite3
 
 from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
-from homeassistant.helpers.entity import EntityCategory
+from homeassistant.core import callback
+from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity import EntityCategory, EntityPlatformState
+from homeassistant.helpers.entity_platform import async_get_current_platform
+
+from .engine.model import bounds, day_at, SECOND
+from .engine.tariffs import ONE_DAY
+from .entity_data import Value, catalogue, read_values
+from .runtime import UPDATE_EVENT
+from .sources import DOMAIN
 
 
 async def async_setup_entry(hass, entry, async_add_entities):
-    async_add_entities([CollectionStatus(entry)])
+    runtime = entry.runtime_data
+    collection = runtime.entity_collection = EntityCollection(runtime, async_get_current_platform())
+    registered = {row.unique_id for row in er.async_entries_for_config_entry(collection.registry, entry.entry_id)
+                  if row.domain == "sensor" and row.platform == DOMAIN and not row.disabled}
+    async_add_entities([CollectionStatus(entry), *(
+        Projection(collection, key, metric, asset) for key, (metric, asset) in catalogue(runtime).items()
+        if collection.unique_id(key) in registered
+    )])
 
 
 SCAN_INTERVAL = timedelta(seconds=60)
@@ -31,3 +51,200 @@ class CollectionStatus(SensorEntity):
         self._attr_native_value = "degraded" if (
             runtime.failed or runtime.recorder_failed or runtime.overflow or runtime.invalid
         ) else "running"
+
+
+# Period totals are recalculable snapshots. In particular kWh has no class
+# or state class: do not advertise a resettable or lifetime Energy source.
+INTERVALS = {"live": 30, "sources": 30, "period": 60, "forecast": 300, "import": 60}
+
+
+class Projection(SensorEntity):
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+
+    def __init__(self, collection, key, metric, asset):
+        self.collection = collection
+        self.key = key
+        self.request = metric, asset
+        self._attr_unique_id = collection.unique_id(key)
+        self._attr_translation_key = metric.key
+        self._attr_native_unit_of_measurement = metric.unit
+        if asset:
+            self._attr_translation_placeholders = {"asset": asset.name}
+        if metric.key == "active_power":
+            self._attr_device_class = SensorDeviceClass.POWER
+        elif metric.key == "next_tariff":
+            self._attr_device_class = SensorDeviceClass.TIMESTAMP
+        elif metric.key in ("current_tariff", "import_status"):
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_options = (
+                ["base", "hp", "hc", "blue_hp", "blue_hc", "white_hp", "white_hc", "red_hp", "red_hc"]
+                if metric.key == "current_tariff" else
+                ["active", "interrupted", "failed", "cancelled", "success", "partial", "multiple"]
+            )
+        if metric.category == "reliability":
+            self._attr_entity_category = EntityCategory.DIAGNOSTIC
+        self.result = Value()
+        self._set_value(Value(), write=False)
+
+    async def async_added_to_hass(self):
+        self.collection.attach(self)
+        self.async_on_remove(lambda: self.collection.detach(self))
+
+    @callback
+    def _set_value(self, value, *, write=True):
+        if write and self.result == value:
+            return
+        self.result = value
+        native = value.value
+        if native is not None and self.native_unit_of_measurement:
+            native = float(native) if isinstance(native, (Fraction, Decimal, str)) else native
+        self._attr_native_value = native
+        self._attr_available = native is not None or value.quality != "unavailable"
+        self._attr_extra_state_attributes = value.attributes
+        if write and self._platform_state is EntityPlatformState.ADDED:
+            self.async_write_ha_state()
+
+
+class EntityCollection:
+    """Only loaded enabled sensors subscribe; one read per lane and entry."""
+
+    def __init__(self, runtime, platform):
+        self.runtime = runtime
+        self.hass = runtime.hass
+        self.platform = platform
+        self.registry = er.async_get(self.hass)
+        self.sensors = {}
+        self.lanes = {}
+        self.unlisten = None
+
+    def unique_id(self, key):
+        return f"{self.runtime.entry.entry_id}-metric-{key}"
+
+    def registered(self, key):
+        entity_id = self.registry.async_get_entity_id("sensor", DOMAIN, self.unique_id(key))
+        return self.registry.async_get(entity_id) if entity_id else None
+
+    async def select(self, changes, records):
+        added = []
+        for key, enabled in changes.items():
+            row = self.registered(key)
+            if row and row.config_entry_id != self.runtime.entry.entry_id:
+                continue
+            if not enabled:
+                if row and not row.disabled:
+                    self.registry.async_update_entity(row.entity_id, disabled_by=er.RegistryEntryDisabler.USER)
+                    if entity := self.sensors.get(key):
+                        await entity.async_remove(force_remove=True)
+            elif row is None or row.disabled_by in (None, er.RegistryEntryDisabler.USER,
+                                                    er.RegistryEntryDisabler.INTEGRATION):
+                if row and row.disabled:
+                    self.registry.async_update_entity(row.entity_id, disabled_by=None)
+                if key not in self.sensors:
+                    added.append(Projection(self, key, *records[key]))
+        if added:
+            await self.platform.async_add_entities(added)
+            # HA's global "disable new entities" preference is respected: the
+            # catalogue shows the registry result and lets an admin enable it.
+
+    @callback
+    def attach(self, sensor):
+        self.sensors[sensor.key] = sensor
+        metric, _ = sensor.request
+        if self.unlisten is None:
+            self.unlisten = self.hass.bus.async_listen(UPDATE_EVENT, self.changed, event_filter=self.own_entry)
+        lane = self.lanes.setdefault(metric.lane, SensorLane(self, metric.lane))
+        lane.sensors[sensor.key] = sensor
+        lane.schedule(0)
+
+    @callback
+    def detach(self, sensor):
+        self.sensors.pop(sensor.key, None)
+        key = sensor.request[0].lane
+        lane = self.lanes[key]
+        lane.sensors.pop(sensor.key, None)
+        if not lane.sensors:
+            lane.stop()
+            self.lanes.pop(key)
+        if not self.sensors and self.unlisten:
+            self.unlisten()
+            self.unlisten = None
+
+    @callback
+    def own_entry(self, data):
+        return data.get("entry_id") == self.runtime.entry.entry_id
+
+    @callback
+    def changed(self, event):
+        kind = event.data["kind"]
+        for name, lane in self.lanes.items():
+            if kind == "cut":
+                for sensor in lane.sensors.values():
+                    sensor._set_value(Value(quality="unavailable"))
+            if (kind in ("cut", "plan") or kind == "live" and name == "live"
+                    or kind == "days" and name in ("period", "forecast")
+                    or kind == "import" and name == "import"):
+                lane.schedule(0 if kind == "cut" else 0.25)
+
+
+class SensorLane:
+    def __init__(self, collection, name):
+        self.collection = collection
+        self.name = name
+        self.sensors = {}
+        self.timer = None
+        self.task = None
+        self.pending = False
+
+    def schedule(self, delay):
+        if self.task:
+            self.pending = True
+            return
+        loop = self.collection.hass.loop
+        if self.timer and self.timer.when() <= loop.time() + delay:
+            return
+        if self.timer:
+            self.timer.cancel()
+        self.timer = loop.call_later(delay, self.start)
+
+    def start(self):
+        self.timer = None
+        runtime = self.collection.runtime
+        self.task = runtime.entry.async_create_background_task(
+            self.collection.hass, self.refresh(), f"Eleconomy entities: {self.name}", eager_start=False)
+
+    def stop(self):
+        if self.timer:
+            self.timer.cancel()
+        if self.task:
+            self.task.cancel()
+
+    async def refresh(self):
+        runtime = self.collection.runtime
+        reset = runtime.history_reset
+        sensors = dict(self.sensors)
+        boundary = None
+        try:
+            if not runtime.stopping.is_set():
+                try:
+                    values, boundary = await read_values(runtime, self.name, {
+                        key: sensor.request for key, sensor in sensors.items()})
+                except (OSError, sqlite3.Error, ValueError):
+                    values = {key: Value(quality="unavailable") for key in sensors}
+                if runtime.history_reset is reset and not runtime.stopping.is_set():
+                    for key, value in values.items():
+                        if self.sensors.get(key) is sensors[key]:
+                            sensors[key]._set_value(value)
+        finally:
+            self.task = None
+            if self.sensors:
+                now = runtime.now()
+                delay = INTERVALS[self.name]
+                if self.name in ("period", "forecast"):
+                    boundary = bounds(day_at(now, runtime.store.zone) + ONE_DAY, runtime.store.zone)[0]
+                if boundary is not None:
+                    delay = min(delay, max(0.05, (boundary - now) / SECOND))
+                if self.pending:
+                    self.pending = False
+                    delay = min(delay, 0.25)
+                self.schedule(delay)

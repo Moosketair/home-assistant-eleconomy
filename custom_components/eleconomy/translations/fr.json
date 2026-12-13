@@ -1082,6 +1082,41 @@
   },
   "entity": {
     "sensor": {
+      "kwh_today": {"name": "Consommation aujourd’hui"},
+      "kwh_yesterday": {"name": "Consommation hier"},
+      "kwh_month": {"name": "Consommation du mois"},
+      "kwh_year": {"name": "Consommation de l’année"},
+      "cost_today": {"name": "Dépenses aujourd’hui"},
+      "cost_yesterday": {"name": "Dépenses hier"},
+      "cost_month": {"name": "Dépenses du mois"},
+      "cost_year": {"name": "Dépenses de l’année"},
+      "forecast_month": {"name": "Dépenses prévisionnelles du mois"},
+      "hourly_cost": {"name": "Coût instantané"},
+      "current_tariff": {
+        "name": "Tarif actuel",
+        "state": {"base": "Base", "hp": "Heures pleines", "hc": "Heures creuses", "blue_hp": "Bleu HP", "blue_hc": "Bleu HC", "white_hp": "Blanc HP", "white_hc": "Blanc HC", "red_hp": "Rouge HP", "red_hc": "Rouge HC"}
+      },
+      "current_price": {"name": "Prix actuel du kWh"},
+      "next_tariff": {"name": "Prochain changement tarifaire"},
+      "settlement": {"name": "Régularisation estimée"},
+      "recommended_payment": {"name": "Mensualité conseillée"},
+      "active_power": {"name": "Puissance active actuelle"},
+      "next_price": {"name": "Prochain prix du kWh"},
+      "cycle_cost": {"name": "Coût prévisionnel du cycle"},
+      "current_payment": {"name": "Mensualité actuelle"},
+      "budget_remaining": {"name": "Budget restant"},
+      "import_status": {
+        "name": "État de l’import",
+        "state": {"active": "En cours", "interrupted": "Interrompu", "failed": "En échec", "cancelled": "Annulé", "success": "Terminé", "partial": "Partiel", "multiple": "Plusieurs imports"}
+      },
+      "import_progress": {"name": "Progression de l’import"},
+      "unavailable_sources": {"name": "Nombre de sources indisponibles"},
+      "asset_kwh_today": {"name": "{asset} · Consommation aujourd’hui"},
+      "asset_kwh_month": {"name": "{asset} · Consommation du mois"},
+      "asset_kwh_year": {"name": "{asset} · Consommation de l’année"},
+      "asset_cost_today": {"name": "{asset} · Coût énergétique aujourd’hui"},
+      "asset_cost_month": {"name": "{asset} · Coût énergétique du mois"},
+      "asset_cost_year": {"name": "{asset} · Coût énergétique de l’année"},
       "collection_status": {
         "name": "État de la collecte",
         "state": {

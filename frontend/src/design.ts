@@ -1,4 +1,5 @@
 import {css} from "lit";
+import {metricStyles} from "./metrics.ts";
 
 export const design=css`
   :host{container:panel / inline-size;scroll-padding-bottom:84px}
@@ -53,18 +54,10 @@ export const design=css`
   .slot.settlement .amount{font-size:clamp(1.25rem,6.6cqi,1.85rem)}
   .metric,.slot .metric{display:flex;flex-direction:column;justify-content:center;min-height:136px}
   .metric .quiet{min-height:1.4em}
-  .money{display:flex;align-items:center;gap:7px;margin:9px 0 5px}
+  ${metricStyles}
   .amount{min-width:0;font-size:clamp(1.45rem,2.3vw,2.1rem)}
   .open-card{position:absolute;inset:0;border-radius:inherit}
   .open-card:hover{box-shadow:inset 0 0 0 1px var(--econ-accent)}
-  .tip,.tip:hover{padding:0;background:none;min-height:24px;border:0;line-height:1.12;min-width:0;
-    font-weight:650;z-index:2;max-width:42%;font-size:.92rem}
-  .tip.lower,.check{color:var(--positive)}.tip.higher{color:var(--negative)}
-  .tip.check{width:22px;font-size:1.12rem}
-  .tip span{display:none;position:absolute;left:4px;right:4px;top:calc(100% - 8px);padding:10px;
-    color:var(--primary-text-color);background:var(--card-background-color);border:1px solid var(--divider-color);
-    border-radius:8px;line-height:1.45;font-size:.85rem;box-shadow:0 5px 16px #09153125;overflow-wrap:anywhere}
-  .tip:not([data-dismissed]):is(:hover,:focus) span{display:block}
   .slot:has(.tip:is(:hover,:focus)),.tile:has(.tip:is(:hover,:focus)){z-index:5}
   .personalize>summary{list-style:none;color:var(--secondary-text-color);display:inline-flex;align-items:center;gap:6px}
   .personalize[open]{background:var(--card-background-color);padding:16px;border-radius:14px}

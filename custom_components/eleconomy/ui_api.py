@@ -22,8 +22,9 @@ from .sources import DOMAIN, reading, recorder_identity_since, state_kind
 from .ui_analysis import (background, calendar_detail, calendar_month, compare_series, comparison,
                           equipment_report, export_csv)
 from .ui_data import annual_trial, current_terms, dashboard, device_period, reliability, simulation, timeline
+from .ui_equipment import assets, equipment_graph as _equipment_graph
 
-VIEWS = ("context", "live", "power", "dashboard", "timeline", "equipment", "device", "annual_trial",
+VIEWS = ("context", "live", "instant", "assets", "power", "dashboard", "timeline", "equipment", "device", "annual_trial",
          "compare_series", "equipment_report",
          "reliability", "simulate", "comparison", "calendar", "calendar_detail", "background", "csv",
          "remote_status", "remote_sync", "remote_index", "remote_contract", "rate_edit")
@@ -32,7 +33,7 @@ PARAMETERS = {
     "annual_trial": {"monthly", "count"},
     "compare_series": {"start", "end", "resolution", "lag", "reference"},
     "equipment_report": {"start", "end", "resolution", "lag", "detail"},
-    "context": set(), "live": set(), "power": {"minutes"}, "dashboard": set(),
+    "context": set(), "live": set(), "instant": set(), "assets": set(), "power": {"minutes"}, "dashboard": set(),
     "timeline": {"start", "end", "resolution"}, "equipment": {"start", "end"},
     "device": {"asset"}, "reliability": {"start", "end"}, "simulate": {"monthly"},
     "comparison": {"start", "end", "lag"}, "calendar": {"day"}, "calendar_detail": {"day"},
@@ -141,24 +142,6 @@ def _live_day(runtime, now, watts, period):
         return {**terms, "period_status": period["period_status"]}, today
 
 
-def _equipment_graph(runtime):
-    graph, bindings = runtime.active_equipment_graph()
-    existing = graph.get("devices", {})
-    # Unclassified equipment is readable individually, not a new member of an
-    # attested sum or an implicit adjustment to the unidentified residual.
-    nodes = {
-        src.scope: existing.get(src.scope, {
-            "include": False, "parent": None, "room": "", "category": "",
-        }) for src in runtime.sources.values() if src.role.startswith("equipment:")
-    }
-    removed = existing.keys() - nodes.keys()
-    if removed:
-        # A graph whose configured member disappeared cannot certify a sum.
-        nodes = {key: {**node, "parent": node["parent"] if node["parent"] in nodes else None}
-                 for key, node in nodes.items()}
-    return {**graph, "devices": nodes, "disjoint": bool(graph.get("disjoint") and not removed)}, bindings
-
-
 @ws.websocket_command({
     vol.Required("type"): f"{DOMAIN}/ui",
     vol.Required("view"): vol.In(VIEWS),
@@ -240,11 +223,16 @@ async def interface(hass, connection, msg):
             result = _context(runtime, now)
             job = runtime.configured_history_request or {}
             result["imports"] = await execute(runtime.store.import_statuses, job.get("id"))
-        elif view == "live":
+        elif view == "assets":
+            result = {"assets": [asdict(asset) for asset in assets(runtime).values()]}
+        elif view in ("live", "instant"):
             power = _live_power(runtime, source, now)
             period = runtime.active_period_status(now)
-            terms, today_result = await execute(_live_day, runtime, now,
-                                                power["value"] if power and scope != "site_load" else None, period)
+            args = (runtime, now, power["value"] if power and scope != "site_load" else None, period)
+            if view == "live":
+                terms, today_result = await execute(_live_day, *args)
+            else:
+                terms, today_result = await execute(_live, *args), None
             if source and not _safe_source(runtime, source):
                 power = None
                 terms["eur_per_hour"] = None

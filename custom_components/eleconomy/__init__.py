@@ -20,6 +20,7 @@ async def async_setup(hass, config):
     from homeassistant.components import websocket_api
 
     from .api import financial, history
+    from .entity_api import entities
     from .frontend import Assets
     from .import_http import ImportView
     from .ui_api import interface, subscribe
@@ -27,6 +28,7 @@ async def async_setup(hass, config):
 
     websocket_api.async_register_command(hass, history)
     websocket_api.async_register_command(hass, financial)
+    websocket_api.async_register_command(hass, entities)
     websocket_api.async_register_command(hass, interface)
     websocket_api.async_register_command(hass, subscribe)
     websocket_api.async_register_command(hass, maintenance)
