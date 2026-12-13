@@ -98,13 +98,19 @@ export class Card extends LitElement {
     this.poll.start(n || 45,Math.max(n*4,120),() => void this.fetchLive(true),() => void this.fetchAll(true), change=>{
       const current=this.reads.read<Context>("context").data;
       if (invalidates(change) && (!current || current.entry_id===change.entry_id)) {
-        this.reads.invalidate();
+        this.reads.invalidate([],false);
         if(!document.hidden) void this.fetchAll();
         return;
       }
-      if (current?.entry_id !== change.entry_id || !this.usable() || change.kind==="import") return;
+      if (current?.entry_id !== change.entry_id || change.kind==="import") return;
+      if(change.kind==="days"){
+        this.reads.forget();
+        if (this.usable()&&!document.hidden) void this.fetchAll(true,false);
+        else this.reads.retain(["context"]);
+        return;
+      }
+      if(!this.usable()) return;
       if (change.kind==="live") void this.fetchLive(true,false);
-      else { this.reads.forget(); void this.fetchAll(true,false); }
     },()=>this.requestUpdate());
     this.poll.sync(this.hass);
   }

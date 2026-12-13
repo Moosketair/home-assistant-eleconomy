@@ -122,7 +122,7 @@ export class Panel extends LitElement {
     this.onRoute();
     this.poll.start(30,120,() => void this.fetchLive(true),() => void this.fetchPage(true),change=>{
       if (invalidates(change) && (!this.context || this.context.entry_id===change.entry_id)) {
-        this.reads.invalidate(change.kind==="plan"?["rate-edit"]:[]);
+        this.reads.invalidate(change.kind==="plan"?["rate-edit"]:[],false);
         if(change.kind==="cut"||change.kind==="proof") this.resetDetails();
         if(!document.hidden) void this.fetchPage();
         return;

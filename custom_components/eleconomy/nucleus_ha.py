@@ -757,8 +757,10 @@ class HAStore(Store):
         return tuple(epoch for epoch in self.epochs_by_id if fingerprint and
                      self._get(db, f"remote_epoch:{epoch}") == fingerprint)
 
-    def half_rows(self, db, catalog, scope, day, now, *, expenses=False):
+    def half_rows(self, db, catalog, scope, day, now, *, expenses=False, until=None):
         a, b = bounds(day, self.zone)
+        if until is not None:
+            b = min(b, until)
         closed_before = self._get(db, "closed_before")
         observed = instant(now).astimezone(self.zone).date() if now is not None else None
         floor = max(filter(None, (observed, date.fromisoformat(closed_before) if closed_before else None)),
@@ -773,7 +775,7 @@ class HAStore(Store):
             for c in g.cells:
                 # Only cells wholly owned by a bin. No synthetic half-hours from stats.
                 at = a + (c.start-a)//HALF*HALF
-                if c.end <= at + HALF and (now is None or c.end <= now):
+                if c.end <= at + HALF and (until is None or c.end <= until) and (now is None or c.end <= now):
                     buckets.setdefault(at, []).append(c)
             for at, cells in buckets.items():
                 parts.setdefault(at, []).append(Group(g.series, tuple(cells)))

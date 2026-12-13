@@ -130,13 +130,19 @@ export class LovelaceCard extends LitElement {
   private changed(change: Change) {
     const context=this.reads.read<Context>("context").data;
     if (invalidates(change) && (!context || context.entry_id===change.entry_id)) {
-      this.reads.invalidate();
+      this.reads.invalidate([],false);
       if(!document.hidden) void this.refresh();
       return;
     }
-    if (context && context.entry_id!==change.entry_id || !this.usable) return;
-    if (change.kind==="days" && this.kind!=="live") { this.reads.forget(); void this.refresh(true); }
-    else if (change.kind==="live" && this.kind==="live") void this.refreshLive(true,false);
+    if (context && context.entry_id!==change.entry_id) return;
+    if (change.kind==="days" && this.kind!=="live") {
+      this.reads.forget();
+      if (this.usable && !document.hidden) void this.refresh(true);
+      else this.reads.retain(["context"]);
+      return;
+    }
+    if (!this.usable) return;
+    if (change.kind==="live" && this.kind==="live") void this.refreshLive(true,false);
   }
   private async refreshLive(force: boolean, curve: boolean) {
     const cfg=this.config, ctx=this.reads.read<Context>("context").data;

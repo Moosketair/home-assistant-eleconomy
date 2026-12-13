@@ -88,18 +88,19 @@ def _comparison(finance, db, catalog, scope, start, end, today, now, lag, refere
                 or consumption_status(current) != "provisional"):
             return result
         slots = (through-a)//HALF
-        left = _half_hours(store, db, catalog, scope, today, now)[:slots]
-        right = _half_hours(store, db, catalog, scope, target)[:slots]
         end_ref = c + through-a
+        left = store.half_rows(db, catalog, scope, today, now, expenses=True, until=through)
+        right = store.half_rows(db, catalog, scope, target, None, expenses=True, until=end_ref)
+        coverage = [consumption_status(r) for r in left + right]
         # A same wall-clock cutoff is also required, not merely equal UTC lengths.
         if (len(left) != slots or len(right) != slots or
                 instant(through).astimezone(zone).time() != instant(end_ref).astimezone(zone).time() or
-                any(r["kwh_status"] not in ("complete", "estimated") for r in left + right) or
+                any(state not in ("complete", "estimated") for state in coverage) or
                 sum(r["kwh"] for r in left) != current["kwh"]):
             return result
         result.update(
             method="energy_prefix", end=str(end), reference_end=str(target+ONE_DAY), through=through,
-            reference_through=end_ref, estimated=any(r["kwh_status"] == "estimated" for r in left + right),
+            reference_through=end_ref, estimated="estimated" in coverage,
             kwh=_delta(sum(r["kwh"] for r in left), sum(r["kwh"] for r in right)),
         )
         def prefix_cost(rows, subscription):

@@ -295,11 +295,18 @@ test("retained instant data stops rendering at its validity deadline",async()=>{
   const reader=new Reads(()=>{});
   try {
     let available=true;
+    const snapshot={power:{value:"42",valid_until:(now+2500)*1000},
+      tariff:{next_at:(now+5000)*1000,eur_per_hour:"0.02",category:"hp"}};
     reader.update({connection:{},user:{id:"a",is_admin:true},callWS:async()=>{
       if(!available)throw {code:"eleconomy_storage"};
-      return {power:{valid_until:(now+2500)*1000},tariff:{next_at:(now+5000)*1000}};
+      return snapshot;
     }} as Hass);
     await reader.load("instant",ui("instant"));
+    now+=2500;
+    assert.deepEqual(reader.read("instant").data,
+      {power:null,tariff:{...snapshot.tariff,eur_per_hour:null}});
+    assert.equal(snapshot.power.value,"42");
+    now-=2500;
     available=false;
     await reader.load("instant",ui("instant"),true);
     assert.equal(reader.read("instant").expires,now+2500);
@@ -359,7 +366,7 @@ test("cut rejects old reads in every mounted view and does not coalesce new work
       view.update(hass);
       poll.start(0,0,()=>{},()=>{},change=>{
         assert.equal(change.kind,"cut");
-        view.clear();
+        view.invalidate([],false);
         void view.load("day",params);
       },()=>{});
       poll.sync(hass);
@@ -377,6 +384,27 @@ test("cut rejects old reads in every mounted view and does not coalesce new work
     assert.deepEqual([a.read("day").data,b.read("day").data],[{kwh:null},{kwh:null}]);
   } finally {
     pa.stop(); pb.stop();
+    delete root.document;
+    delete root.window;
+  }
+});
+
+test("dated historical changes are delivered even while the document is hidden",async()=>{
+  const changes:{kind:string; entry_id:string; days?:string[]}[]=[];
+  let event:(change:typeof changes[number])=>void=()=>{};
+  const root=globalThis as unknown as Record<string,unknown>;
+  root.document={hidden:true,addEventListener:()=>{},removeEventListener:()=>{}};
+  root.window={setInterval:()=>1,clearInterval:()=>{}};
+  const poll=new Polls();
+  try {
+    poll.start(0,0,()=>{},()=>{},change=>changes.push(change),()=>{});
+    poll.sync({user:{id:"fixture",is_admin:true},
+      connection:{subscribeMessage:async on=>{event=on as typeof event;return ()=>{};}}});
+    event({entry_id:"fixture",kind:"live"});
+    event({entry_id:"fixture",kind:"days",days:["2026-12-13"]});
+    assert.deepEqual(changes,[{entry_id:"fixture",kind:"days",days:["2026-12-13"]}]);
+  } finally {
+    poll.stop();
     delete root.document;
     delete root.window;
   }

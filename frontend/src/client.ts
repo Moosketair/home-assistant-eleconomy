@@ -1,8 +1,9 @@
-import type { Context, Hass } from "./model.ts";
+import type { Context, Hass, Live } from "./model.ts";
 
 type Status = "loading" | "ready" | "offline" | "denied" | "not_found" | "error";
 export interface Result<T> { state: Status; data?: T; staleSince?: number; expires?: number }
-type Lane = {key:string; result:Result<unknown>; at:number; busy?:boolean; again?:boolean; pending?:Promise<unknown>};
+type Lane = {key:string; result:Result<unknown>; at:number; powerUntil?:number;
+  busy?:boolean; again?:boolean; pending?:Promise<unknown>};
 type Request = {promise:Promise<unknown>; consumers:Set<()=>boolean>};
 type Queue = {active:number; pending:(()=>void)[]};
 
@@ -118,8 +119,9 @@ export class Reads {
     const now=Date.now();
     let next=Infinity;
     for (const lane of this.lanes.values()) {
-      const expiry=lane.result.expires;
-      if(expiry!==undefined&&expiry>now) next=Math.min(next,expiry);
+      for (const expiry of [lane.result.expires,lane.powerUntil]) {
+        if(expiry!==undefined&&expiry>now) next=Math.min(next,expiry);
+      }
     }
     if(Number.isFinite(next)) this.expiry=setTimeout(()=>{
       this.scheduleExpiry();
@@ -127,8 +129,8 @@ export class Reads {
     },next-now);
   }
   forget() { this.saved.clear(); }
-  invalidate(names: readonly string[] = []) {
-    if (this.connection) inflight.delete(this.connection);
+  invalidate(names: readonly string[] = [], shared = true) {
+    if (shared && this.connection) inflight.delete(this.connection);
     this.forget();
     this.retain(names);
   }
@@ -137,8 +139,14 @@ export class Reads {
     if (!this.hass?.user) return {state: "loading"};
     if (!this.hass.user.is_admin||this.denied) return {state: "denied"};
     if (this.hass.connected === false||this.socket!==this.hass.connection.socket) return {state: "offline"};
-    const value = this.lanes.get(name)?.result as Result<T> | undefined;
-    if(value?.expires!==undefined && Date.now()>=value.expires) return {state:"error"};
+    const lane=this.lanes.get(name);
+    const value = lane?.result as Result<T> | undefined;
+    const now=Date.now();
+    if(value?.expires!==undefined && now>=value.expires) return {state:"error"};
+    if (value?.data&&lane?.powerUntil!==undefined&&now>=lane.powerUntil) {
+      const live=value.data as unknown as Live;
+      return {...value,data:{...live,power:null,tariff:{...live.tariff,eur_per_hour:null}} as unknown as T};
+    }
     return value ?? {state: "loading"};
   }
   async load<T>(name: string, message: object, refresh = false): Promise<T | undefined> {
@@ -161,7 +169,7 @@ export class Reads {
       return (old.pending??this.read(name).data) as Promise<T|undefined>|T|undefined;
     }
     const lane:Lane = {key, result: old?.result.state === "ready" ? old.result : {state: "loading"},
-        at:old?.at??0,busy: true, again: false};
+         at:old?.at??0,powerUntil:old?.powerUntil,busy: true, again: false};
     this.lanes.set(name, lane);
     const pending = async () => {
       try {
@@ -174,6 +182,11 @@ export class Reads {
         }
         lane.result = {state: "ready", data};
         lane.at=Date.now();
+        lane.powerUntil=undefined;
+        if(terms.type==="eleconomy/ui"&&terms.view==="instant"){
+          const end=(data as unknown as Live)?.power?.valid_until;
+          if(end!=null) lane.powerUntil=end/1000;
+        }
         if(!inert){
           this.saved.delete(key);
           this.saved.set(key,{key,at:lane.at,result:lane.result});
@@ -263,7 +276,9 @@ export class Polls {
   private key?:string;
   private connection?:object;
   private listener:Listener=()=>{};
-  private dispatch:Listener = change=>{ if (invalidates(change) || !document.hidden) this.listener(change); };
+  private dispatch:Listener = change=>{
+    if (invalidates(change) || change.kind==="days" || !document.hidden) this.listener(change);
+  };
   sync(hass?:Hass) {
     const key=hass?.user?.is_admin && hass.connected!==false ? hass.user.id : undefined;
     if (this.key===key && this.connection===hass?.connection) return;

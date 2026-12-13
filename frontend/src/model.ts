@@ -49,7 +49,7 @@ export interface Curve {
   intervals:{start:number;end:number;kwh:Decimal;watts:Decimal;price:Decimal;energy:Decimal;quality:string;category:string|null}[];
 }
 export interface Timeline { summary: Row; bars: Row[]; definition?: Row; resolution: Resolution; curve?:Curve|null; }
-export interface Power { value: Decimal; unit: "W"; observed_at: number }
+export interface Power { value: Decimal; unit: "W"; observed_at: number; valid_until?:number }
 export interface Sample { at: number; watts: string; break: boolean }
 export interface Contract {
   supplier: string; offer: string; regime: string; effective: number; end: number|null; revision: number;
