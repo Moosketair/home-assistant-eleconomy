@@ -336,7 +336,7 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
          status:metricStatus(row,metricFor(unit,false)), share:data.shares?.[id]};
     }) : Object.entries(data.groups[group] ?? {}).map(([id, r]) => ({
       id,row:r.summary,name:id,ico:group==="room" ? "mdi:floor-plan" : "mdi:tag-outline",
-      color:options.palette?.base ?? tone.base,status:r.status,share:undefined,
+      color:options.palette?.base ?? tone.base,status:r.status,share:data.shares?.[`${group}:${id}`],
     })));
    const fold=(s:string)=>s.normalize("NFD").replace(/\p{M}/gu,"").toLowerCase();
    const key=fold(options.search?.trim()??"");
@@ -347,7 +347,7 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
    const comparable = (row:Row|null)=>row?.energy!=null&&row.status==="complete";
    const costComparable=filtered.length>0&&filtered.every(r=>comparable(r.row));
    const actualRank = rank==="auto" ? (unit==="€"&&costComparable?"cost":"energy") : rank;
-    const change=(id:string)=>num(data.comparisons?.[id]?.eur.percent);
+    const change=(id:string)=>num(data.comparisons?.[group==="device"?id:`${group}:${id}`]?.eur.percent);
     filtered.sort((a,b) => (actualRank === "name" ? 0 : actualRank==="change"?
       (change(b.id)??-Infinity)-(change(a.id)??-Infinity)
       : (value(b.row,actualRank) ?? -Infinity) - (value(a.row,actualRank) ?? -Infinity)) || a.name.localeCompare(b.name,l));

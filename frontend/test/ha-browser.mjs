@@ -331,7 +331,8 @@ try {
   const configure=integration.getByRole("button",{name:/^(Configurer|Configure)$/}).first();
   await configure.click();
   await page.locator("dialog-data-entry-flow").getByText(/Réglages avancés|Advanced settings/).waitFor();
-  const optionsLink=page.locator('dialog-data-entry-flow a[href="/eleconomy/configuration"]');
+  const optionsLink=page.locator('dialog-data-entry-flow a[href$="/eleconomy/configuration"]');
+  await optionsLink.waitFor();
   metrics.nativeOptionsLink=await optionsLink.count();
   await screenshot(page,"configuration-native-secours");
   await page.locator("dialog-data-entry-flow").getByText(/Réglages avancés|Advanced settings/).click();

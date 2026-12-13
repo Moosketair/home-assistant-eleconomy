@@ -277,7 +277,7 @@ export class Panel extends LitElement {
       if (validRange(span)) {
         const range = observedRange(span,today);
         if (validRange(range)) {
-          void getTimeline("history",range,resolutionFor(this.prefs.period,span));
+          void getTimeline("history",range,resolutionFor(this.prefs.period,range));
           compare("history-comparison",range,this.prefs.period);
         }
       }
@@ -331,6 +331,8 @@ export class Panel extends LitElement {
         :dayCount({start:today,end:day});
       if(device){this.deviceOffset=offset;this.change({equipmentPeriod:period});}
       else{
+        if(this.active==="historique"&&location.search)history.replaceState(history.state,"",location.pathname);
+        this.reference="";
         this.offset=offset;this.change({period});
         if(this.active!=="historique")this.navigate(tabPath("historique"));
       }
@@ -1453,7 +1455,9 @@ export class Panel extends LitElement {
       interrupted:this.t("Interrompu · reprise possible","Interrupted · can resume"),
       cancelled:this.t("Annulé","Cancelled"), failed:this.t("Échec","Failed"),
     };
-    return (c.imports??[]).filter(job=>this.active==="fiabilite"||job.status==="active").map(job=>html`<section class="callout" role="status">
+    return (c.imports??[]).filter(job=>this.active==="fiabilite"||job.status==="active"||
+      this.active==="historique"&&job.reconstruction||this.active==="resume"&&job.kind==="recorder")
+      .map(job=>html`<section class="callout" role="status">
       <strong>${job.reconstruction ? this.t("Reconstruction","Rebuilding history") : this.t("Import","Import")}
         · ${kinds[job.kind]}</strong>
       · ${status[job.status]??phases[job.phase]}

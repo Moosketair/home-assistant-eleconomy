@@ -227,10 +227,12 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
             if not closed:
                 break
             left = rows[:closed]
+            if any(a["epoch"] is None or a["energy_status"] != "complete"
+                   or a["coverage_us"] != a["day_us"] for a in left):
+                continue
             right = list(_paired_rows(finance, db, catalog, key, left, target, lag, set()))
-            if all(b and a["epoch"] is not None and a["epoch"] == b["epoch"]
-                   and a["energy_status"] == b["energy_status"] == "complete"
-                   and a["coverage_us"] == b["coverage_us"] == a["day_us"] for a, b in zip(left, right)):
+            if all(b and a["epoch"] == b["epoch"] and b["energy_status"] == "complete"
+                   and b["coverage_us"] == a["day_us"] for a, b in zip(left, right)):
                 pairs[key] = left, right
 
         def aggregate(keys):
@@ -253,6 +255,20 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
             result["share"] = sum(result["shares"].values())
         else:
             result["shares"] = {}
+        for field, groups in result["groups"].items():
+            for name, group in groups.items():
+                if not group["summary"]:
+                    continue
+                members = group["disjoint_members"]
+                key = f"{field}:{name}"
+                deltas[key] = compare(members)
+                if all(k in result["shares"] for k in members):
+                    result["shares"][key] = sum(result["shares"][k] for k in members)
+                # The engine counts rows. A group can have several rows per civil day.
+                group["summary"]["expected_days"] = (end-start).days
+                group["summary"]["complete_days"] = sum(
+                    all(r["status"] in ("complete", "estimated") for r in day_rows)
+                    for day_rows in zip(*(assets[k] for k in members)))
         residuals = list((result["unidentified"] or {}).values())
         if residuals and all(r.get("kwh") is not None for r in residuals):
             result["untracked_kwh"] = sum(r["kwh"] for r in residuals)
@@ -275,7 +291,6 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
                     bars.append(chart_row(summarize([assets[k][i] for k in members for i in indices]), label))
                 result["detail"] = {"summary": group["summary"], "bars": bars,
                                     "resolution": "month" if resolution == "month" else "day"}
-                deltas[detail] = compare(members)
         if "detail" in result:
             row = result["detail"]["summary"]
             if row["kwh"] and row["status"] in ("complete", "estimated"):

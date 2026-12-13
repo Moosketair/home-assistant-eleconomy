@@ -13,6 +13,10 @@ type Texts=Record<string,string>;
 type Step={title:string;description?:string;data?:Texts;data_description?:Texts;menu_options?:Texts;
   sections?:Record<string,{name:string;data:Texts}>};
 const endpoint="config/config_entries/options/flow";
+// Home Assistant may recreate the panel between the options write and its HTTP
+// acknowledgement. Retain only the acknowledgement, never the submitted data.
+const receipts=new WeakMap<object,{user:string;entry:string;until:number}>();
+const acknowledgements=new EventTarget();
 function suggestions(fields:Field[]){
   const values:Record<string,unknown>={};
   for(const field of fields){
@@ -40,7 +44,21 @@ class Options extends LitElement {
   private get l(){return langOf(this.hass);}
   private get labels(){return (this.l.startsWith("fr")?fr:en).options;}
   private t(a:string,b:string){return tr(this.l,a,b);}
-  disconnectedCallback(){this.close();super.disconnectedCallback();}
+  private receipt=()=>{
+    const saved=receipts.get(this.hass.connection);
+    if(saved&&saved.entry===this.context.entry_id&&saved.user===this.hass.user?.id&&saved.until>Date.now()){
+      this.message=this.t("Réglages enregistrés.","Settings saved.");
+    }
+  };
+  connectedCallback(){
+    super.connectedCallback();
+    acknowledgements.addEventListener("saved",this.receipt);
+  }
+  protected firstUpdated(){this.receipt();}
+  disconnectedCallback(){
+    acknowledgements.removeEventListener("saved",this.receipt);
+    this.close();super.disconnectedCallback();
+  }
   private close(){
     this.generation++;
     const id=this.flow?.flow_id;
@@ -51,17 +69,26 @@ class Options extends LitElement {
   private async run(step?:string){
     if(this.busy||!this.hass?.user?.is_admin||!this.hass.callApi)return;
     const generation=++this.generation;
+    const {connection,user}=this.hass,entry=this.context.entry_id;
+    receipts.delete(connection);
     this.message="";this.busy=true;
     const api=this.hass.callApi.bind(this.hass);
     try{
       if(step){
         const menu=await api<Flow>("POST",endpoint,{handler:this.context.entry_id});
-        if(generation!==this.generation)return;
+        if(generation!==this.generation){
+          if(menu.flow_id)void api("DELETE",`${endpoint}/${menu.flow_id}`,{}).catch(()=>{});
+          return;
+        }
         this.flow=menu;
         if(!menu.menu_options?.includes(step))throw Error();
       }
       const previous=this.flow!;
       const result=await api<Flow>("POST",`${endpoint}/${previous.flow_id}`,step?{next_step_id:step}:this.values);
+      if(result.type==="create_entry"){
+        receipts.set(connection,{user:user.id,entry,until:Date.now()+5000});
+        acknowledgements.dispatchEvent(new Event("saved"));
+      }
       if(generation!==this.generation)return;
       if(result.type==="create_entry"||result.type==="abort"){
         this.flow=undefined;
@@ -96,7 +123,8 @@ class Options extends LitElement {
     }
     const fill=(s="")=>s.replace(/\{(\w+)\}/g,(_,key)=>f?.description_placeholders?.[key]??"");
     const fallback=html`<a href="/config/integrations/integration/eleconomy">${this.t("Secours natif Home Assistant","Home Assistant fallback")}</a>`;
-    return html`<div class="settings">
+    return html`${this.message&&!f?html`<p role="status">${this.message}</p>`:nothing}
+    <div class="settings">
       ${tile(this.t("Mes sources","My sources"),"mdi:transmission-tower",html`
         <p>${this.t("Mode","Mode")} · ${labelOf(c.mode,l)}</p>
         <div class="tools">${action("meter_only")}${action("sources")}${action("tariff_sources")}
@@ -125,7 +153,6 @@ class Options extends LitElement {
           <p>Eleconomy · ${c.retention_days} ${this.t("jours de détail à la demi-heure. Données financières réservées aux administrateurs. Préférences locales par utilisateur.",
           "days of half-hour details. Financial data is restricted to administrators. Local per-user preferences.")}</p></details>${fallback}`)}
     </div>
-    ${this.message?html`<p role="status">${this.message}</p>`:nothing}
     <dialog @cancel=${()=>this.close()}>
       ${f&&text&&f.type==="form"?keyed(f.step_id,html`<h2>${fill(text.title)}</h2><p class="quiet">${fill(text.description)}</p>
         ${Object.entries(f.errors??{}).map(([field,error])=>html`<p role="alert">${text.data?.[field]??""} ${(this.labels.error as Texts)[error]??error}</p>`)}

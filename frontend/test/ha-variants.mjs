@@ -34,6 +34,23 @@ try {
     await p.goto(`${url}/eleconomy/historique`);
     await panel.locator("eleconomy-bars").first().waitFor();
     await p.screenshot({path:resolve(captures,"r1-historique-sans-tarifs.png"),animations:"disabled"});
+    await panel.getByRole("button",{name:"kWh",exact:true}).click();
+    await panel.locator(".periods select").selectOption("custom");
+    const range=async(start,end)=>{
+      await panel.locator("input[name=start]").fill(start);
+      await panel.locator("input[name=end]").fill(end);
+      await panel.getByRole("button",{name:"Appliquer",exact:true}).click();
+      await panel.locator(`eleconomy-bars [data-label="${start}"]:first-child`).waitFor();
+    };
+    await range("2026-12-02","2026-12-05");
+    const checks=panel.locator(".metric h3 .tip.check");
+    assert.equal(await checks.count(),2);
+    await checks.first().focus();
+    await checks.first().getByRole("tooltip").waitFor();
+    await p.screenshot({path:resolve(captures,"provenance-enedis.png")});
+    await range("2026-12-01","2026-12-05");
+    assert.equal(await checks.count(),0);
+    await p.screenshot({path:resolve(captures,"provenance-mixte.png")});
   } else if(fixture.startsWith("season-")) {
     await p.goto(`${url}/eleconomy/contrat`);
     const panel=p.locator("eleconomy-panel");

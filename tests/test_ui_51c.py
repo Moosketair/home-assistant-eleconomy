@@ -78,6 +78,7 @@ def test_device_report_excludes_children_and_rejects_missing_peer(tmp_path):
         return equipment_report(fin, "grid", day, day+ONE, graph, bindings, now, "day", "room:Kitchen", "day")
     result = report()
     assert result["comparison"] is None and result["share"] == 40 and result["untracked_kwh"] == 6
+    assert result["shares"]["room:Kitchen"] == 40
     assert result["detail"]["summary"]["energy"] == result["tracked"]["energy"] == Fraction(".8")
     assert result["detail"]["summary"]["subscription"] is None
     import_day(store, epoch[a.role], day-ONE, [(None, None, "2")])

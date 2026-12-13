@@ -5,7 +5,7 @@ import { configOf, models, presets } from "../src/card-config.ts";
 import { labelPlan, monotoneSegments, niceMax, powerPick, powerRuns } from "../src/charts.ts";
 import { chartStamp, civilDate, clock, closedRange, coverageLabel, fmt, labelOf, metricFor, metricStatus, observedRange, powerText, rangeFor, readTab, resolutionFor, validRange } from "../src/model.ts";
 import type { Hass } from "../src/model.ts";
-import { blocks, sanitizePrefs } from "../src/preferences.ts";
+import { blocks, readPrefs, sanitizePrefs, writePrefs } from "../src/preferences.ts";
 import { comparisonView } from "../src/analysis-view.ts";
 
 test("calendar civil ranges, limits, and tabs",()=>{
@@ -125,6 +125,27 @@ test("preference sanitization retains order and acts only on display options",()
   assert.equal("goal" in rec,false);
   assert.equal(Object.keys(rec.appearance).length,1);
   assert.deepEqual(sanitizePrefs({}).summary,blocks);
+});
+test("two accounts sharing a browser have independent layouts and no saved trial",()=>{
+  const descriptor=Object.getOwnPropertyDescriptor(globalThis,"localStorage");
+  const entries=new Map<string,string>();
+  Object.defineProperty(globalThis,"localStorage",{configurable:true,value:{
+    setItem:(key:string,v:string)=>entries.set(key,v),getItem:(key:string)=>entries.get(key),
+  }});
+  try{
+    const prefs={...sanitizePrefs(null),trial:"99",widths:{month:6,history:1},animations:false};
+    writePrefs("one",prefs);
+    writePrefs("two",sanitizePrefs({theme:"dark",summary:["devices"]}));
+    assert.deepEqual(readPrefs("one").widths,{month:6});
+    assert.equal(readPrefs("one").animations,false);
+    assert.equal(readPrefs("one").theme,"auto");
+    assert.deepEqual(readPrefs("two").summary,["devices"]);
+    assert.equal(readPrefs("two").animations,true);
+    assert.ok([...entries.values()].every(s=>!s.includes("trial")));
+  }finally{
+    if(descriptor)Object.defineProperty(globalThis,"localStorage",descriptor);
+    else Reflect.deleteProperty(globalThis,"localStorage");
+  }
 });
 test("drop superseded queries and invalidate results on role/connection changes",async()=>{
   const pending:((obj:unknown)=>void)[]=[];
