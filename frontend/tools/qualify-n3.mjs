@@ -39,8 +39,9 @@ try {
   await first.locator("eleconomy-panel").screenshot({path:join(captures,"import-termine.png")});
   const amount=page=>page.locator("eleconomy-panel .slot.yesterday .amount").filter({hasText:/4[,.]80/});
   await Promise.all([first,second].map(p=>amount(p).waitFor({timeout:9000})));
-  await first.locator("eleconomy-panel a[href='/eleconomy/historique']").first().click();
-  await first.locator("eleconomy-panel section").filter({hasText:/4[,.]80/}).first().waitFor();
+  // The import covers yesterday, which is outside the default week on Mondays.
+  await first.locator("eleconomy-panel .slot.yesterday a.open-card").click();
+  await first.locator("eleconomy-panel .history-totals .amount").filter({hasText:/4[,.]80/}).first().waitFor();
   await first.locator("eleconomy-panel").screenshot({path:join(captures,"historique.png")});
   await first.locator("eleconomy-panel a[href='/eleconomy/resume']").first().click();
   await amount(first).waitFor();
