@@ -236,8 +236,10 @@ export class Reads {
       if (old.busy && refresh) old.again = true;
       return (old.pending??this.read(name).data) as Promise<T|undefined>|T|undefined;
     }
+    // Navigation must join a pending civil-day check, even while the old
+    // context remains visible. Only a published answer clears the marker.
     const lane:Lane = {key, result: old?.result.state === "ready" ? old.result : {state: "loading"},
-         at:old?.at??0,powerUntil:old?.powerUntil,busy: true, again: false};
+         at:old?.at??0,powerUntil:old?.powerUntil,dirty:old?.dirty,busy: true, again: false};
     this.lanes.set(name, lane);
     const pending = async () => {
       try {
@@ -249,6 +251,7 @@ export class Reads {
           this.contextKey=authority;
         }
         lane.result = {state: "ready", data};
+        lane.dirty=false;
         lane.at=Date.now();
         lane.powerUntil=undefined;
         if(terms.type==="eleconomy/ui"&&terms.view==="instant"){

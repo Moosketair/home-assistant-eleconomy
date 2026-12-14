@@ -527,3 +527,25 @@ test("a closing signal rechecks the civil day and a newer correction fences a st
   assert.deepEqual(await reader.load("actual",day),{today:{row:{day:after}}});
   reader.update();
 });
+
+test("navigation joins civil day revalidation until the new context is published",async()=>{
+  const pending:((value:unknown)=>void)[]=[];
+  const reader=new Reads(()=>{});
+  reader.update({user:{id:"fixture",is_admin:true},connection:{},
+    callWS:()=>new Promise(resolve=>pending.push(resolve))} as Hass);
+  const context=ui("context"), before={today:"2026-12-13"}, after={today:"2026-12-14"};
+  const first=reader.load("context",context);
+  pending[0](before);
+  await first;
+  reader.invalidateDays([before.today],before.today);
+  const closing=reader.load("context",context);
+  reader.retain(["context"]);
+  assert.ok(reader.needsRefresh("context"));
+  const navigation=reader.load("context",context);
+  assert.equal(pending.length,2);
+  pending[1](after);
+  assert.deepEqual(await navigation,after);
+  assert.deepEqual(await closing,after);
+  assert.ok(!reader.needsRefresh("context"));
+  reader.update();
+});
