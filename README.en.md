@@ -6,7 +6,7 @@
 
 Track electricity use, tax-inclusive costs and your budget in Home Assistant. Eleconomy provides a six-page panel, optional entities and Lovelace cards, in English and French.
 
-> **`0.1.0-beta.6` is a pre-release.** Use Marketplace and back up Home Assistant before updating. Enedis and Hybrid remain experimental.
+> **`0.1.0-beta.7` is a pre-release.** Use Marketplace and back up Home Assistant before updating. Enedis and Hybrid remain experimental.
 
 - **Consumption:** history and comparisons, an energy calendar, breakdowns by device or group, and estimated baseload.
 - **Costs:** flat rate, peak/off-peak and Tempo, with known standing charges included in overall spending. See budgets, estimated reconciliation and recommended instalments. Eleconomy does not certify bills.
@@ -20,8 +20,8 @@ Track electricity use, tax-inclusive costs and your budget in Home Assistant. El
 
 ## Installation
 
-In **Settings → Marketplace → Add from link**, add `https://github.com/Moosketair/home-assistant-eleconomy` as an integration. If the repository is already listed, open its page. Include pre-releases, select **`0.1.0-beta.6`**, then restart Home Assistant. For a fresh install, add **Eleconomy** in **Devices & services** and choose **Local**. For an update, keep the existing entry.
+In **Settings → Marketplace → Add from link**, add `https://github.com/Moosketair/home-assistant-eleconomy` as an integration. If the repository is already listed, open its page. Include pre-releases, select **`0.1.0-beta.7`**, then restart Home Assistant. For a fresh install, add **Eleconomy** in **Devices & services** and choose **Local**. For an update, keep the existing entry.
 
-[User guide](docs/USER-GUIDE.md) · [Entities and Lovelace cards](docs/ENTITIES-AND-CARDS.md) · [Backup and restore](docs/USER-GUIDE.md#backup-and-restore) · [Beta.6 notes](docs/releases/0.1.0-beta.6.md#english)
+[User guide](docs/USER-GUIDE.md) · [Entities and Lovelace cards](docs/ENTITIES-AND-CARDS.md) · [Backup and restore](docs/USER-GUIDE.md#backup-and-restore) · [Beta.7 notes](docs/releases/0.1.0-beta.7.md#english)
 
 [Development](docs/DEVELOPMENT.md) · [MIT license](LICENSE) · [Visuals based on ChatGPT-generated references and third-party notices](THIRD-PARTY-NOTICES.md)

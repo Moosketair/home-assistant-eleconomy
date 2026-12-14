@@ -6,7 +6,7 @@
 
 1. Vérifiez la [compatibilité](HA-COMPATIBILITY.md) et effectuez les [sauvegardes](#sauvegarder-et-restaurer).
 2. À partir de HA 2026.11, ouvrez **Paramètres → Marketplace → Ajouter depuis un lien**. Connectez GitHub si demandé ; collez `https://github.com/Moosketair/home-assistant-eleconomy` et choisissez **Intégration** si le type n’est pas détecté.
-3. Ouvrez la fiche Eleconomy, puis **⋮ → Inclure les préversions**. Sélectionnez `0.1.0-beta.6`. L’absence d’icône dans Marketplace avant installation n’empêche pas l’installation d’un dépôt ajouté par lien.
+3. Ouvrez la fiche Eleconomy, puis **⋮ → Inclure les préversions**. Sélectionnez `0.1.0-beta.7`. L’absence d’icône dans Marketplace avant installation n’empêche pas l’installation d’un dépôt ajouté par lien.
 4. Installez cette version et redémarrez Home Assistant. Pour une installation neuve, ouvrez **Paramètres → Appareils et services → Ajouter une intégration → Eleconomy**.
 
 Le [Marketplace natif](https://www.home-assistant.io/integrations/marketplace/) succède à HACS dès 2026.11. Home Assistant **2026.11.1** est le minimum pris en charge. Ce parcours utilise le dépôt personnalisé existant et ne nécessite aucune installation manuelle.
@@ -56,7 +56,7 @@ Dans un tableau de bord HA, cherchez **Eleconomy** dans le sélecteur de cartes.
 
 ## Mettre à jour, revenir en arrière ou désinstaller
 
-Depuis beta.5, sauvegardez, ouvrez le dépôt existant dans Marketplace, activez les préversions et sélectionnez `0.1.0-beta.6`. Ne désinstallez pas l’intégration et ne recréez pas l’entrée. Redémarrez Home Assistant, actualisez la page et vérifiez les sources, l’historique, le contrat et les cartes. L’historique admissible se complète de façon ciblée ; examinez les lacunes dans **Fiabilité** avant d’agir.
+Depuis beta.6, sauvegardez, ouvrez le dépôt existant dans Marketplace, activez les préversions et sélectionnez `0.1.0-beta.7`. Ne désinstallez pas l’intégration et ne recréez pas l’entrée. Redémarrez Home Assistant, actualisez la page et vérifiez les sources, l’historique, le contrat et les cartes. L’historique admissible se complète de façon ciblée ; examinez les lacunes dans **Fiabilité** avant d’agir.
 
 En cas de problème, désactivez d’abord l’intégration ; n’effacez pas SQLite. Gardez une copie à froid du volume récent, y compris si un retour arrière est nécessaire. Restaurez le point cohérent vérifié sur un volume de remplacement avec le paquet et la version HA correspondants : un ancien point ne contient pas les données acquises depuis.
 
