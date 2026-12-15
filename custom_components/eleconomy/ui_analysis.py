@@ -163,7 +163,7 @@ def home_observed(finance, scope, today, now, periods, compare=True):
             # The dashboard displays the plain open-day row and the exact
             # period summaries (including the closed subtotal) for month/year.
             if key == "today":
-                actual = rows[0]
+                actual = {**rows[0], "kwh_status": consumption_status(rows[0])}
             elif key == "yesterday":
                 actual = chart_row({**rows[0], "kwh_status": consumption_status(rows[0])}, rows[0]["day"])
             else:

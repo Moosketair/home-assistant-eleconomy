@@ -109,13 +109,18 @@ try {
   assert.equal(estimate.cost_yesterday.quality,"partial");
   assert.equal(estimate.kwh_yesterday.evidence,undefined);
   const yesterday=card(page,"spending").locator(".period-block").filter({has:page.getByRole("heading",{name:"Hier",exact:true})});
-  await yesterday.getByText("Partiel · Estimé",{exact:true}).waitFor();
+  await card(page,"spending").scrollIntoViewIfNeeded();
+  await yesterday.locator(".qualification").first().waitFor();
+  assert.match(await yesterday.locator(".qualification").first().innerText(),/partiel · estimé/i);
   assert.equal(log.filter(x=>x==="subscribe").length,1);
   assert.equal(await page.evaluate(()=>window.customCards.filter(c=>c.type.startsWith("eleconomy-")).length),6);
   assert.doesNotMatch(await card(page,"live").locator("ha-card").innerText(),/\bVA\b/);
+  await card(page,"history").scrollIntoViewIfNeeded();
   await assertVisible(card(page,"history"),"eleconomy-bars .reference path");
+  await card(page,"spending").scrollIntoViewIfNeeded();
   await card(page,"spending").locator(".period-block").nth(4).waitFor();
-  assert.match(await card(page,"equipment").locator("ha-card").innerText(),/hors abonnement/);
+  await card(page,"equipment").scrollIntoViewIfNeeded();
+  await card(page,"equipment").getByText(/hors abonnement/).first().waitFor();
   const light=await bounds(card(page,"live"),"live-light");
   for(const kind of types) {
     const item=card(page,kind);

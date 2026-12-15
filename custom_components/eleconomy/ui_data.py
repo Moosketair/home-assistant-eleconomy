@@ -7,34 +7,20 @@ from hashlib import sha256
 
 from .engine.equipment import shares
 from .engine.evidence import catalog_from
-from .engine.finance import days, rounded
+from .engine.finance import consumption_status, days, period_consumption_status, rounded
 from .engine.forecast import MAX_GENERATED_ROWS, PLAN_METADATA, overview, settlement
-from .engine.model import TEMPO_ZONE, day_at, instant
+from .engine.model import TEMPO_ZONE, bounds, day_at, instant
 from .engine.tariffs import ONE_DAY, amount
+from .nucleus.proofs import union
 from .nucleus.store import dump
 
 
-def consumption_status(row):
-    """Coverage of kWh is independent of prices and subscription."""
-    if row["kwh"] is None:
-        return "pending" if row.get("pending") else "unavailable"
-    covered = row["coverage_us"] + row.get("statistical_coverage_us", 0)
-    if row.get("open") and row["through"] is not None and covered == row["through"]-row["since"] > 0:
-        return "provisional"
-    if covered != row["day_us"]:
-        return "partial"
-    return "estimated" if (row.get("quality") or "").startswith("estimated") else "complete"
-
-
-def _consumption_summary(rows):
-    statuses = [consumption_status(row) for row in rows]
-    known = sum(row["kwh"] is not None for row in rows)
-    if not known:
-        return {"kwh_status": "pending" if "pending" in statuses else "unavailable"}
+def _consumption_summary(rows, status=None):
+    status = status or period_consumption_status(rows)
+    if status in ("pending", "unavailable"):
+        return {"kwh_status": status}
     return {
-        "kwh_status": ("partial" if any(status not in ("estimated", "complete", "provisional") for status in statuses)
-                       else "provisional" if "provisional" in statuses
-                       else "estimated" if "estimated" in statuses else "complete"),
+        "kwh_status": status,
         "qualities": sorted({r["quality"] for r in rows if r.get("quality")}),
         "origins": sorted({r["origin"] for r in rows if r.get("origin")}),
     }
@@ -126,7 +112,9 @@ def current_terms(catalog, now, watts, observed, *, prefer_observed=False):
 def dashboard(finance, scope, today, plan, now):
     """Keep overview/forecast and short histories separate from fast live reads."""
     trace = {"adjustments": {}, "future": []}
-    data = overview(finance, scope, today, plan, open_at=now, cycle_trace=trace)
+    data = overview(finance, scope, today, plan, open_at=now, cycle_trace=trace, diagnostics=True)
+    if data["today"] is not None:
+        data["observed"]["today"] = {**data["today"], "kwh_status": consumption_status(data["today"])}
     data["annual"] = annual_scenario(data, plan)
     data["cycle_lines"] = cycle_lines(data, plan, trace)
     bill = data["billing"]
@@ -165,10 +153,13 @@ def _budget_levels(data, scope, today):
 
 
 def home_forecast(finance, scope, today, plan, now, periods):
-    data = overview(finance, scope, today, plan, open_at=now, periods=periods)
+    data = overview(finance, scope, today, plan, open_at=now, periods=periods, diagnostics=True)
+    if data["today"] is not None:
+        data["observed"]["today"] = {**data["today"], "kwh_status": consumption_status(data["today"])}
     if "month" in periods:
         _budget_levels(data, scope, today)
-    return {key: data[key] for key in ("month", "year", "settlement", "budget", "observed") if key in data}
+    return {key: data[key] for key in ("month", "year", "settlement", "budget", "observed", "billing", "cycle")
+            if key in data and (key not in ("billing", "cycle") or "cycle" in periods)}
 
 
 def settings_values(plan):
@@ -308,11 +299,7 @@ def _timeline_rows(rows, resolution, summarize):
 
 def _summary(finance, db, catalog, scope, rows, now=None):
     cost = finance.period_summary(db, catalog, scope, rows, now=now)
-    result = {**cost, **_consumption_summary(rows)}
-    if cost.get("trans_civil"):
-        result["kwh_status"] = ("estimated" if "estimated_power" in result.get("qualities", ()) else "complete"
-                                ) if cost["period_support_complete"] else (
-                                    "provisional" if cost["status"] == "provisional" else "partial")
+    result = {**cost, **_consumption_summary(rows, cost.get("kwh_status"))}
     result["enedis"] = all_remote(rows)
     if result["kwh_status"] in ("estimated", "complete") and rows:
         result["daily_kwh"] = result["kwh"] / len(rows)
@@ -326,6 +313,27 @@ def all_remote(rows):
         r.get("origin") in {"myelectricaldata", "conso_api", "myelectricaldata_curve", "conso_api_curve"}
         and not r.get("pending") and not r.get("open") and consumption_status(r) == "complete"
         for r in rows)
+
+
+def _recovery_gap(rows, summary, today, zone):
+    """Find the first closed gap in coverage, including indivisible blocks."""
+    crossings = tuple(interval for part in summary.get("trans_civil", ()) for interval in part["support"])
+    first = last = None
+    for row in rows:
+        day = row["day"]
+        if day >= today:
+            break
+        missing = not row.get("pending") and row["coverage_us"] + row["statistical_coverage_us"] < row["day_us"]
+        if missing and crossings:
+            left, right = bounds(date.fromisoformat(day), zone)
+            clipped = ((max(left, a), min(right, b)) for a, b in crossings if a < right and b > left)
+            missing = union((*row["_support"], *clipped)) != ((left, right),)
+        if missing:
+            first = first or day
+            last = day
+        elif first:
+            break
+    return {"start": first, "last": last} if first else None
 
 
 def timeline(finance, scope, start, end, resolution, now=None):
@@ -343,7 +351,11 @@ def timeline(finance, scope, start, end, resolution, now=None):
             summary = _summary(finance, db, catalog, scope, rows, now)
             return {"summary": summary, "bars": detail, "definition": rows[0], "resolution": "half",
                     "curve": store.curve_view(db, catalog, start, scope)}
-        return _timeline_rows(rows, resolution, lambda group: _summary(finance, db, catalog, scope, group, now))
+        result = _timeline_rows(rows, resolution, lambda group: _summary(finance, db, catalog, scope, group, now))
+        if resolution == "day" and today is not None and result["summary"]["kwh_status"] in ("partial", "unavailable"):
+            if gap := _recovery_gap(rows, result["summary"], today.isoformat(), store.zone):
+                result["recovery_gap"] = gap
+        return result
 
 
 def reliability(store, scope, start, end):

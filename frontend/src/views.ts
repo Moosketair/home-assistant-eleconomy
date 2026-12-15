@@ -1,7 +1,9 @@
 import { css, html, nothing } from "lit";
 import { styleMap } from "lit/directives/style-map.js";
+import { expenseText, financeQuality, forecastHelp, helpAction, rowFinanceHelp, subscriptionOnly } from "./finance-ux.ts";
+import type { HelpLink } from "./finance-ux.ts";
 import type { Result } from "./client.ts";
-import { civilDate, civilLabel, clock, coverageLabel, fmt, labelDate, labelOf, metricFor, metricStatus, num, powerText, safeIcon, safeColor, tabPath, tone, tr } from "./model.ts";
+import { civilDate, civilLabel, clock, coverageLabel, fmt, labelDate, labelOf, metricFor, metricStatus, num, powerText, rangeFor, safeIcon, safeColor, tabPath, tone, tr } from "./model.ts";
 import type { Context, Dashboard, Decimal, Equipment, Forecast, Hass, Labels, Live, Orientation, ReliabilityDay, Row, Sample, Source, Tab, Timeline, Unit } from "./model.ts";
 
 export const common = css`
@@ -58,6 +60,7 @@ export const common = css`
     mask:radial-gradient(closest-side,transparent 65%,black 66%);border:1px solid var(--divider-color,#888)}
   .source-line{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-top:8px;flex-wrap:wrap;overflow-wrap:anywhere}
   .section-stack{display:grid;gap:12px}.callout{border-inline-start:3px solid var(--econ-accent);padding:8px 12px;color:var(--secondary-text-color);font-size:.88em}
+  .finance-help{position:relative;z-index:1;margin-block:5px}
   .read-stale{position:absolute;inset:auto 0 0 auto;z-index:1;pointer-events:none;padding:2px 6px;
     background:var(--card-background-color,#fff);color:var(--secondary-text-color,#535f69);
     border:1px solid var(--divider-color,#aaa);border-radius:8px;font-size:.72em}
@@ -66,8 +69,8 @@ export const common = css`
 `;
 
 export const tabsText = (index: number, l: string) => [
-  tr(l,"Accueil","Home"), tr(l,"Historique","History"), tr(l,"Équipements","Devices"),
-  tr(l,"Contrat et budget","Contract and budget"), tr(l,"Fiabilité","Reliability"),tr(l,"Configuration","Settings"),
+  tr(l,"Accueil","Home"), tr(l,"Historique","History"), tr(l,"Appareils","Devices"),
+  "Budget", tr(l,"État des données","Data health"),tr(l,"Réglages","Settings"),
 ][index];
 export const missing = (l: string) => tr(l,"Indisponible","Unavailable");
 
@@ -92,8 +95,8 @@ export const chip = (label: string, color?: string) =>
   html`<span class="chip">${color ? html`<i style=${styleMap({background: color})} aria-hidden="true"></i>` : nothing}${label}</span>`;
 export const icon = (value: string) => html`<ha-icon .icon=${value} aria-hidden="true"></ha-icon>`;
 export const link = (tab: Tab, label: string) => html`<a class="button" href=${tabPath(tab)}>${label}</a>`;
-export const manageLink = (l: string, title?: string) =>
-  html`<a class="button action" href="/eleconomy/configuration">${title ?? tr(l,"Configuration","Settings")}</a>`;
+export const manageLink = (l: string, title?: string,task?:"budget"|"devices"|"groups") =>
+  html`<a class="button action" href=${tabPath("configuration")+(task?`?task=${task}`:"")}>${title ?? tr(l,"Réglages","Settings")}</a>`;
 export function tile(title: string, ico: string, body: unknown, accent = "", extra = nothing as unknown, heading = true) {
   return html`<section class="tile ${accent}" aria-label=${title}>${heading
     ?html`<header class="tile-heading"><h3>${icon(ico)}${title}</h3>${extra}</header>`:nothing}${body}</section>`;
@@ -104,42 +107,34 @@ export const precision = (value: Decimal, unit: string, l: string, decimals?: nu
   fmt(value,unit,l,decimals ?? (unit === "€" || unit === "€/h" ? 2 : 3), unit === "€" ? 2 : 0);
 
 function costEvidence(row:Row,l:string) {
-  if (row.partition_excess_kwh!=null) return html`<p class="quiet" role="status">
-    ${tr(l,"Sous-total indicatif · ventilation contradictoire","Indicative subtotal · conflicting breakdown")}
-    · ${tr(l,"Excès constaté","Demonstrated excess")} ${precision(row.partition_excess_kwh,"kWh",l)}</p>`;
+  if ((num(row.partition_excess_kwh)??0)>0) return html`<p class="quiet">
+    ${tr(l,"Excès constaté","Demonstrated excess")} · ${precision(row.partition_excess_kwh,"kWh",l)}</p>`;
   return row.estimated_energy!=null ? html`<p class="quiet">${tr(l,"Part du coût estimée","Estimated share of cost")}
     · ${precision(row.estimated_energy,"€",l)}</p>` : nothing;
 }
 
-function expenseStatus(row:Row,l:string) {
-  return row.status==="partial" && row.energy==null && row.subscription!=null
-    ? tr(l,"Partiel · coût énergétique indisponible","Partial · energy cost unavailable")
-    : labelOf(row.status,l);
-}
-
 export function financeRow(row: Row, l: string, fixed = true, decimals?: number) {
-  return html`<div class="amount">${precision(fixed ? row.total : row.energy,"€",l,decimals)}</div>
-    <p class="secondary-value">${precision(row.kwh,"kWh",l,decimals)}</p>
+  const metric=fixed?"total":"energy";
+  return html`<div class="amount">${expenseText(row,metric,"€",l,decimals)}</div>
+    <p class="secondary-value">${precision(row.kwh,"kWh",l,decimals)}
+      ${financeQuality(row,"kwh",l)?html` · <small>${financeQuality(row,"kwh",l)}</small>`:nothing}</p>
     ${costEvidence(row,l)}
-    <div class="chips">${chip(row.pending || row.pending_days ? labelOf("pending",l) :
-      fixed ? expenseStatus(row,l) : labelOf(row.energy_status ?? row.status,l))}
+    <div class="chips">${financeQuality(row,metric,l)?chip(financeQuality(row,metric,l)):nothing}
       ${row.quality ? chip(labelOf(row.quality,l)) : nothing}</div>
+    ${rowFinanceHelp(row,metric,l)}
     <details><summary>${tr(l,"Détail TTC","Tax-inclusive details")}</summary>${splitBill(row,l,decimals,fixed)}</details>`;
 }
-export function observedBill(row: Row, l: string, zone: string, monthly = false, decimals?: number) {
-  const cost = row.total;
+export function observedBill(row: Row, l: string, zone: string, monthly = false, decimals?: number, link?:HelpLink) {
   const provisional = row.status === "provisional";
-  return html`<div class="amount">${cost==null?missing(l):precision(cost,"€",l,decimals)}</div>
+  return html`<div class="amount">${expenseText(row,"total","€",l,decimals)}</div>
     ${row.kwh!=null?html`<p class="secondary-value">${fmt(row.kwh,"kWh",l,decimals??2)} ·
-      ${tr(l,"Consommation","Consumption")}${row.kwh_status==="partial"?html` (${labelOf("partial",l)})`:nothing}</p>`:
+      ${tr(l,"Consommation","Consumption")}${financeQuality(row,"kwh",l)?html` · ${financeQuality(row,"kwh",l)}`:nothing}</p>`:
       html`<p class="quiet">${tr(l,"Consommation indisponible","Consumption unavailable")}</p>`}
-    <p class="quiet">${provisional && monthly ? tr(l,"Aujourd’hui inclus · provisoire","Today included · provisional") :
-      expenseStatus(row,l)}
-      ${row.estimated || row.quality?.startsWith("estimated") ? html`· ${tr(l,"Estimé","Estimated")}` : nothing}</p>
+    <p class="quiet">${provisional && monthly ? html`${tr(l,"Aujourd’hui inclus","Today included")} · `:nothing}
+      ${financeQuality(row,"total",l)}</p>
     ${row.through ? html`<small>${tr(l,"Relevés jusqu’à","Readings through")} ${clock(row.through,l,zone,true,true)}</small>` : nothing}
     ${costEvidence(row,l)}
-    ${row.pending || row.pending_days ? html`<p class="quiet" role="status">${labelOf("pending",l)}${
-      row.kwh!=null?tr(l," · dernier résultat disponible"," · last available result"):""}</p>`:nothing}
+    ${rowFinanceHelp(row,"total",l,undefined,`${tabPath("historique")}?period=${monthly?"month":"day"}`,true,link)}
     <details><summary>${tr(l,"Détails","Details")}</summary>
       ${splitBill(row,l,decimals)}
       ${definitions([
@@ -162,7 +157,8 @@ function pricedShare(row:Row,l:string) {
   const known=num(row.kwh), priced=num(row.priced_kwh);
   return known && priced!=null ? fmt(100*priced/known,"%",l,1) : null;
 }
-export function splitBill(row: Row, l: string, decimals?: number, fixed = true, zone?: string, compactUnit?:Unit) {
+export function splitBill(row: Row, l: string, decimals?: number, fixed = true, zone?: string, compactUnit?:Unit,
+                          readings?:string, link?:HelpLink) {
   const cost = (v: Decimal) => precision(v,"€",l,decimals);
   const provisional = row.status === "provisional";
   const qualities = row.qualities ?? (row.quality ? [row.quality] : []);
@@ -173,9 +169,11 @@ export function splitBill(row: Row, l: string, decimals?: number, fixed = true, 
     [row.energy!=null&&(row.energy_status??row.status)==="partial"?
       tr(l,"Coût énergétique partiel","Partial energy cost"):tr(l,"Coût de l’énergie","Energy cost"),cost(row.energy)],
     ...(fixed ? [[labelOf("subscription",l), `${cost(row.subscription)}${
-      row.subscription_complete === false || (row.subscription_complete === undefined && row.expected_days !== undefined && row.expected_days !== row.subscription_complete_days)
+      row.subscription_complete === false || (row.subscription_complete === undefined && row.expected_days !== undefined &&
+        row.subscription_complete_days !== undefined && row.expected_days !== row.subscription_complete_days)
          ? ` · ${labelOf("partial",l)}` : ""}`]] as [string,unknown][] : []),
-    ...(fixed && compactUnit!=="€"?[[row.status==="partial" ? tr(l,"Dépenses calculables (partielles)","Calculable expenses (partial)") :
+    ...(fixed && compactUnit!=="€"?[[subscriptionOnly(row,"total")?tr(l,"Abonnement seul","Subscription only"):
+           row.status==="partial" ? tr(l,"Dépenses calculables (partielles)","Calculable expenses (partial)") :
           provisional ? tr(l,"Total TTC provisoire","Provisional total incl. tax") :
          estimated && row.total != null ? tr(l,"Total TTC estimé","Estimated total incl. tax") : labelOf("total",l), cost(row.total)]] as [string,unknown][] : []),
     [tr(l,"Consommation couverte","Covered consumption"), html`${precision(row.kwh,"",l,decimals)}${row.kwh!=null?html` <span class="nowrap">kWh</span>`:nothing}`],
@@ -194,24 +192,26 @@ export function splitBill(row: Row, l: string, decimals?: number, fixed = true, 
   ]);
   const metric = compactUnit ? metricFor(compactUnit,fixed) : undefined;
   const status = metric && metricStatus(row,metric);
-  return html`${metric?html`<div class="amount">${precision(row[metric],compactUnit!,l,decimals)}</div>
+  return html`${metric?html`<div class="amount">${expenseText(row,metric,compactUnit!,l,decimals)}</div>
     <p class="quiet">${metric==="energy"?tr(l,"Coût de l’énergie, hors abonnement","Energy cost excluding subscription"):
-        metric==="total"?(row.status==="partial"?tr(l,"Dépenses calculables","Calculable expenses"):
+         metric==="total"?(subscriptionOnly(row,"total")?"":row.status==="partial"?tr(l,"Dépenses calculables","Calculable expenses"):
          provisional?tr(l,"Total TTC provisoire","Provisional total incl. tax"):
         estimated&&row.total!=null?tr(l,"Total TTC estimé","Estimated total incl. tax"):labelOf("total",l)):
         tr(l,"Consommation couverte","Covered consumption")}
-       ${!row.open&&status&&!(metric==="total"&&status==="estimated")?html` · ${metric==="total"?expenseStatus(row,l):labelOf(status,l)}`:nothing}</p>`:nothing}
+        ${!row.open&&status&&!(metric==="total"&&status==="estimated")?
+          html`${subscriptionOnly(row,"total")&&metric==="total"?"":" · "}${labelOf(status,l)}`:nothing}</p>
+     ${rowFinanceHelp(row,metric,l,undefined,readings,true,link)}`:nothing}
     ${row.open && zone ? html`<p class="quiet">${metric==="kwh" ? (status==="provisional"?
       tr(l,"Consommation provisoire","Provisional consumption"):labelOf(status,l)):
       provisional ? tr(l,"Cumul provisoire","Provisional total") :
-       expenseStatus(row,l)}${row.through != null ? html` · ${tr(l,"Relevés jusqu’à","Readings through")}
+        financeQuality(row,"total",l)}${row.through != null ? html` · ${tr(l,"Relevés jusqu’à","Readings through")}
     ${clock(row.through,l,zone,true,true)}` : nothing}</p>` : nothing}
     ${estimated && zone ? html`<p class="quiet">${powerEstimate ?
     tr(l,"Inclut des estimations par intégration de puissance","Includes estimates from power integration") :
     tr(l,"Inclut des valeurs estimées","Includes estimated values")}</p>` : nothing}
     ${compactUnit?html`<details><summary>${tr(l,"Consommation et coûts","Consumption and costs")}</summary>${detail}</details>`:detail}`;
 }
-export function tariffEvidence(v:Live["tariff"],l:string) {
+export function tariffEvidence(v:Live["tariff"],l:string,link?:HelpLink) {
   const origin=v.category_origin;
   const label=origin==="sensor"?(v.period_status==="persistent"
     ?tr(l,"État conservé par Home Assistant, sans rapport récent","State retained by Home Assistant, no recent report")
@@ -222,12 +222,21 @@ export function tariffEvidence(v:Live["tariff"],l:string) {
     :v.regime&&["awaiting_report","expired","unmapped","unknown","identity_changed"].includes(v.period_status??"")
       ?tr(l,"Période tarifaire non confirmée","Tariff period not confirmed")
       :tr(l,"Tarif actuel indisponible","Current tariff unavailable");
+  const rates=tabPath("contrat"), sources=tabPath("configuration");
   return html`<p class="quiet" data-provenance=${origin??"unknown"}>${label}</p>
-    ${v.category_conflict ? html`<p role="status">${tr(l,"Le capteur et le calendrier ne concordent pas.","The sensor and schedule disagree.")}</p>` : nothing}`;
+    ${v.category_conflict ? html`<p role="status">${tr(l,"Capteur et horaires différents","Sensor and schedule disagree")}
+       · ${helpAction(tr(l,"Vérifier le signal et les associations","Check the signal and mappings"),sources,link)}</p>` :
+      v.category && v.contract && v.contract.prices[v.category]===null ? html`<p class="quiet">
+        ${tr(l,"Prix inconnu pour le","Price unknown for")} ${civilDate(v.day,l)} ·
+         ${helpAction(tr(l,"Vérifier le barème à cette date","Check the rates for that date"),rates,link)}</p>` :
+      v.regime && !v.category ? html`<p class="quiet">${tr(l,"Période tarifaire inconnue","Tariff period unknown")}
+         · ${helpAction(v.regime==="tempo"?
+           tr(l,"Vérifier le calendrier Tempo","Check the Tempo calendar"):
+           tr(l,"Vérifier les associations et horaires","Check mappings and schedules"),v.regime==="tempo"?rates:sources,link)}</p>`:nothing}`;
 }
 
 const firstRendered = new WeakMap<object,number>();
-export function tariff(live: Live, l: string, zone: string, decimals?: number, mode = "arrows") {
+export function tariff(live: Live, l: string, zone: string, decimals?: number, mode = "arrows", link?:HelpLink) {
   const v = live.tariff;
   const tick=performance.now();
   if (!firstRendered.has(v)) firstRendered.set(v,tick);
@@ -238,7 +247,7 @@ export function tariff(live: Live, l: string, zone: string, decimals?: number, m
     <p class="quiet">${tr(l,"Prix TTC","Price incl. tax")}
       ${v.price_level==="low"?html`· <b class=${mode==="arrows"?"good":""}>↓ ${tr(l,"minimum du contrat","contract minimum")}</b>`:
         v.price_level==="high"?html`· <b class=${mode==="arrows"?"bad":""}>↑ ${tr(l,"maximum du contrat","contract maximum")}</b>`:nothing}</p>
-    ${tariffEvidence(v,l)}
+     ${tariffEvidence(v,l,link)}
     ${v.regime === "tempo" ? html`<div class="lines">
       <span>${tr(l,"Jour tarifaire","Tariff day")} ${civilDate(v.tempo_day,l)} · ${v.tempo_today ? chip(labelOf(v.tempo_today,l),tone[`${v.tempo_today}_hp`]) : missing(l)}</span>
       ${v.tempo_tomorrow ? html`<span>${tr(l,"Demain","Tomorrow")} · ${chip(labelOf(v.tempo_tomorrow,l),tone[`${v.tempo_tomorrow}_hp`])}</span>` : nothing}
@@ -264,19 +273,26 @@ export function graph(result: Timeline, l: string, unit: Unit, fixed: boolean, l
   return html`${crossings?.length?html`<p class="quiet">${tr(l,
     "Relevés traversant minuit inclus dans le bilan de la période, sans répartition par jour.",
     "Readings spanning midnight are included in the period report, without splitting them into days.")}</p>`:nothing}
+     ${fixed&&unit==="€"&&result.bars.some(row=>subscriptionOnly(row,"total"))?html`<p class="quiet">${tr(l,
+        "Les montants affichés sans coût d’énergie connu représentent l’abonnement seul.",
+        "Amounts shown without a known energy cost represent the subscription only.")}</p>`:nothing}
      <eleconomy-bars .rows=${result.bars} .lang=${l} .unit=${unit} .fixed=${fixed}
         .labels=${labels} .orientation=${orientation} .decimals=${decimals} .palette=${palette ?? {}}
         .reference=${options?.reference} .legend=${options?.legend??true} .stacked=${options?.stacked??true}></eleconomy-bars>`;
 }
-export function forecast(data: Forecast | null, l: string, decimals?: number) {
+export function forecast(data: Forecast | null, l: string, decimals?: number, kind?: "month"|"year"|"billing", link?:HelpLink) {
   if (!data) return html`<p class="quiet">${missing(l)}</p>`;
+  const isPeriod=(p:"month"|"year")=>{
+    const span=rangeFor(data.start,p);
+    return span.start===data.start && span.end===data.end_exclusive;
+  };
+  const period=kind??(isPeriod("month")?"month":isPeriod("year")?"year":"billing");
   return html`<div class="amount">${precision(data.total,"€",l,decimals)}</div>
     <p class="quiet">${labelOf(data.status,l)} · ${civilLabel({start:data.start,end:data.end_exclusive},l)}</p>
-    ${data.reason==="observed_exceeds_forecast"?html`<p class="quiet">${tr(l,
-      "Le scénario est déjà inférieur aux dépenses observées.","The scenario is already below observed expenses.")}</p>`:nothing}
+     ${forecastHelp(data,l,period,link)}
     <details><summary>${tr(l,"Constat, scénario et couverture","Actuals, scenario and coverage")}</summary>
       ${definitions([
-        [tr(l,"Dépenses calculables des jours clos","Calculable closed-day expenses"),precision(data.actual.total,"€",l,decimals)],
+        [tr(l,"Dépenses calculables des jours clos","Calculable closed-day expenses"),expenseText(data.actual,"total","€",l,decimals)],
         [tr(l,"Abonnement des jours clos","Closed-day subscription"),precision(data.actual.subscription,"€",l,decimals)],
         [tr(l,"Complément historique estimé (hors mesures)","Estimated historical expenses (not measurements)"),precision(data.historical_estimated_energy,"€",l,decimals)],
         [tr(l,"Énergie future modélisée","Modelled future energy cost"),precision(data.future_energy,"€",l,decimals)],
@@ -286,15 +302,19 @@ export function forecast(data: Forecast | null, l: string, decimals?: number) {
         ...(data.historical_modeled_days?[[tr(l,"Méthodes du complément historique","Historical estimate methods"),
           Object.entries(data.historical_methods ?? {}).map(([m,n])=>`${labelOf(m,l)} (${n})`).join(" · ")]] as [string,unknown][]:[]),
         [tr(l,"Jours modélisés","Modelled days"),`${data.modeled_energy_days}/${data.future_days}`],
+        ...(data.subscription_days!=null?[[tr(l,"Jours avec abonnement modélisé","Days with modelled subscription"),
+          `${data.subscription_days}/${data.future_days}`]] as [string,unknown][]:[]),
         [tr(l,"Méthodes","Methods"),Object.entries(data.methods).map(([m,n]) => `${labelOf(m,l)} (${n})`).join(" · ") || "—"],
       ])}${data.historical_modeled_days?html`<p class="quiet">${tr(l,
         "Seules les dépenses manquantes sont estimées, d’après des jours comparables ou les bornes tarifaires. Aucune mesure n’est ajoutée.",
         "Only missing expenses are estimated, from comparable days or tariff bounds. No readings are added.")}</p>`:nothing}</details>`;
 }
-export function budget(data: Dashboard, l: string, decimals?: number, mode = "arrows", zone = "UTC") {
+export function budget(data: Dashboard, l: string, decimals?: number, mode = "arrows", zone = "UTC", link?:HelpLink) {
   const b = data.budget;
-  if(b.goal==null) return html`<p class="quiet">${tr(l,"Aucun objectif de dépenses mensuelles configuré.",
-    "No monthly spending goal configured.")}</p>`;
+  if(b.goal==null) return html`<h3>${tr(l,"Prévision de fin de mois","Month-end forecast")}</h3>
+     ${forecast(data.month,l,decimals,"month",link)}
+     ${link?helpAction(tr(l,"Définir un objectif mensuel","Set a monthly goal"),`${tabPath("configuration")}?task=budget`,link):
+       manageLink(l,tr(l,"Définir un objectif mensuel","Set a monthly goal"),"budget")}`;
   const actual = data.observed.month;
   const tagged=(value:Row["total"], status:string, exceeded:string)=>{
     const color=status==="over"?"bad":status==="near"?"near":status==="under"?"good":"";
@@ -305,16 +325,17 @@ export function budget(data: Dashboard, l: string, decimals?: number, mode = "ar
       ${label?html` <b class=${mode==="arrows"?color:""}>${label}</b>`:nothing}`;
   };
   return html`<div class="amount">${precision(b.goal,"€",l,decimals)}</div>${definitions([
-    [tr(l,"Dépenses du mois","Month-to-date costs"),tagged(b.actual,b.monthly_exceeded?"over":b.dated_level,
+    [subscriptionOnly(actual,"total")?tr(l,"Abonnement seul","Subscription only"):tr(l,"Dépenses du mois","Month-to-date costs"),tagged(b.actual,b.monthly_exceeded?"over":b.dated_level,
       b.monthly_exceeded?tr(l,"Budget du mois dépassé","Monthly budget exceeded"):tr(l,"Au-dessus du budget à ce jour","Above budget to date"))],
     [tr(l,"Budget à ce jour (aujourd’hui inclus)","Budget to date (including today)"),precision(b.dated_goal,"€",l,decimals)],
     [tr(l,"Prévision de fin de mois","Month-end forecast"),tagged(data.month.total,b.projected_level,
       tr(l,"Dépassement prévu","Projected overrun"))],
   ])}
-  <p class="quiet">${actual.status==="provisional"?tr(l,"Aujourd’hui inclus · provisoire","Today included · provisional"):
-     expenseStatus(actual,l)}
+   <p class="quiet">${financeQuality(actual,"total",l)}
     ${actual.through!=null?html` · ${tr(l,"Relevés jusqu’à","Readings through")} ${clock(actual.through,l,zone,true,true)}`:nothing}
-    ${actual.estimated?html` · ${tr(l,"Inclut des estimations","Includes estimates")}`:nothing}</p>
+    </p>
+   ${rowFinanceHelp(actual,"total",l,undefined,`${tabPath("historique")}?period=month`,true,link)}
+   ${forecastHelp(data.month,l,"month",link)}
   ${decimals!=null&&decimals<2?html`<p class="quiet">${tr(l,"Seuils comparés au centime","Thresholds compared to the cent")}</p>`:nothing}
   <details><summary>${tr(l,"Détails du budget","Budget details")}</summary>${definitions([
     [tr(l,"Dépenses des jours clos","Closed-day costs"),precision(actual.closed_total,"€",l,decimals)],
@@ -407,7 +428,7 @@ export function devices(data: Equipment, context: Context, hass: Hass | undefine
        ${visible.slice(inline).map(device)}</details>`:nothing}</div>`;
 }
 
-export function sourceList(context: Context, l: string, limit = 100, includeMode = true) {
+export function sourceList(context: Context, l: string, limit = 100, includeMode = true, link?:HelpLink) {
   const validity: Record<string,string> = {
     persistent: tr(l,"État persistant, pas de rapport récent","Persistent state, no recent report"),
     reported: tr(l,"Rapport récent","Recent report"),
@@ -420,7 +441,8 @@ export function sourceList(context: Context, l: string, limit = 100, includeMode
   };
   return html`${context.sources.slice(0,limit).map(s => html`<div class="source-line"><b>${sourceName(s,l)}</b>
     ${chip(labelOf(s.issue??s.status,l),s.status==="available"?"good":"bad")}
-    ${s.scope.startsWith("equipment:")?html`<a href="/eleconomy/equipements?asset=${encodeURIComponent(s.scope)}">${tr(l,"Fiche","Details")}</a>`:nothing}
+     ${s.scope.startsWith("equipment:")?helpAction(tr(l,"Fiche","Details"),
+       `${tabPath("equipements")}?asset=${encodeURIComponent(s.scope)}`,link):nothing}
     ${s.period_status ? html`<small>${validity[s.period_status]}</small>` : nothing}
     ${s.last_report != null ? html`<small>${tr(l,"Dernier rapport","Last report")} · ${clock(s.last_report,l,context.zone,true)}</small>` : nothing}</div>`)}
     ${context.sources.length > limit ? html`<p class="quiet">+${context.sources.length-limit}</p>` : nothing}
@@ -439,9 +461,4 @@ export function comparisonTable(days: ReliabilityDay[], context: Context, l: str
       <td>${fmt(r.absolute_kwh,"kWh",l,3)}</td><td>${fmt(r.relative_percent,"%",l,2)}</td>
       <td>${labelOf(r.concordance,l)}${r.persistent ? ` · ${tr(l,"persistante","persistent")}` : ""}</td></tr>`)}</tbody></table></div>` :
     html`<p class="quiet">${tr(l,"Pas de paire de sources suffisamment couverte sur des jours équivalents.","No equally covered source pairs on comparable days.")}</p>`;
-}
-export function unlinkedPayments(l:string) {
-  return html`<p class="callout" role="status">${tr(l,
-    "Estimation suspendue. Dans Configurer → Mes paiements, vérifiez les dates et confirmez que les prélèvements appartiennent à cette période facturée.",
-    "Estimate paused. In Configure → My payments, check the dates and confirm that the payments belong to this billing period.")}</p>`;
 }

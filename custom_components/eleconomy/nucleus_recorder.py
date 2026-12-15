@@ -1,20 +1,178 @@
 """Recorder acquisition into the common durable import flow."""
 
 import asyncio
+from concurrent.futures import CancelledError, Future
+from dataclasses import asdict
 from datetime import date, timedelta
 from functools import partial
+import json
 import logging
 import sqlite3
+from time import monotonic
 
 from .engine.model import bounds, day_at
-from .history import _continuity, _series, matches_history, series_signatures
+from .history import _continuity, _series, matches_history, repair_series, review_series, series_signatures
 from .nucleus.imports import Imports, TERMINAL, recorder_report
-from .nucleus.store import Stale
+from .nucleus.store import Stale, dump
 from .recorder_port import SeriesChanged, fetch
 from .recorder_statistics import RecorderStatisticsUnavailable
 from .sources import recorder_identity_binding
 
 _LOGGER = logging.getLogger(__name__)
+
+
+def _parameters(runtime, request, sources):
+    params = {"kind": "recorder", "request": request, "epochs": {s.role: runtime.epochs[s.role] for s in sources}}
+    if "v10_continuity" in request:
+        params["reconstruction"] = True
+    return params
+
+
+def _handoff(store, db, request, params, era, previous):
+    job = request["id"]
+    Imports(store).start(job, params, era=era, replaces=previous if previous != job else None, _db=db)
+    store._set(db, "import_latest:recorder", job)
+
+
+def _start(store, request, params, era):
+    """Materialize or resume the initial/legacy request, never supersede another job."""
+    with store._tx(True) as db:
+        if store._get(db, "import_latest:recorder") not in (None, request["id"]):
+            raise Stale("A newer Recorder request owns this store")
+        _handoff(store, db, request, params, era, None)
+
+
+def _series_conflicts(prior, binding, signature):
+    return prior and (prior.get("series_changed") or
+                      (prior["binding"][:2] == list(binding[:2]) and signature is not None
+                       and prior["series"] != signature))
+
+
+def _predecessor(db, review):
+    """Compare the effective request, not the options mirror or a moving cursor."""
+    store = review.store
+    latest = store._get(db, "import_latest:recorder")
+    expected = json.loads(review.effective)
+    if dump(store._reset_state(db)) != review.reset:
+        raise Stale("History reset changed")
+    if latest is None:
+        # A first launch may not yet have materialized its initial/rebuild job.
+        if not expected:
+            return None, None
+        if "admission" in expected or db.execute("SELECT 1 FROM jobs WHERE id=?", (expected["id"],)).fetchone():
+            raise Stale("Missing Recorder predecessor")
+        return None, {"request": expected, "epochs": {row.source.role: row.epoch for row in review.sources}}
+    if not expected or latest != expected["id"]:
+        raise Stale("Recorder predecessor changed")
+    _, progress = Imports._load(db, latest)
+    params = progress["parameters"]
+    if params.get("kind") != "recorder" or params["request"] != expected:
+        raise Stale("Recorder predecessor no longer matches the review")
+    return latest, params if progress["status"] not in TERMINAL else None
+
+
+def _protect_work(review, recorded, prior, saved):
+    """An unverified or conflicting series cannot displace resumable work."""
+    request = prior["request"]
+    for row in review.sources:
+        name, role = row.source.entity, row.source.role
+        reason, signature, _ = recorded.get(name, ("no_history", None, None))
+        if reason != "eligible" or not signature:
+            raise Stale("No eligible Recorder series for replacement")
+        for authority in (json.loads(row.authority), saved.get(str(row.epoch))):
+            if authority and (authority.get("series_changed") or authority["series"] != signature
+                              or authority["binding"][:2] != list(row.binding[:2])):
+                raise Stale("Recorder series incompatible with the source epoch")
+        if prior["epochs"].get(role) == row.epoch:
+            pinned = request.get("admission", {}).get("series", {}).get(name)
+            proof = request.get("continuity", request.get("v10_continuity", {})).get(role)
+            if (isinstance(pinned, list) and pinned != signature) or (proof and proof["series"] != signature):
+                raise Stale("Recorder series incompatible with the preceding request")
+
+
+def start_repair(hass, review, request, expected, decide, deadline):
+    """Prepare a conditional handoff. No loop-owned state is sampled on this thread."""
+    store = review.store
+    epochs = {row.source.role: row.epoch for row in review.sources}
+    params = {"kind": "recorder", "request": request, "epochs": epochs}
+    era = json.loads(review.reset).get("era", 0)
+    with store._tx(True, wait=False) as db:
+        previous, prior = _predecessor(db, review)
+        active = store._get(db, "active_sources", {})
+        sources = store._get(db, "sources", {})
+        for row in review.sources:
+            record = sources.get(str(row.epoch), {})
+            if (active.get(row.source.role) != row.epoch or "suspended" in record or "closed" in record
+                    or record.get("source") != asdict(row.source)):
+                raise Stale("Recorder source epoch changed")
+        if review.recorder is not None and expected.keys() != {row.source.entity for row in review.sources}:
+            raise Stale("Incomplete Recorder inventory")
+        _handoff(store, db, request, params, era, previous)
+        try:
+            current = _series(hass, tuple(expected)) if expected else {}
+        except (KeyError, RecorderStatisticsUnavailable) as exc:
+            raise Stale("Recorder identity could not be checked") from exc
+        if review_series(current) != expected:
+            raise Stale("Recorder inventory changed before admission")
+        if prior:
+            _protect_work(review, current, prior, store._get(db, "recorder_history", {}))
+
+        # Recorder's queue and the SQLite writer are reserved. Ask the loop
+        # last, without holding any lock needed by HA callbacks. Only this
+        # attempt consumes its answer; a timeout always rolls back.
+        approval = asyncio.run_coroutine_threadsafe(decide(), hass.loop)
+        try:
+            if not approval.result(timeout=max(0, deadline - monotonic())):
+                raise Stale("Recorder review expired before admission")
+        except (CancelledError, TimeoutError) as exc:
+            approval.cancel()
+            raise Stale("Recorder admission decision unavailable") from exc
+        # No more work here: commit immediately after the loop's decision.
+
+
+def queue_repair(hass, recorder, operation):
+    """Order admission with native metadata writes, not Recorder's read pool."""
+
+    completion = Future()
+
+    def run():
+        if completion.set_running_or_notify_cancel():
+            try:
+                operation()
+            except Exception as exc:
+                completion.set_exception(exc)
+            else:
+                completion.set_result(None)
+
+    if recorder is None:
+        hass.async_add_executor_job(run)
+    else:
+        from homeassistant.components.recorder.tasks import RecorderTask
+
+        class AdmitRepair(RecorderTask):
+            def run(self, instance):
+                run()
+
+        recorder.queue_task(AdmitRepair())
+    return completion
+
+
+def committed_repair(store, configured):
+    """Recover a committed handoff if Home Assistant had not flushed its options."""
+    with store._tx() as db:
+        job = store._get(db, "import_latest:recorder")
+        latest = None
+        while job and job != configured:
+            try:
+                _, progress = Imports._load(db, job)
+            except Stale:
+                return None
+            request = progress["parameters"]["request"]
+            if not (admission := request.get("admission")):
+                return None
+            latest = latest or request
+            job = admission["previous"]
+        return latest if job == configured else None
 
 
 async def prepare_history(runtime):
@@ -95,16 +253,18 @@ async def replay(runtime, request):
         # match Recorder now. Only the epoch allocated by this store is used.
         proofs = {role: {**proof, "epoch": runtime.epochs[role]}
                   for role, proof in request["v10_continuity"].items() if role in sources}
-    params = {"kind": "recorder", "request": request, "epochs": {role: runtime.epochs[role] for role in sources}}
-    if "v10_continuity" in request:
-        params["reconstruction"] = True
+    params = _parameters(runtime, request, sources.values())
+    admitted_series = request.get("admission", {}).get("series", {})
     reports = {}
 
     def valid():
-        return (not runtime.stopping.is_set() and runtime.configured_history_request == request)
+        return (not runtime.stopping.is_set() and runtime.replay_ready()
+                and runtime.configured_history_request == request)
 
     async def publish_status():
         status = await run(jobs.status, job)
+        if status["parameters"] != params:
+            raise Stale("Recorder request no longer refers to these source epochs")
         if valid():
             progress = status.get("report_by_source", {})
             by_epoch = {}
@@ -119,15 +279,11 @@ async def replay(runtime, request):
         return status
 
     try:
-        if not valid():
-            return
-        def start():
-            with store._tx(True) as db:
-                previous = store._get(db, "import_latest:recorder")
-                jobs.start(job, params, era=era, replaces=previous if previous != job else None, _db=db)
-                store._set(db, "import_latest:recorder", job)
-
-        await runtime.commit_history(start)
+        async with runtime.recorder_replay_lock:
+            if not valid():
+                return
+            if "admission" not in request:
+                await runtime.commit_history(_start, store, request, params, era)
         p = await publish_status()
         if p["status"] in TERMINAL:
             return
@@ -143,53 +299,60 @@ async def replay(runtime, request):
         except RecorderStatisticsUnavailable:
             reports.update((role, {"role": role, "reason": "unsupported_statistics"}) for role in sources)
             raise
-        bindings = {r: recorder_identity_binding(hass, s) for r, s in sources.items()}
         fences = {}
         expected_series = {}
+        bindings = {}
         for role, source in sources.items():
-            binding = bindings[role]
-            if not binding or source.entity in runtime.invalid:
-                reports[role] = {"role": role, "reason": "identity_limit"}
-                continue
-            reason, signature, latest = recorded.get(source.entity, ("no_history", None, None))
-            epoch = runtime.epochs[role]
-            attested = _continuity({"continuity": proofs}, source, epoch, binding, signature)
-            prior = runtime.recorder_history.get(str(epoch))
-            if prior and prior["binding"][:2] == list(binding[:2]) and signature is not None and prior["series"] != signature:
-                runtime.mark_recorder_series_changed(source, binding)
-                reports[role] = {"role": role, "reason": "identity_changed"}
-                continue
-            if prior and prior.get("series_changed"):
-                reports[role] = {"role": role, "reason": "identity_changed"}
-                continue
-            # A known series remains the expectation when temporarily absent
-            # from the inventory. A replacement date only tightens bounds.
-            expected_series[role] = prior["series"] if prior else signature
-            authority = prior if matches_history(prior, source, epoch, binding, signature) else None
-            # A paused job can keep an already admitted authority after a
-            # witnessed cosmetic revision. Never widen its explicit interval.
-            if role in proofs and attested is None and authority and authority["kind"] == "administrator":
-                proof = proofs[role]
-                if (proof["entity"] == source.entity and proof["epoch"] == epoch
-                        and proof["series"] == signature and proof["binding"][:2] == list(binding[:2])
-                        and proof["binding"][2] < binding[2] and authority["since"] <= proof["since"]):
-                    attested = proof["since"]
-            if role in proofs and attested is None and "v10_continuity" not in request:
-                reports[role] = {"role": role, "reason": "identity_changed"}
-                continue
-            if attested is None and role in proofs:
-                reports[role] = {"role": role, "reason": "identity_changed"}
-            replacement = runtime.replacement_since(source)
-            if replacement:
-                if attested is not None and attested < replacement:
-                    attested = None
-                if authority and authority["since"] < replacement:
-                    authority = None
-            if signature is not None and prior is None and valid():
-                runtime.remember_recorder(source, binding, signature, binding[2], "registry_boundary")
-            if attested is not None and valid():
-                runtime.remember_recorder(source, binding, signature, attested, "administrator")
-            boundary = attested if attested is not None else (authority["since"] if authority else binding[2])
+            # The inventory can return after another job has been admitted.
+            # Both granting and revoking a shared proof require ownership.
+            async with runtime.recorder_replay_lock:
+                if not valid():
+                    return
+                binding = bindings[role] = recorder_identity_binding(hass, source)
+                if not binding or source.entity in runtime.invalid:
+                    reports[role] = {"role": role, "reason": "identity_limit"}
+                    continue
+                reason, signature, latest = recorded.get(source.entity, ("no_history", None, None))
+                if (source.entity in admitted_series and
+                        repair_series((reason, signature, latest)) != admitted_series[source.entity]):
+                    reports[role] = {"role": role, "reason": "identity_changed"}
+                    continue
+                epoch = runtime.epochs[role]
+                attested = _continuity({"continuity": proofs}, source, epoch, binding, signature)
+                prior = runtime.recorder_history.get(str(epoch))
+                if _series_conflicts(prior, binding, signature):
+                    if not prior.get("series_changed"):
+                        runtime.mark_recorder_series_changed(source, binding)
+                    reports[role] = {"role": role, "reason": "identity_changed"}
+                    continue
+                # A known series remains the expectation when temporarily absent
+                # from the inventory. A replacement date only tightens bounds.
+                expected_series[role] = prior["series"] if prior else signature
+                authority = prior if matches_history(prior, source, epoch, binding, signature) else None
+                # A paused job can keep an already admitted authority after a
+                # witnessed cosmetic revision. Never widen its explicit interval.
+                if role in proofs and attested is None and authority and authority["kind"] == "administrator":
+                    proof = proofs[role]
+                    if (proof["entity"] == source.entity and proof["epoch"] == epoch
+                            and proof["series"] == signature and proof["binding"][:2] == list(binding[:2])
+                            and proof["binding"][2] < binding[2] and authority["since"] <= proof["since"]):
+                        attested = proof["since"]
+                if role in proofs and attested is None and "v10_continuity" not in request:
+                    reports[role] = {"role": role, "reason": "identity_changed"}
+                    continue
+                if attested is None and role in proofs:
+                    reports[role] = {"role": role, "reason": "identity_changed"}
+                replacement = runtime.replacement_since(source)
+                if replacement:
+                    if attested is not None and attested < replacement:
+                        attested = None
+                    if authority and authority["since"] < replacement:
+                        authority = None
+                if signature is not None and prior is None:
+                    runtime.remember_recorder(source, binding, signature, binding[2], "registry_boundary")
+                if attested is not None:
+                    runtime.remember_recorder(source, binding, signature, attested, "administrator")
+                boundary = attested if attested is not None else (authority["since"] if authority else binding[2])
             fence = fences[role] = await run(store.history_fence, epoch, max(boundary, replacement))
             reports[role] = {"role": role, "reason": reports.get(role, {}).get("reason") or
                               ("identity_limit" if latest is not None and latest < fence else reason),

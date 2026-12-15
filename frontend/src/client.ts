@@ -202,6 +202,7 @@ export class Reads {
     return changed;
   }
   has(name: string) { return this.lanes.has(name); }
+  get authority() { return this.contextKey; }
   needsRefresh(name: string) { return this.lanes.get(name)?.dirty; }
   read<T>(name: string): Result<T> {
     if (!this.hass?.user) return {state: "loading"};

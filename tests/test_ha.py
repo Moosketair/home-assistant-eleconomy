@@ -1481,7 +1481,7 @@ async def test_actual_admin_permissions_and_anonymized_diagnostics(setup_ha):
             form = await r.json()
         assert {field["name"] for field in form["data_schema"]} == {"mode"}
         for data, step in (({"mode": "local"}, "general"), ({"energy": sensor, "confirm": True}, "equipment"),
-                           ({}, "contract"), ({}, "initial_prices_base"), ({}, "extras"), ({}, "history"),
+                           ({}, "contract"), ({"regime": "base"}, "initial_prices_base"), ({}, "extras"), ({}, "history"),
                            ({}, "review_local_grid_import_base"), ({"next": "create"}, None)):
             async with session.post(f'{form_url}/{form["flow_id"]}', headers=admin_headers, json=data) as r:
                 assert r.status == 200
@@ -1573,7 +1573,7 @@ async def test_read_only_energy_preferences_after_restart(setup_ha, selection):
                   {"select_all": True} if selection == "all" else {})
         assert (await mgr.async_configure(ident, chosen))["step_id"] == "contract"
         assert not hass.config_entries.async_entries("eleconomy")
-        await mgr.async_configure(ident, {})
+        await mgr.async_configure(ident, {"regime": "base"})
         await mgr.async_configure(ident, {})
         await mgr.async_configure(ident, {})
         await mgr.async_configure(ident, {"history_range": "none"})

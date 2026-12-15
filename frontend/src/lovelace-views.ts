@@ -1,6 +1,8 @@
 import { css, html, nothing } from "lit";
 import { balance, enedisCheck, indicator, metricStyles, paymentProgress } from "./metrics.ts";
-import { civilDate, clock, labelOf, metricFor, metricStatus, num, powerText, tone, tr } from "./model.ts";
+import { cycleForecastHelp, expenseText, financeHelp, financeQuality, forecastHelp, helpAction, rowFinanceHelp } from "./finance-ux.ts";
+import type { HelpLink } from "./finance-ux.ts";
+import { civilDate, clock, labelOf, metricFor, num, powerText, tabPath, tone, tr } from "./model.ts";
 import type { Context, Dashboard, Decimal, Live, Metric, Row, Sample, Timeline, Unit } from "./model.ts";
 import type { Comparison } from "./analysis-view.ts";
 import { chip, common, definitions, graph, missing, precision, tariffEvidence } from "./views.ts";
@@ -15,7 +17,7 @@ function datum(title: string, value: unknown, detail?: unknown) {
 const money = (value: Decimal, l: string, unit = "€", decimals?: number) =>
   num(value) === null ? missing(l) : precision(value,unit,l,decimals);
 
-export function liveView(v: Live, samples: Sample[], c: Context, cfg: CardOptions, l: string) {
+export function liveView(v: Live, samples: Sample[], c: Context, cfg: CardOptions, l: string, link:HelpLink) {
   const rate = v.tariff;
   return html`<div class=${`items ${cfg.layout}`}>
     ${shown(cfg,"power") ? datum(label("power",l),v.power ? powerText(v.power.value,l) : missing(l)) : nothing}
@@ -29,25 +31,15 @@ export function liveView(v: Live, samples: Sample[], c: Context, cfg: CardOption
       tr(l,"Aucune puissance active fraîche","No fresh active power reading")) : nothing}
   </div>
   ${(shown(cfg,"tariff") || shown(cfg,"price") || shown(cfg,"hourly_cost")) &&
-    (rate.category_conflict || shown(cfg,"availability")) ? tariffEvidence(rate,l) : nothing}
+    (rate.category_conflict || shown(cfg,"availability") || !rate.category || rate.price_eur_per_kwh==null)
+     ? tariffEvidence(rate,l,link) : nothing}
   ${shown(cfg,"power_chart") ? html`<eleconomy-curve .samples=${samples} .minutes=${cfg.minutes}
     .lang=${l} .zone=${c.zone} .end=${rate.as_of} .picker=${false}></eleconomy-curve>` : nothing}`;
 }
 
 function quality(row: Row, metric: Metric, l: string) {
-  const status = metricStatus(row,metric) ?? "unavailable";
-  const estimated = (metric !== "kwh" && (row.estimated_energy != null || row.estimated)) ||
-    (row.qualities??[row.quality]).some(x=>x?.startsWith("estimated"));
-  const tags = [
-    status === "partial" && metric === "total" && row.energy == null && row.subscription != null ?
-      tr(l,"Partiel · coût énergétique indisponible","Partial · energy cost unavailable") :
-      status !== "complete" ? labelOf(status,l) : null,
-    estimated && status !== "estimated" ? labelOf("estimated",l) : null,
-    row.pending_days && status !== "pending" ? labelOf("pending",l) : null,
-    row.partition_excess_kwh != null && metric !== "kwh" ?
-      tr(l,"Ventilation contradictoire","Conflicting breakdown") : null,
-  ].filter(Boolean);
-  return tags.length ? html`<p class="quiet qualification">${tags.join(" · ")}</p>` : nothing;
+  const text=financeQuality(row,metric,l);
+  return text?html`<p class="quiet qualification">${text}</p>`:nothing;
 }
 
 function tariffBreakdown(row: Row, l: string, cost: boolean, quantity: boolean) {
@@ -61,17 +53,17 @@ function tariffBreakdown(row: Row, l: string, cost: boolean, quantity: boolean) 
 }
 
 export function historyView(v: Timeline, cmp: Comparison | undefined, cfg: CardOptions, l: string, fixed: boolean,
-                            options?: {legend?:boolean; stacked?:boolean; quality?:boolean}) {
+                            options?: {legend?:boolean; stacked?:boolean; quality?:boolean; link?:HelpLink}) {
   const unit = cfg.unit;
   const key = metricFor(unit,fixed);
-  return html`${options?.quality!==false ? quality(v.summary,key,l) : nothing}
+  return html`${options?.quality!==false ? html`${quality(v.summary,key,l)}${rowFinanceHelp(v.summary,key,l,undefined,undefined,true,options?.link)}` : nothing}
     ${graph(v,l,unit,fixed,"auto","auto",undefined,undefined,{
       reference:cmp?.points, legend: options?.legend, stacked: options?.stacked,
     })}`;
 }
 
 export function periodView(title: string | undefined, row: Row, c: Context, cfg: CardOptions, l: string, fixed: boolean,
-                           timeline?: Timeline, cmp?: Comparison, share?: Decimal) {
+                            timeline?: Timeline, cmp?: Comparison, share?: Decimal, link?:HelpLink) {
   const cost = shown(cfg,"spending"), consumption = shown(cfg,"consumption");
   const unit: Unit = cost ? "€" : "kWh", key = metricFor(unit,fixed);
   const graphCfg = fixed && (cost || consumption) ? {...cfg,unit} : cfg;
@@ -80,8 +72,9 @@ export function periodView(title: string | undefined, row: Row, c: Context, cfg:
     ? html`<p class="quiet">${tr(l,"Montant estimé d’après la consommation Enedis","Estimated cost from Enedis consumption")}</p>` : nothing;
   return html`<section class="period-block">
     ${title ? html`<h3>${title}${checked?enedisCheck(l):nothing}</h3>` : nothing}
-    ${cost || consumption ? html`<div class="money"><strong class="amount">${money(row[key],l,unit)}</strong>
-      ${shown(cfg,"comparison")?indicator(cmp,unit,c,l):nothing}</div>${quality(row,key,l)}${estimate}` : nothing}
+    ${cost || consumption ? html`<div class="money"><strong class="amount">${row[key]==null?missing(l):expenseText(row,key,unit,l)}</strong>
+      ${shown(cfg,"comparison")?indicator(cmp,unit,c,l):nothing}</div>${quality(row,key,l)}${estimate}
+       ${rowFinanceHelp(row,key,l,c,undefined,true,link)}` : nothing}
     ${cost && consumption?html`<b class="secondary-value">${money(row.kwh,l,"kWh")}</b>${quality(row,"kwh",l)}`:nothing}
     ${cost && !fixed?html`<small>${tr(l,"Coût énergétique hors abonnement","Energy cost excluding subscription")}</small>`:nothing}
     ${shown(cfg,"comparison") && !cost && !consumption ? html`<div class="money">
@@ -90,7 +83,7 @@ export function periodView(title: string | undefined, row: Row, c: Context, cfg:
         html`<small>${missing(l)}</small>` : nothing}</div>` : nothing}
     ${shown(cfg,"comparison") && cost && cmp?.eur_status==="partial" && cmp.eur?.difference!=null ?
       html`<p class="quiet">${tr(l,"Écart partiel","Partial change")} · ${precision(cmp.eur.difference,"€",l)}</p>` : nothing}
-    ${shown(cfg,"chart") && timeline ? historyView(timeline,undefined,graphCfg,l,fixed,{quality:!cost&&!consumption}) : nothing}
+     ${shown(cfg,"chart") && timeline ? historyView(timeline,undefined,graphCfg,l,fixed,{quality:!cost&&!consumption,link}) : nothing}
     ${shown(cfg,"chart") && !timeline ? html`<p class="quiet">${tr(l,"Graphique indisponible","Chart unavailable")}</p>` : nothing}
     ${shown(cfg,"breakdown") ? tariffBreakdown(row,l,cost||!consumption,consumption||!cost) : nothing}
     ${shown(cfg,"share") ? datum(label("share",l),num(share)===null?missing(l):precision(share,"%",l,1)) : nothing}
@@ -99,21 +92,29 @@ export function periodView(title: string | undefined, row: Row, c: Context, cfg:
   </section>`;
 }
 
-export function budgetView(d: Dashboard, cfg: CardOptions, l: string) {
+export function budgetView(d: Dashboard, cfg: CardOptions, l: string, link:HelpLink) {
   const b = d.settlement;
   const estimate = tr(l,"Estimation","Estimate");
+  const recommendationHelp=d.annual.recommended!=null?nothing:
+     d.annual.total==null&&d.year?forecastHelp(d.year,l,"year",link):
+    d.annual.count==null?html`<small>${tr(l,"Nombre de versements à préciser","Number of instalments not set")}
+       · ${helpAction(tr(l,"Vérifier l’échéancier","Check the payment schedule"),tabPath("configuration")+"?task=payments",link)}</small>`:
+     html`<small>${helpAction(tr(l,"Voir les éléments connus","View known information"),tabPath("contrat"),link)}</small>`;
   return html`<div class=${`items ${cfg.layout}`}>
-    ${shown(cfg,"settlement") ? datum(label("settlement",l),balance(b.settlement,l),
-      b.cycle_not_linked ? html`<small>${tr(l,"Échéancier à confirmer","Confirm payment schedule")}</small>` : nothing) : nothing}
-    ${shown(cfg,"cycle_cost") ? datum(label("cycle_cost",l),money(d.billing?.total,l),html`<small>${estimate}</small>`) : nothing}
+     ${shown(cfg,"settlement") ? datum(label("settlement",l),balance(b.settlement,l),financeHelp(d,l,link)) : nothing}
+    ${shown(cfg,"cycle_cost") ? datum(label("cycle_cost",l),money(d.billing?.total,l),
+       d.billing?.total==null?cycleForecastHelp(d,l,link):html`<small>${estimate}</small>`) : nothing}
     ${shown(cfg,"current_payment") ? datum(label("current_payment",l),money(d.annual.current,l)) : nothing}
     ${shown(cfg,"recommended_payment") ? datum(label("recommended_payment",l),money(d.annual.recommended,l),
-      html`<small>${estimate} · ${tr(l,"Aucun changement de paiement","No payment changes")}</small>`) : nothing}
+      d.annual.recommended==null?recommendationHelp:
+        html`<small>${estimate} · ${tr(l,"Aucun changement de paiement","No payment changes")}</small>`) : nothing}
     ${shown(cfg,"next_payment") ? datum(label("next_payment",l),b.next_payment ?
       `${civilDate(b.next_payment,l)} · ${money(d.next_amount,l)}` : missing(l),
       html`<small>${tr(l,"Selon l’échéancier · aucun débit confirmé","From the payment schedule · no confirmed debit")}</small>`) : nothing}
     ${shown(cfg,"remaining") ? datum(label("remaining",l),money(d.remaining,l),
-      html`<small>${estimate}${d.billing?.observed?.status==="partial" ? ` · ${tr(l,"Dépenses observées partielles","Partial observed spending")}`:""}</small>`) : nothing}
+       d.remaining!=null?html`<small>${estimate}${d.billing?.observed?.status==="partial" ? ` · ${tr(l,"Dépenses observées partielles","Partial observed spending")}`:""}</small>`:
+        d.billing?.total==null?(shown(cfg,"cycle_cost")?nothing:cycleForecastHelp(d,l,link)):
+        rowFinanceHelp(d.billing.observed??d.billing.actual,"total",l,undefined,`${tabPath("historique")}?period=billing`,true,link)) : nothing}
     ${shown(cfg,"payment_progress") ? html`<div class="datum">${paymentProgress(b,l) || missing(l)}</div>` : nothing}
   </div>`;
 }

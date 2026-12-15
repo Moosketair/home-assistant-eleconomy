@@ -149,6 +149,29 @@ def observed_summary(closed, current):
     return data
 
 
+def consumption_status(row):
+    """Coverage of kWh is independent of prices and subscription."""
+    if row["kwh"] is None:
+        return "pending" if row.get("pending") else "unavailable"
+    covered = row["coverage_us"] + row.get("statistical_coverage_us", 0)
+    if row.get("open") and row["through"] is not None and covered == row["through"] - row["since"] > 0:
+        return "provisional"
+    if covered != row["day_us"]:
+        return "partial"
+    return "estimated" if (row.get("quality") or "").startswith("estimated") else "complete"
+
+
+def period_consumption_status(rows):
+    statuses = {consumption_status(row) for row in rows}
+    if all(row["kwh"] is None for row in rows):
+        return "pending" if "pending" in statuses else "unavailable"
+    if statuses - {"estimated", "complete", "provisional"}:
+        return "partial"
+    if "provisional" in statuses:
+        return "provisional"
+    return "estimated" if "estimated" in statuses else "complete"
+
+
 class Finance:
     def __init__(self, store):
         self.store = store

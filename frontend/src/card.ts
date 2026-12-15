@@ -5,12 +5,13 @@ import { Reads, Polls, invalidates, ui } from "./client.ts";
 import { addDays, civilLabel, clock, closedRange, labelOf, langOf, metricFor, observedRange, rangeFor, resolutionFor, safeColor, tabPath, tabs, tone, tr } from "./model.ts";
 import type { Context, Dashboard, Equipment, Hass, Live, Range, ReliabilityDay, Row, Sample, Timeline } from "./model.ts";
 import { minuteOptions } from "./preferences.ts";
+import { financeHelp, noHelpLink } from "./finance-ux.ts";
 import { cardBlocks, cardStyles, configOf, models, paletteKeys, presets } from "./card-config.ts";
 import type { CardBlock, CardConfig, Model } from "./card-config.ts";
 import { analysisStyles, backgroundView, comparisonView } from "./analysis-view.ts";
 import type { Background, Comparison } from "./analysis-view.ts";
 import { budget, common, comparisonTable, devices, financeRow, forecast, graph, icon, link,
-  observedBill, power, precision, sourceList, splitBill, tabsText, tariff, tile, unlinkedPayments, wait } from "./views.ts";
+  observedBill, power, precision, sourceList, splitBill, tabsText, tariff, tile, wait } from "./views.ts";
 
 const modelNames: Record<Model,[string,string]> = {
   consumption:["Consommation","Consumption"],budget:["Dépenses et budget","Costs and budget"],tariff:["Tarif actuel","Current tariff"],
@@ -157,11 +158,13 @@ export class Card extends LitElement {
   private show(key:CardBlock,ctx:Context,c:CardConfig) {
     const l=this.l;
     const [fr,en,ico]=blockNames[key];
+    const help=this.preview||c.action==="none"?noHelpLink:undefined;
+    const readings=`${tabPath("historique")}?period=${c.period}${c.period_offset?`&offset=${c.period_offset}`:""}`;
     const money=(data:Dashboard)=>{
-      if(key==="month")return observedBill(data.observed.month,l,ctx.zone,true,c.decimals);
-      if(key==="budget")return budget(data,l,c.decimals,c.indicators,ctx.zone);
-      if(key==="forecast")return forecast(data.month,l,c.decimals);
-      if(data.settlement.cycle_not_linked)return unlinkedPayments(l);
+      if(key==="month")return observedBill(data.observed.month,l,ctx.zone,true,c.decimals,help);
+      if(key==="budget")return budget(data,l,c.decimals,c.indicators,ctx.zone,help);
+      if(key==="forecast")return forecast(data.month,l,c.decimals,undefined,help);
+      if(data.settlement.settlement==null)return financeHelp(data,l,help);
       return html`<div class="amount">${precision(data.settlement.settlement,"€",l,c.decimals)}</div>
         <p class="quiet">${labelOf(data.settlement.status,l)} · ${tr(l,"À mensualité inchangée","With unchanged payments")}</p>`;
     };
@@ -172,7 +175,7 @@ export class Card extends LitElement {
         ${c.style==="technical"&&c.graph&&sampleRead.state==="ready"?html`<p class="technical-note">Recorder ·
           ${samples.length} ${tr(l,"points tracés","points plotted")} · ${c.summary_period} min
           ${samples.length>1?html` · ${samples.slice(1).filter(s=>s.break).length} ${tr(l,"coupures","gaps")}`:nothing}</p>`:nothing}`;}):
-      key==="tariff"?wait(this.reads.read<Live>("live"),l,x=>html`${tariff(x,l,ctx.zone,c.decimals??(c.style==="legacy"?5:undefined),c.indicators)}
+       key==="tariff"?wait(this.reads.read<Live>("live"),l,x=>html`${tariff(x,l,ctx.zone,c.decimals??(c.style==="legacy"?5:undefined),c.indicators,help)}
         ${c.style==="technical"?html`<p class="technical-note">${tr(l,"Vue à","Viewed at")} ${clock(x.tariff.as_of,l,ctx.zone,true)} · ${x.tariff.tariff_zone}</p>`:nothing}`):
       key==="devices"?wait(this.reads.read<Equipment>("equipment"),l,x=>{
         const span=deviceRange(ctx.today,c);
@@ -181,16 +184,16 @@ export class Card extends LitElement {
            view:c.graph?c.device_view:"list",decimals:c.decimals,filter:c.devices,palette:appliedPalette(c),compact:true})}`;}):
       key==="history"?wait(this.reads.read<Timeline>("history"),l,x=>html`
           ${c.graph?graph(x,l,c.unit,true,c.labels,c.orientation,c.decimals,appliedPalette(c)):nothing}
-          ${splitBill(x.summary,l,c.decimals,true,ctx.zone,c.unit)}
+           ${splitBill(x.summary,l,c.decimals,true,ctx.zone,c.unit,readings,help)}
           ${c.style==="technical"?html`<p class="technical-note">${x.bars.length} ${tr(l,"points affichés","displayed points")}
             · ${x.summary.origins?.map(o=>labelOf(o,l)).join(" / ")||tr(l,"Source non déterminée","Source not established")}
             ${x.summary.expected_days?html` · ${x.summary.complete_days??0}/${x.summary.expected_days} ${tr(l,"jours de coût complet","days with complete cost")}`:nothing}
             </p>`:nothing}`):
-      key==="sources"?sourceList(ctx,l,6):
+       key==="sources"?sourceList(ctx,l,6,true,help):
       key==="comparison"?wait(this.reads.read<{days:ReliabilityDay[]}>("reliable"),l,x=>comparisonTable(x.days,ctx,l)):
       key==="historical_delta"?wait(this.reads.read<Comparison>("historical_delta"),l,x=>comparisonView(x,l,ctx.zone,c.indicators)):
       key==="background"?wait(this.reads.read<Background>("background"),l,x=>backgroundView(x,l)):
-      key==="today"?wait(this.reads.read<{today:{row:Row}}>("today"),l,x=>observedBill(x.today.row,l,ctx.zone,false,c.decimals)):
+       key==="today"?wait(this.reads.read<{today:{row:Row}}>("today"),l,x=>observedBill(x.today.row,l,ctx.zone,false,c.decimals,help)):
       wait(this.reads.read<Dashboard>("dashboard"),l,money);
     return tile(tr(l,fr,en),ico,body,key==="forecast"?"forecast":"",nothing,c.show_titles);
   }
@@ -445,7 +448,7 @@ export class CardEditor extends LitElement {
     return html`<div class="editor">${!title?html`<h2>${t("Configurer la carte","Configure card")}</h2>${this.form(home,cfg,labels,data)}
        <nav aria-label=${t("Réglages détaillés","Detailed settings")}>
          ${Object.entries(pages).map(([id,[label,description,ico]])=>html`<button type="button" data-page=${id} @click=${()=>go(id)}>
-           ${icon(ico)}<span><strong>${label}</strong><small>${description}</small></span></button>`)}
+           ${icon(ico)}<span title=${description}><strong>${label}</strong></span></button>`)}
        </nav>`:html`<button class="back" type="button" @click=${()=>go("home")}>${t("← Accueil","← Home")}</button><h2 tabindex="-1">${title}</h2>`}
        ${this.page==="layout"?html`${this.form(layout,cfg,labels,data)}<small>${t("Les dimensions se règlent dans la mise en page de Home Assistant.",
          "Set card dimensions in Home Assistant’s Layout tab.")}</small>`:nothing}

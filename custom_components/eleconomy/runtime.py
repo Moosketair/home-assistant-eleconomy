@@ -9,6 +9,7 @@ from functools import partial
 import logging
 import sqlite3
 from threading import Lock
+from time import monotonic
 
 from homeassistant.core import HassJob, callback
 from homeassistant.helpers import entity_registry as er
@@ -20,12 +21,12 @@ from .engine.model import HOUR, TEMPO_ZONE, Policy, Reading, Source, Thresholds,
 from .engine.periods import RECENT_REPORT, valid_until
 from .finance_flow import graph_source_terms, saved_payment_plan
 from .gateway_secrets import load_gateway, remove_gateway
-from .history import history_request
+from .history import history_request, repair_series, review_series
 from .incarnations import incarnations
-from .nucleus_ha import HAFinance, HAStore
+from .nucleus_ha import HAFinance, HAStore, WriterBusy
 from .nucleus_file import NucleusFile
-from .nucleus_recorder import prepare_history, replay
-from .nucleus.store import Stale
+from .nucleus_recorder import committed_repair, prepare_history, queue_repair, replay, start_repair
+from .nucleus.store import Stale, dump
 from .recorder_port import SeriesChanged, fetch, fetch_current
 from .remote_port import RemoteSync, tempo_schedule
 from .sources import reading, recorder_identity_binding, recorder_identity_since, registry_identity
@@ -35,6 +36,7 @@ QUEUE_SIZE = 8192
 BATCH_SIZE = 512
 INTERVAL = 30
 CURRENT_RECOVERY_INTERVAL = 15 * 60
+REPAIR_TIMEOUT = 5
 UPDATE_EVENT = "eleconomy_update"
 
 
@@ -47,6 +49,7 @@ class Runtime:
         self.hass = hass
         self.entry = entry
         config = entry.options or entry.data
+        self._repair_config = self._repair_settings(config)
         self.sources = {src["entity"]: Source(**src) for src in config["sources"]}
         self.scope = config["scope"]
         self.history_days = config["history_days"]
@@ -70,13 +73,9 @@ class Runtime:
         self.watches = {name: self.incarnations.watch(name) for name, src in self.sources.items()
                         if src.identity.startswith("unregistered:")}
         mode = config.get("mode", "local")
-        zone = TEMPO_ZONE.key if mode != "local" or config.get("regime") == "tempo" else hass.config.time_zone
+        _, zone, policy = self._repair_config
         self.store = HAStore(
-            path, entry_id=entry.entry_id, zone=zone, mode=mode, policy=Policy(
-                config["raw_hours"], config["half_days"],
-                int(config["energy_gap_minutes"] * HOUR / 60),
-                int(config["power_gap_minutes"] * HOUR / 60), Decimal(str(config["max_kw"])),
-            ), thresholds=Thresholds(
+            path, entry_id=entry.entry_id, zone=zone, mode=mode, policy=policy, thresholds=Thresholds(
                 Decimal(str(config["absolute"])), Decimal(str(config["relative"])),
                 Decimal(str(config["minimum"])), config["consecutive"],
             ), transitioned=entry.data.get("v10_transition") is True,
@@ -153,6 +152,107 @@ class Runtime:
             return current
         return self.history_reset.get("rebuild") if self.history_reset else self.initial_history
 
+    def replay_ready(self):
+        """A first legacy launch has no loaded job yet. An admitted job must match its mirror."""
+        configured = self.configured_history_request
+        if self.history_request is None:
+            return configured is None or "admission" not in configured
+        return self.history_request == configured
+
+    def _save_repair(self, request):
+        config = self.entry.options or self.entry.data
+        replacements = request["admission"]["replacements"]
+        self.hass.config_entries.async_update_entry(self.entry, options={
+            **config, "history_request": request,
+            **({"history_replacements": replacements} if replacements else {}),
+        })
+        self.history_request = request
+
+    def _repair_settings(self, config):
+        source_keys = ("sources", "mode", "scope", "regime", "confirmation", "confirmed_at", "incarnations", "history_days")
+        zone = (TEMPO_ZONE.key if config.get("mode", "local") != "local" or config.get("regime") == "tempo"
+                else self.hass.config.time_zone)
+        return dump([config.get(key) for key in source_keys]), zone, Policy(
+            config["raw_hours"], config["half_days"], int(config["energy_gap_minutes"] * HOUR / 60),
+            int(config["power_gap_minutes"] * HOUR / 60), Decimal(str(config["max_kw"])),
+        )
+
+    def matches_repair_config(self):
+        try:
+            settings = self.entry.options or self.entry.data
+            return (self._repair_config == self._repair_settings(settings)
+                    and self._repair_config[1:] == (self.store.zone.key, self.store.policy)
+                    and self.history_days == settings["history_days"]
+                    and self.store.mode == settings.get("mode", "local"))
+        except (KeyError, TypeError, ValueError, ArithmeticError):
+            return False
+
+    async def admit_repair(self, request, review, recorded, confirm):
+        """Caller holds setup and replay locks; SQLite is the handoff authority."""
+        config = self.entry.options or self.entry.data
+        replacements = dict(config.get("history_replacements", {}))
+        for source in self.sources.values():
+            new = request.get("replacement_since", 0) if source.role in request["roles"] else 0
+            if fence := max(self.replacement_since(source), new):
+                replacements[source.identity] = fence
+        request["admission"] = {
+            "previous": (config.get("history_request") or {}).get("id"),
+            "replacements": replacements,
+            "series": {name: repair_series(row) for name, row in recorded.items()},
+        }
+        caller = asyncio.current_task()
+        deadline = monotonic() + REPAIR_TIMEOUT
+        expected = review_series(recorded)
+
+        async def decide():
+            return await confirm() and not caller.cancelling() and monotonic() < deadline
+
+        def accepted():
+            # A committed handoff outranks stale HA options even if mirroring
+            # fails. Until reconciliation no old replay or review is valid.
+            self.history_request = request
+            try:
+                self._save_repair(request)
+            except (OSError, sqlite3.Error, ValueError, RuntimeError):
+                self.history_status = {"id": request["id"], "status": "paused"}
+                _LOGGER.error("Recorder repair committed; reload Eleconomy to recover its options")
+                return
+            self.history_status = {"id": request["id"], "status": "active"}
+            self._launch_replay(self.history_task)
+            self.notify("import")
+
+        operation = partial(start_repair, self.hass, review, request, expected, decide, deadline)
+        while monotonic() < deadline:
+            completion = queue_repair(self.hass, review.recorder, operation)
+            timer = self.hass.loop.call_later(deadline - monotonic(), completion.cancel)
+            try:
+                await self._finish_history_write(asyncio.wrap_future(completion), accepted)
+                return
+            except asyncio.CancelledError:
+                if completion.cancelled() and not caller.cancelling():
+                    raise Stale("Recorder queue unavailable before admission") from None
+                raise
+            except (Stale, sqlite3.OperationalError) as exc:
+                if caller.cancelling():
+                    raise asyncio.CancelledError from None
+                if (not isinstance(exc, WriterBusy) and (getattr(exc, "sqlite_errorcode", 0) & 255)
+                        not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)):
+                    raise
+                await asyncio.sleep(.02)
+            finally:
+                timer.cancel()
+        raise Stale("History writer unavailable before admission")
+
+    def _launch_replay(self, previous=None):
+        request = self.history_request
+
+        async def run():
+            if previous is not None:
+                await asyncio.gather(previous, return_exceptions=True)
+            await replay(self, request)
+
+        self.history_task = self.entry.async_create_background_task(self.hass, run(), "Eleconomy historical statistics")
+
     async def start(self):
         self.incarnations.configured = self.watches
         now = self.now()
@@ -160,6 +260,9 @@ class Runtime:
         self.history_reset = await self.hass.async_add_executor_job(self.store.reset_state)
         if self.history_reset.get("operation") == "factory":
             raise FactoryResetPending
+        configured = (self.history_request or {}).get("id")
+        if recovered := await self.hass.async_add_executor_job(committed_repair, self.store, configured):
+            self._save_repair(recovered)
         await self.hass.async_add_executor_job(partial(self.store.close, now,
                                                        era=self.history_reset.get("era", 0)))
         if self.history_days and not self.history_reset and not self.history_request and self.store.mode != "enedis":
@@ -267,9 +370,7 @@ class Runtime:
         self.history_task = None
         requested = self.configured_history_request
         if requested and self.history_request == requested:
-            self.history_task = self.entry.async_create_background_task(
-                self.hass, replay(self, self.history_request), "Eleconomy historical statistics",
-            )
+            self._launch_replay()
         elif requested:
             # Unload failed and this runtime resumed collection. A fresh setup
             # must attach the new request to its configured sources. Do not
@@ -621,7 +722,7 @@ class Runtime:
     async def _recover_window(self, instance, source, day, zone, tariff, raw, *, until=None):
         async with self.recorder_replay_lock:
             entity = source.entity
-            if self.stopping.is_set() or entity in self.invalid:
+            if self.stopping.is_set() or entity in self.invalid or not self.replay_ready():
                 return
             binding = recorder_identity_binding(self.hass, source)
             if binding is None:
@@ -699,6 +800,9 @@ class Runtime:
     async def commit_history(self, operation, *args):
         """Do not release the enclosing replay lock until the executor has finished writing."""
         future = self.hass.async_add_executor_job(operation, *args)
+        return await self._finish_history_write(future)
+
+    async def _finish_history_write(self, future, committed=None):
         cancelled = False
         while True:
             try:
@@ -710,6 +814,8 @@ class Runtime:
                 if future.cancelled():
                     raise
                 cancelled = True
+        if committed is not None:
+            committed()
         if cancelled:
             raise asyncio.CancelledError
         return value

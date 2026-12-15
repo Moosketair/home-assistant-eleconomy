@@ -3,7 +3,7 @@ import type { Labels, Orientation, Period, Range, Unit } from "./model.ts";
 import type { Appearance, Display, Group, Rank } from "./views.ts";
 import type { IndicatorMode } from "./analysis-view.ts";
 
-export const blocks = ["power","tariff","today","yesterday","month","year","history","devices","settlement"] as const;
+export const blocks = ["today","power","month","tariff","yesterday","year","history","devices","settlement"] as const;
 export const available = [...blocks,"monthForecast","yearForecast","budget","sources","background"] as const;
 export type Block = typeof available[number];
 export const sizes = (key:Block) => key==="history" ? [8,6,12] : ["power","tariff","sources"].includes(key)
@@ -13,6 +13,8 @@ export const sizes = (key:Block) => key==="history" ? [8,6,12] : ["power","tarif
 // their current row, using the same presets as the layout editor.
 export function homeLayout({summary,widths}:Pick<Preferences,"summary"|"widths">) {
   const spans=summary.map(b=>widths[b]??sizes(b)[0]);
+  if(summary.every((key,i)=>blocks[i]===key)&&summary.length===blocks.length&&!Object.keys(widths).length)
+    return {spans:[6,6,3,3,3,3,8,4,4],stacked:true};
   let stacked=false;
   for(let i=0;i<spans.length;){
     if(summary[i]==="history"&&summary[i+1]==="devices"&&summary[i+2]==="settlement"&&

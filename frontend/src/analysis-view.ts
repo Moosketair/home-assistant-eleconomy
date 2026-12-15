@@ -1,4 +1,5 @@
 import { css, html, nothing, svg } from "lit";
+import { subscriptionOnly } from "./finance-ux.ts";
 import { civil, civilLabel, clock, labelDate, labelOf, num, tr } from "./model.ts";
 import type { Context, Decimal, Row, Unit } from "./model.ts";
 import { definitions, precision } from "./views.ts";
@@ -69,15 +70,18 @@ export function calendarView(data:CalendarMonth,unit:Unit,l:string,day:string,se
     ${data.days.map(r=>{
       const state = (unit==="kWh"?r.kwh_status:r.status)??"unavailable";
       const value = get(r);
+      const fixed=unit==="€"&&subscriptionOnly(r,"total");
+      const shown=fixed?`${tr(l,"Abonnement seul","Subscription only")} · ${precision(value,unit,l)}`:precision(value,unit,l);
       const strength = complete(r) && value != null && maximum ? Math.round((num(value)??0)*70/maximum)+10 : 0;
       return html`<button class="energy-day" data-quality=${state} aria-pressed=${day===r.label}
-        aria-label=${`${labelDate(r.label,l)} · ${precision(value,unit,l)} · ${labelOf(state,l)}`}
+        aria-label=${`${labelDate(r.label,l)} · ${shown} · ${labelOf(state,l)}`}
         style=${`--strength:${strength}%`} ?disabled=${state==="future"} @click=${()=>select(r.label)}>
-        <strong>${Number(r.label.slice(-2))}</strong><small>${precision(value,unit,l)}</small>
+        <strong>${Number(r.label.slice(-2))}</strong><small>${fixed?tr(l,"Abon.","Sub."):precision(value,unit,l)}</small>
         <small aria-hidden="true">${state==="future"?"·":complete(r)?state==="estimated"?"≈":"":value!=null?"◐":"—"}</small></button>`;
     })}</div>
-    <p class="quiet">${tr(l,"Teinte plus forte = valeur plus haute dans ce mois · ≈ estimé · ◐ partiel · — manquant · · futur",
-      "Darker shade = higher value in this month · ≈ estimated · ◐ partial · — missing · · future")}</p>`;
+    <p class="quiet">${tr(l,"≈ estimé · ◐ partiel · — manquant · · futur",
+      "≈ estimated · ◐ partial · — missing · · future")}
+      ${unit==="€"&&data.days.some(r=>subscriptionOnly(r,"total"))?tr(l," · Abon. : abonnement seul"," · Sub.: subscription only"):nothing}</p>`;
 }
 
 export function deviceRows(rows:Record<string,Row>,c:Context,l:string) {

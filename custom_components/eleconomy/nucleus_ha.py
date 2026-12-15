@@ -17,12 +17,12 @@ from stat import S_ISREG
 from threading import Condition
 
 from .engine.evidence import catalog_from
-from .engine.finance import Finance, days, evidence_sums, known_spending
+from .engine.finance import Finance, days, evidence_sums, known_spending, period_consumption_status
 from .engine.model import HALF, HOUR, TEMPO_ZONE, Reading, Source, advance, bounds, day_at, instant
 from .engine.schema import CATALOG_DDL
 from .nucleus.proofs import Group, Series, View, cell, coverage, duration, group, local_views, overlaps, union, unpack
 from .nucleus.imports import Imports, recorder_report
-from .nucleus.store import Change, Store, dump
+from .nucleus.store import Change, Stale, Store, dump
 from .nucleus.valuation import Tariffs, value
 
 _READ_ROWS = ContextVar("eleconomy_read_rows", default=None)
@@ -98,6 +98,10 @@ def _asset(view):
     }
 
 
+class WriterBusy(Stale):
+    """A non-blocking handoff could not acquire the writer."""
+
+
 class HAStore(Store):
     """Five nucleus tables and the four existing catalogue-only metadata tables."""
 
@@ -122,18 +126,20 @@ class HAStore(Store):
         self._writer_next = self._writer_serving = 0
 
     @contextmanager
-    def _tx(self, write=False, *, before_commit=None, commit_guard=None):
+    def _tx(self, write=False, *, before_commit=None, commit_guard=None, wait=True):
         if not write:
-            with super()._tx(before_commit=before_commit, commit_guard=commit_guard) as db:
+            with super()._tx(before_commit=before_commit, commit_guard=commit_guard, wait=wait) as db:
                 yield db
             return
         order = self._writer_order
         with order:
+            if not wait and self._writer_next != self._writer_serving:
+                raise WriterBusy("History writer occupied during Recorder admission")
             turn = self._writer_next
             self._writer_next += 1
             order.wait_for(lambda: turn == self._writer_serving)
         try:
-            with super()._tx(True, before_commit=before_commit, commit_guard=commit_guard) as db:
+            with super()._tx(True, before_commit=before_commit, commit_guard=commit_guard, wait=wait) as db:
                 yield db
         finally:
             with order:
@@ -889,12 +895,16 @@ class HAFinance(Finance):
                 full = continuous and through == right
                 prefix = continuous and bool(rows[-1].get("open")) and left < through < right
                 out["period_support_complete"] = full
+                out["kwh_status"] = ("estimated" if "estimated_power" in out["qualities"] else "complete"
+                                     ) if full else "provisional" if prefix else "partial"
                 if (out["total"] is not None and (full or prefix)
                         and out["expected_days"] == out["subscription_complete_days"]
                         and all(r["_exact_energy"] for r in (*rows, *parts) if r["kwh"] is not None)):
                     out["status"] = "complete" if full else "provisional"
                     if prefix:
                         out.update(through=through, includes_today=True)
+        if "kwh_status" not in out:
+            out["kwh_status"] = period_consumption_status(rows)
         return out
 
     def day_row(self, db, catalog, scope, day, *, open_at=None, tariffs=None, packet=...):

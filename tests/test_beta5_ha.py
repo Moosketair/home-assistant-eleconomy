@@ -125,6 +125,76 @@ async def test_beta5_cut_rejects_repair_submission_that_started_before_reset(set
     assert (await opts.async_configure(fresh_id, {"history_range":"all"}))["type"] == "create_entry"
 
 
+async def test_repair_rechecks_selected_registry_identity_before_replacing_active_job(setup_ha, monkeypatch):
+    from custom_components.eleconomy.nucleus.imports import Imports
+
+    hass, _ = await setup_ha(recorder=True, history=True)
+    registry = er.async_get(hass)
+    main, device = [registry.async_get_or_create("sensor", "fixture", label).entity_id
+                    for label in ("continuing-meter", "invalidated-meter")]
+    for entity in (main, device):
+        hass.states.async_set(entity, "42", ENERGY)
+    entry = await complete(hass, await init(hass), {"energy": main, "equipment": [device]})
+    options = hass.config_entries.options
+
+    async def open_repair():
+        ident = (await options.async_init(entry.entry_id))["flow_id"]
+        form = await options.async_configure(ident, {"next_step_id": "history_only"})
+        assert form["step_id"] == "history_only"
+        return ident
+
+    started, resume = asyncio.Event(), asyncio.Event()
+    runtime_class = type(entry.runtime_data)
+    commit = runtime_class.commit_history
+
+    async def hold_initial_job(runtime, operation, *args):
+        result = await commit(runtime, operation, *args)
+        if not started.is_set() and getattr(getattr(operation, "func", operation), "__name__", "") == "plan":
+            started.set()
+            await asyncio.wait_for(resume.wait(), 10)
+        return result
+
+    monkeypatch.setattr(runtime_class, "commit_history", hold_initial_job)
+    initial = await options.async_configure(await open_repair(), {"history_range": "all", "history_sources": [main]})
+    assert initial["type"] == "create_entry"
+    await asyncio.wait_for(started.wait(), 5)
+    try:
+        runtime = entry.runtime_data
+        previous = dict(entry.options)
+        job = previous["history_request"]["id"]
+        jobs = Imports(runtime.store)
+        original = await hass.async_add_executor_job(jobs.status, job)
+        assert original["status"] == "active"
+        ident = await open_repair()
+        queued = asyncio.Event()
+
+        class ObservedLock(asyncio.Lock):
+            async def __aenter__(self):
+                if self.locked():
+                    queued.set()
+                return await super().__aenter__()
+
+        lock = runtime.recorder_replay_lock = ObservedLock()
+        replacement = day_at(runtime.now(), runtime.store.zone) - timedelta(days=5)
+        async with lock:
+            task = asyncio.create_task(options.async_configure(ident, {
+                "history_range": "all", "history_sources": [device], "history_identity": "replaced",
+                "history_identity_start": str(replacement),
+            }))
+            await asyncio.wait_for(queued.wait(), 5)
+            registry.async_remove(device)
+            await asyncio.sleep(0)
+        result = await task
+        assert result["type"] == "abort" and result["reason"] == "configuration_changed"
+        assert dict(entry.options) == previous
+        status = await hass.async_add_executor_job(jobs.status, job)
+        assert status["status"] == "active" and status["cursor"] == original["cursor"]
+    finally:
+        resume.set()
+    await asyncio.wait_for(runtime.history_task, 8)
+    assert (await hass.async_add_executor_job(jobs.status, job))["status"] == "success"
+
+
 async def test_beta5_factory_tombstone_resumes_native_removal_after_cold_start(setup_ha):
     from custom_components.eleconomy.gateway_secrets import load_gateway, store_gateway
 

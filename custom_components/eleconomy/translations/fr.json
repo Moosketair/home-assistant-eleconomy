@@ -30,7 +30,7 @@
     "step": {
       "user": {
         "title": "Mode de collecte",
-        "description": "**Local** utilise les capteurs de Home Assistant, sans Internet. **Enedis** récupère les données d’une passerelle, sans capteur local obligatoire. **Hybride** combine vos capteurs en direct et les données Enedis disponibles. Ces deux derniers modes sont expérimentaux.",
+        "description": "Passerelle Enedis : Europe/Paris. Avec les capteurs, utilisez le même compteur.",
         "data": {
           "mode": "Mode de collecte"
         }
@@ -44,7 +44,7 @@
       },
       "tariffs": {
         "title": "Sources tarifaires facultatives",
-        "description": "Un capteur peut indiquer le tarif actif (TIC : LTARF ou PTEC). EAST mesure le soutirage total, pas une catégorie. Les numéros EASF ne disent pas quel tarif ils mesurent. Vérifiez le registre sur le compteur ou la facture avant de l’associer.\n\nIndices EASF repérés par leur nom : {easf}. Sans horaires, certaines prévisions tarifaires sont limitées.",
+        "description": "EAST : total, pas un tarif. Vérifiez le tarif de chaque index sur le compteur ou la facture.\n\nIndex EASF repérés par leur nom : {easf}.",
         "data": {
           "period": "Tarif actuellement actif",
           "base": "Compteur d’énergie : Base",
@@ -215,7 +215,7 @@
       },
       "general": {
         "title": "Sources de mesure · Compteur général",
-        "description": "**Électricité achetée au réseau** : celle que mesure le compteur électrique (Linky, par exemple). C’est le choix conseillé pour suivre les factures. **Consommation totale du logement** : elle inclut l’électricité produite et consommée sur place. Choisissez de préférence un compteur cumulé (kWh). À défaut, une puissance active (W) permet d’estimer l’énergie. Si vous choisissez les deux, ils doivent mesurer le même périmètre.",
+        "description": "Facture : achat au réseau. Logement : autoconsommation incluse. Préférez un compteur cumulé (kWh), sinon une puissance active (W/kW, pas VA).",
         "data": {
           "scope": "Électricité mesurée",
           "energy": "Compteur de consommation générale (kWh)",
@@ -223,12 +223,12 @@
           "confirm": "Je confirme que ces capteurs mesurent la consommation indiquée et ne dépendent pas d’Eleconomy."
         },
         "data_description": {
-          "confirm": "Confirmez que les capteurs mesurent bien le périmètre choisi. La puissance en VA ne convient pas."
+          "confirm": "Les deux capteurs doivent mesurer le même périmètre."
         }
       },
       "general_suggested": {
         "title": "Sources de mesure · Compteur général",
-        "description": "**Électricité achetée au réseau** : celle que mesure le compteur électrique (Linky, par exemple). C’est le choix conseillé pour suivre les factures. **Consommation totale du logement** : elle inclut l’électricité produite et consommée sur place. Choisissez de préférence un compteur cumulé (kWh). À défaut, une puissance active (W) permet d’estimer l’énergie. Si vous choisissez les deux, ils doivent mesurer le même périmètre.\n\n- **Index cumulés** : {suggested_energy_fr}\n- **Puissance active** : {suggested_power_fr}\n\nCes candidats sont compatibles avec la fonction indiquée, mais leur périmètre reste à vérifier.\n\n<!-- {suggested_energy_en} {suggested_power_en} -->",
+        "description": "Facture : achat au réseau. Logement : autoconsommation incluse. Préférez un compteur cumulé (kWh), sinon une puissance active (W/kW, pas VA).\n\nSuggestions, périmètre à vérifier :\n- **Compteurs cumulés** : {suggested_energy_fr}\n- **Puissance active** : {suggested_power_fr}\n\n<!-- {suggested_energy_en} {suggested_power_en} -->",
         "data": {
           "scope": "Électricité mesurée",
           "energy": "Compteur de consommation générale (kWh)",
@@ -236,12 +236,12 @@
           "confirm": "Je confirme que ces capteurs mesurent la consommation indiquée et ne dépendent pas d’Eleconomy."
         },
         "data_description": {
-          "confirm": "Confirmez que les capteurs mesurent bien le périmètre choisi. La puissance en VA ne convient pas."
+          "confirm": "Les deux capteurs doivent mesurer le même périmètre."
         }
       },
       "equipment": {
         "title": "Sources de mesure · Équipements (facultatif)",
-        "description": "Énergie : **{detected}** détectés, **{compatible}** sélectionnables. Cochez les équipements voulus ou ajoutez leurs capteurs manuellement. Les actions « tout » s’appliquent en validant cette page.",
+        "description": "Énergie : **{compatible}** choix sur **{detected}** appareils détectés. Vous pouvez passer.",
         "data": {
           "back_to_meter": "Revenir à l’étape précédente (sans valider cette page)",
           "from_energy": "Équipements déjà configurés dans Énergie",
@@ -252,14 +252,14 @@
       },
       "contract": {
         "title": "Tarifs et contrat · Type de tarif",
-        "description": "Choisissez le régime de votre contrat. Les prix peuvent être ajoutés plus tard.",
+        "description": "Voir l’option tarifaire sur votre facture.",
         "data": {
           "regime": "Régime tarifaire"
         }
       },
       "period_states": {
         "title": "Associer les états aux tarifs",
-        "description": "**{period}** — état actuel : **{observed}**. Autres suggestions issues de l’historique récent : **{recorded}**. Vérifiez les états exacts avant de valider, un par ligne. Exemple : `HC..` dans Heures creuses. Ne devinez pas la signification d’un nombre (NTARF).",
+        "description": "**{period}** : {observed}. États récents : {recorded}.\n\nUn état exact par ligne. Vérifiez la signification des codes numériques.",
         "data": {
           "state_base": "État : Base",
           "state_hp": "État : Heures pleines",
@@ -276,7 +276,7 @@
       },
       "initial_prices_base": {
         "title": "Tarifs et abonnement : Tarif unique — Base",
-        "description": "Tout est facultatif. La facture indique les prix TTC et les dates de consommation facturée ; l’échéancier indique les prélèvements. Sans prix, le coût reste inconnu.",
+        "description": "Vous pouvez continuer en kWh : sans prix, les dépenses restent inconnues.",
         "data": {
           "effective": "Date d’effet",
           "supplier": "Fournisseur",
@@ -292,7 +292,7 @@
       },
       "initial_prices_hphc": {
         "title": "Tarifs et abonnement : Heures pleines / heures creuses",
-        "description": "Tout est facultatif. La facture indique les prix TTC et les dates de consommation facturée ; l’échéancier indique les prélèvements. Sans prix, le coût reste inconnu.",
+        "description": "Vous pouvez continuer en kWh : sans prix, les dépenses restent inconnues.",
         "data": {
           "effective": "Date d’effet",
           "supplier": "Fournisseur",
@@ -309,7 +309,7 @@
       },
       "initial_prices_tempo": {
         "title": "Tarifs et abonnement : Tempo",
-        "description": "Tout est facultatif. La facture indique les prix TTC et les dates de consommation facturée ; l’échéancier indique les prélèvements. Sans prix, le coût reste inconnu.",
+        "description": "Vous pouvez continuer en kWh : sans prix, les dépenses restent inconnues.",
         "data": {
           "effective": "Date d’effet",
           "supplier": "Fournisseur",
@@ -330,7 +330,7 @@
       },
       "extras": {
         "title": "Informations complémentaires",
-        "description": "Tout est facultatif. Les capteurs de comparaison couvrent le même périmètre que le compteur général, sans s’ajouter à son total.\n\n- **Température extérieure** : {outdoor}\n- **Comparaisons** : {comparisons_suggested}",
+        "description": "Facultatif. Comparaisons : même périmètre, sans addition.\n\n- **Météo** : {outdoor}\n- **Comparaisons** : {comparisons_suggested}",
         "data": {
           "temperature": "Température extérieure",
           "comparisons": "Autres mesures pour comparaison",
@@ -339,91 +339,91 @@
       },
       "review_local_grid_import_base": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_local_grid_import_hphc": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_local_grid_import_tempo": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_local_site_load_base": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_local_site_load_hphc": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_local_site_load_tempo": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_enedis_grid_import_base": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_enedis_grid_import_hphc": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_enedis_grid_import_tempo": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_hybrid_grid_import_base": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_hybrid_grid_import_hphc": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "review_hybrid_grid_import_tempo": {
         "title": "Récapitulatif",
-        "description": "{summary_fr}\n\nChoisissez une section pour la corriger, ou « Créer l’intégration », puis validez. Cette dernière validation crée l’intégration et lance les opérations demandées.\n\n<!-- {summary_en} -->",
+        "description": "{summary_fr}\n\nModifiez une section ou créez l’intégration pour lancer les opérations choisies.\n\n<!-- {summary_en} -->",
         "data": {
           "next": "Continuer ou modifier"
         }
       },
       "connection": {
         "title": "Passerelle Enedis (expérimentale)",
-        "description": "Suivez les instructions de [MyElectricalData V2]({med}) ou de [Conso API]({conso}) pour autoriser l’accès. Aucun appel n’est effectué ici. La connexion sera vérifiée après création. Pour un fichier ponctuel, utilisez l’import dans Historique, même en mode Local.",
+        "description": "Autorisez l’accès sur [MyElectricalData V2]({med}) ou [Conso API]({conso}). Connexion vérifiée après création.",
         "data": {
           "gateway": "Passerelle",
           "meter": "Compteur (PRM de 14 chiffres)",
@@ -434,21 +434,21 @@
       },
       "period_confirm": {
         "title": "Confirmer les correspondances",
-        "description": "**{period}** — état actuel : {observed}. Les correspondances ci-dessous sont celles reconnues. Les tirets ne sont pas des états.\n\n- Heures pleines: {map_hp}\n- Heures creuses: {map_hc}\n- Bleu HP: {map_blue_hp}\n- Bleu HC: {map_blue_hc}\n- Blanc HP: {map_white_hp}\n- Blanc HC: {map_white_hc}\n- Rouge HP: {map_red_hp}\n- Rouge HC: {map_red_hc}",
+        "description": "**{period}** : {observed}. Vérifiez les correspondances proposées.\n\n- Heures pleines: {map_hp}\n- Heures creuses: {map_hc}\n- Bleu HP: {map_blue_hp}\n- Bleu HC: {map_blue_hc}\n- Blanc HP: {map_white_hp}\n- Blanc HC: {map_white_hc}\n- Rouge HP: {map_red_hp}\n- Rouge HC: {map_red_hc}",
         "data": {
           "mapping_action": "Correspondances proposées"
         }
       },
       "calendar_kind": {
         "title": "Calendrier des heures creuses",
-        "description": "Recopiez les horaires de votre contrat. Pour les deux saisons, chaque période se termine au début de la suivante.",
+        "description": "Reprenez les horaires de votre contrat.",
         "data": {
           "calendar_kind": "Type de calendrier"
         }
       },
       "offpeak_daily": {
         "title": "Plages quotidiennes",
-        "description": "Ajoutez une ligne par plage, même si elle traverse minuit. Le total nominal par période apparaît dans le récapitulatif.\n\nLa référence HP/HC résidentielle française est de 8 h par jour. Il s’agit d’une durée nominale, pas du temps écoulé les jours de changement d’heure. Validez pour calculer le total. **Durée nominale par période : {nominal}.**",
+        "description": "Une ligne par plage, même à cheval sur minuit. Référence : 8 h nominales par jour.\n\n**Durée nominale par période : {nominal}.**",
         "data": {
           "hc": "Plages d’heures creuses",
           "confirm_unusual": "Je confirme que cette durée inhabituelle correspond à mon contrat",
@@ -457,7 +457,7 @@
       },
       "offpeak_summer_winter": {
         "title": "Plages d’été et d’hiver",
-        "description": "Le 1er avril et le 1er novembre sont des propositions Enedis, modifiables selon votre contrat. Seuls le mois et le jour sont utilisés. Ajoutez une ligne par plage, même si elle traverse minuit. Le total nominal par période apparaît dans le récapitulatif. Ne saisissez une heure de bascule que si vous la connaissez. Sans heure confirmée, les plages en désaccord le jour de la bascule restent indéterminées, sauf observation tarifaire exploitable.\n\nLa référence HP/HC résidentielle française est de 8 h par jour. Il s’agit d’une durée nominale, pas du temps écoulé les jours de changement d’heure. Validez pour calculer le total. **Durée nominale par période : {nominal}.**",
+        "description": "Dates proposées, modifiables selon votre contrat (jour et mois). Une ligne par plage, même à cheval sur minuit. Sans heure de bascule confirmée, les plages divergentes restent indéterminées sans relevé tarifaire.\n\n**Durée nominale par période : {nominal}** (référence : 8 h/j).",
         "data": {
           "summer": "Début de l’été",
           "summer_hours": "Plages d’été",
@@ -470,7 +470,7 @@
       },
       "offpeak_custom": {
         "title": "Périodes personnalisées",
-        "description": "Ajoutez une ligne par plage, même si elle traverse minuit. Le total nominal par période apparaît dans le récapitulatif. Ne saisissez une heure de bascule que si vous la connaissez. Sans heure confirmée, les plages en désaccord le jour de la bascule restent indéterminées, sauf observation tarifaire exploitable.\n\nLa référence HP/HC résidentielle française est de 8 h par jour. Il s’agit d’une durée nominale, pas du temps écoulé les jours de changement d’heure. Validez pour calculer le total. **Durée nominale par période : {nominal}.**",
+        "description": "Une ligne par plage, même à cheval sur minuit. Sans heure de bascule confirmée, les plages divergentes restent indéterminées sans relevé tarifaire.\n\n**Durée nominale par période : {nominal}** (référence : 8 h/j).",
         "data": {
           "seasons": "Périodes et plages",
           "season_transition": "Heure locale de bascule (facultative)",
@@ -480,7 +480,7 @@
       },
       "history": {
         "title": "Récupérer l’historique Home Assistant",
-        "description": "Dernière statistique détectée par source : **{available}**. Non détectées ou incompatibles : **{unavailable}**. La première mesure et la continuité ne sont pas établies. La période réellement importable dépend aussi de l’identité du capteur.",
+        "description": "Facultatif. Dernière statistique détectée : **{available}**. Non confirmées : **{unavailable}**. Couverture non garantie.",
         "data": {
           "history_range": "Étendue à importer",
           "history_start": "Date personnalisée"
@@ -864,9 +864,9 @@
   "selector": {
     "mode": {
       "options": {
-        "local": "Local",
+        "local": "Capteurs Home Assistant (local)",
         "enedis": "Enedis (expérimental)",
-        "hybrid": "Hybride (expérimental)"
+        "hybrid": "Capteurs et Enedis (expérimental)"
       }
     },
     "gateway": {

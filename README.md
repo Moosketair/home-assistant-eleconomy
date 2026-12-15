@@ -6,7 +6,7 @@
 
 Suivez votre consommation d’électricité, vos dépenses TTC et votre budget dans Home Assistant. Eleconomy propose six pages, des entités facultatives et des cartes Lovelace, en français et en anglais.
 
-> **`0.1.0-beta.7` est une préversion.** Utilisez Marketplace et sauvegardez Home Assistant avant la mise à jour. Enedis et Hybride restent expérimentaux.
+> **`0.1.0-beta.8` est une préversion.** Utilisez Marketplace (le successeur de HACS sur ces versions de Home Assistant) et sauvegardez avant la mise à jour. Enedis et Hybride restent expérimentaux.
 
 - **Consommation** : historique et comparaisons, calendrier, analyse par équipement ou groupe et estimation de la consommation de fond.
 - **Dépenses** : Base, heures pleines/heures creuses et Tempo, avec la part fixe connue incluse dans les dépenses générales. Consultez le budget, la régularisation indicative et la mensualité conseillée. Eleconomy ne certifie pas les factures.
@@ -20,8 +20,8 @@ Suivez votre consommation d’électricité, vos dépenses TTC et votre budget d
 
 ## Installation
 
-Dans **Paramètres → Marketplace → Ajouter depuis un lien**, ajoutez `https://github.com/Moosketair/home-assistant-eleconomy` comme intégration. Si le dépôt est déjà présent, ouvrez sa fiche. Activez les préversions, sélectionnez **`0.1.0-beta.7`**, puis redémarrez Home Assistant après l’installation. Sur une installation neuve, ajoutez **Eleconomy** dans **Appareils et services** et choisissez **Local**. En mise à jour, conservez l’entrée existante.
+Dans **Paramètres → Marketplace → Ajouter depuis un lien**, ajoutez `https://github.com/Moosketair/home-assistant-eleconomy` comme intégration. Si le dépôt est déjà présent, ouvrez sa fiche. Activez les préversions, sélectionnez **`0.1.0-beta.8`**, puis redémarrez Home Assistant après l’installation. Sur une installation neuve, ajoutez **Eleconomy** dans **Appareils et services** et choisissez **Local**. En mise à jour, conservez l’entrée existante.
 
-[Guide utilisateur](docs/UTILISATION.md) · [Entités et cartes Lovelace](docs/ENTITES-ET-CARTES.md) · [Sauvegarde et restauration](docs/SAUVEGARDE.md) · [Notes beta.7](docs/releases/0.1.0-beta.7.md)
+[Guide utilisateur](docs/UTILISATION.md) · [Entités et cartes Lovelace](docs/ENTITES-ET-CARTES.md) · [Sauvegarde et restauration](docs/SAUVEGARDE.md) · [Notes beta.8](docs/releases/0.1.0-beta.8.md)
 
 [Développement](docs/DEVELOPMENT.md) · [Licence MIT](LICENSE) · [Visuels élaborés à partir de références générées avec ChatGPT et notices tierces](THIRD-PARTY-NOTICES.md)

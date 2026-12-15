@@ -30,7 +30,7 @@
     "step": {
       "user": {
         "title": "Collection mode",
-        "description": "**Local** uses your Home Assistant sensors without Internet access. **Enedis** reads from a gateway and does not require a local meter. **Hybrid** combines live local sensors with available Enedis data. The last two modes are experimental.",
+        "description": "Enedis gateway: Europe/Paris. When combining sources, use the same meter.",
         "data": {
           "mode": "Collection mode"
         }
@@ -44,7 +44,7 @@
       },
       "tariffs": {
         "title": "Optional tariff sources",
-        "description": "A sensor can report the active tariff (TIC: LTARF or PTEC). EAST measures total grid import, not a category. EASF numbers do not identify their tariff. Check the meter register or your bill before assigning it.\n\nPotential EASF indexes based on names: {easf}. Without a schedule, some tariff forecasts are limited.",
+        "description": "EAST is the total, not a rate. Check each index’s rate on the meter or bill.\n\nEASF indexes identified by name: {easf}.",
         "data": {
           "period": "Currently active tariff",
           "base": "Energy meter: Base",
@@ -215,7 +215,7 @@
       },
       "general": {
         "title": "Measurement sources · Main meter",
-        "description": "**Electricity bought from the grid** is what your utility meter measures, and is recommended for bill tracking. **Total household consumption** includes electricity generated and used at home. A cumulative meter (kWh) is preferred. If none is available, active power (W) can estimate energy use. If you choose both, they must cover the same scope.",
+        "description": "Bills: grid purchases. Household total: includes self-consumption. Prefer a cumulative meter (kWh), otherwise active power (W/kW, not VA).",
         "data": {
           "scope": "Electricity measured",
           "energy": "Main consumption meter (kWh)",
@@ -223,12 +223,12 @@
           "confirm": "I confirm these sensors measure the stated consumption and do not depend on Eleconomy."
         },
         "data_description": {
-          "confirm": "Confirm that the meters measure the selected scope. Apparent power in VA is not suitable."
+          "confirm": "Both sensors must cover the same scope."
         }
       },
       "general_suggested": {
         "title": "Measurement sources · Main meter",
-        "description": "**Electricity bought from the grid** is what your utility meter measures, and is recommended for bill tracking. **Total household consumption** includes electricity generated and used at home. A cumulative meter (kWh) is preferred. If none is available, active power (W) can estimate energy use. If you choose both, they must cover the same scope.\n\n- **Cumulative indexes**: {suggested_energy_en}\n- **Active power**: {suggested_power_en}\n\nThese candidates match the listed function, but their measurement scope still needs confirmation.\n\n<!-- {suggested_energy_fr} {suggested_power_fr} -->",
+        "description": "Bills: grid purchases. Household total: includes self-consumption. Prefer a cumulative meter (kWh), otherwise active power (W/kW, not VA).\n\nSuggestions (check scope):\n- **Cumulative meters**: {suggested_energy_en}\n- **Active power**: {suggested_power_en}\n\n<!-- {suggested_energy_fr} {suggested_power_fr} -->",
         "data": {
           "scope": "Electricity measured",
           "energy": "Main consumption meter (kWh)",
@@ -236,12 +236,12 @@
           "confirm": "I confirm these sensors measure the stated consumption and do not depend on Eleconomy."
         },
         "data_description": {
-          "confirm": "Confirm that the meters measure the selected scope. Apparent power in VA is not suitable."
+          "confirm": "Both sensors must cover the same scope."
         }
       },
       "equipment": {
         "title": "Measurement sources · Equipment (optional)",
-        "description": "Energy: **{detected}** detected, **{compatible}** selectable. Check the devices you want or add their sensors manually. Select-all and clear-all apply when you submit this page.",
+        "description": "Energy: **{compatible}** choices from **{detected}** detected devices. You can skip this.",
         "data": {
           "back_to_meter": "Go to the previous step (without saving this page)",
           "from_energy": "Equipment already set up in Energy",
@@ -252,14 +252,14 @@
       },
       "contract": {
         "title": "Rates and contract · Tariff type",
-        "description": "Choose your contract's rate plan. You can add prices later.",
+        "description": "Check the rate plan on your bill.",
         "data": {
           "regime": "Rate plan"
         }
       },
       "period_states": {
         "title": "Match states to rates",
-        "description": "**{period}** — current state: **{observed}**. Other suggestions from recent history: **{recorded}**. Review the exact states before saving, one per line. Example: `HC..` under off-peak. Do not guess what a number means (NTARF).",
+        "description": "**{period}**: {observed}. Recent states: {recorded}.\n\nOne exact state per line. Verify what any numeric codes mean.",
         "data": {
           "state_base": "State: Base",
           "state_hp": "State: Peak",
@@ -276,7 +276,7 @@
       },
       "initial_prices_base": {
         "title": "Rates and subscription: Single rate — Base",
-        "description": "All fields are optional. Your bill gives the tax-inclusive rates and billed consumption dates; your payment schedule gives the debits. Missing prices leave costs unknown.",
+        "description": "You can continue in kWh. Without prices, costs remain unknown.",
         "data": {
           "effective": "Effective date",
           "supplier": "Supplier",
@@ -292,7 +292,7 @@
       },
       "initial_prices_hphc": {
         "title": "Rates and subscription: Peak / off-peak",
-        "description": "All fields are optional. Your bill gives the tax-inclusive rates and billed consumption dates; your payment schedule gives the debits. Missing prices leave costs unknown.",
+        "description": "You can continue in kWh. Without prices, costs remain unknown.",
         "data": {
           "effective": "Effective date",
           "supplier": "Supplier",
@@ -309,7 +309,7 @@
       },
       "initial_prices_tempo": {
         "title": "Rates and subscription: Tempo",
-        "description": "All fields are optional. Your bill gives the tax-inclusive rates and billed consumption dates; your payment schedule gives the debits. Missing prices leave costs unknown.",
+        "description": "You can continue in kWh. Without prices, costs remain unknown.",
         "data": {
           "effective": "Effective date",
           "supplier": "Supplier",
@@ -330,7 +330,7 @@
       },
       "extras": {
         "title": "Additional information",
-        "description": "Everything is optional. Comparison meters cover the same scope as the main meter without adding to its total.\n\n- **Outdoor temperature**: {outdoor}\n- **Comparisons**: {comparisons_suggested}",
+        "description": "Optional. Comparison meters cover the same scope and are not added.\n\n- **Weather**: {outdoor}\n- **Comparisons**: {comparisons_suggested}",
         "data": {
           "temperature": "Outdoor temperature",
           "comparisons": "Other measurements for comparison",
@@ -339,91 +339,91 @@
       },
       "review_local_grid_import_base": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_local_grid_import_hphc": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_local_grid_import_tempo": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_local_site_load_base": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_local_site_load_hphc": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_local_site_load_tempo": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_enedis_grid_import_base": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_enedis_grid_import_hphc": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_enedis_grid_import_tempo": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_hybrid_grid_import_base": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_hybrid_grid_import_hphc": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "review_hybrid_grid_import_tempo": {
         "title": "Review setup",
-        "description": "{summary_en}\n\nChoose a section to edit, or choose “Create integration” and submit. The final submission creates the integration and starts the requested operations.\n\n<!-- {summary_fr} -->",
+        "description": "{summary_en}\n\nEdit a section or create the integration to start the selected operations.\n\n<!-- {summary_fr} -->",
         "data": {
           "next": "Continue or change"
         }
       },
       "connection": {
         "title": "Enedis gateway (experimental)",
-        "description": "Grant consent using [MyElectricalData V2]({med}) or [Conso API]({conso}). No network request happens here. The connection is checked after creation. For a one-time file, use History import, including in Local mode.",
+        "description": "Grant access via [MyElectricalData V2]({med}) or [Conso API]({conso}). Connection checked after creation.",
         "data": {
           "gateway": "Gateway",
           "meter": "14-digit meter (PRM)",
@@ -434,21 +434,21 @@
       },
       "period_confirm": {
         "title": "Confirm tariff mapping",
-        "description": "**{period}** — current state: {observed}. These are the recognized matches. Dashes are not states.\n\n- Peak: {map_hp}\n- Off-peak: {map_hc}\n- Blue peak: {map_blue_hp}\n- Blue off-peak: {map_blue_hc}\n- White peak: {map_white_hp}\n- White off-peak: {map_white_hc}\n- Red peak: {map_red_hp}\n- Red off-peak: {map_red_hc}",
+        "description": "**{period}**: {observed}. Check the suggested matches.\n\n- Peak: {map_hp}\n- Off-peak: {map_hc}\n- Blue peak: {map_blue_hp}\n- Blue off-peak: {map_blue_hc}\n- White peak: {map_white_hp}\n- White off-peak: {map_white_hc}\n- Red peak: {map_red_hp}\n- Red off-peak: {map_red_hc}",
         "data": {
           "mapping_action": "Suggested mapping"
         }
       },
       "calendar_kind": {
         "title": "Off-peak calendar",
-        "description": "Use your contract's actual hours. With two seasons, each period ends when the next begins.",
+        "description": "Use the hours in your contract.",
         "data": {
           "calendar_kind": "Schedule type"
         }
       },
       "offpeak_daily": {
         "title": "Daily windows",
-        "description": "Add one row per window, including windows that cross midnight. The review shows each period's nominal daily total.\n\nThe French residential peak/off-peak reference is 8 hours per day. This is nominal, not elapsed time on clock-change days. Submit to calculate the total. **Nominal duration by period: {nominal}.**",
+        "description": "One row per window, even across midnight. Reference: 8 nominal hours per day.\n\n**Nominal duration by period: {nominal}.**",
         "data": {
           "hc": "Off-peak windows",
           "confirm_unusual": "I confirm this unusual duration matches my contract",
@@ -457,7 +457,7 @@
       },
       "offpeak_summer_winter": {
         "title": "Summer and winter windows",
-        "description": "April 1 and November 1 are editable Enedis suggestions. Only the month and day are used. Add one row per window, including windows that cross midnight. The review shows each period's nominal daily total. Only enter a switch time if you know it. Without a confirmed time, conflicting windows on a switch day remain unknown unless supported by a usable tariff observation.\n\nThe French residential peak/off-peak reference is 8 hours per day. This is nominal, not elapsed time on clock-change days. Submit to calculate the total. **Nominal duration by period: {nominal}.**",
+        "description": "Adjust suggested dates to your contract (month and day). One row per window, even across midnight. Without a confirmed switch time, conflicting windows are unknown unless backed by a tariff reading.\n\n**Nominal duration by period: {nominal}** (reference: 8 h/day).",
         "data": {
           "summer": "Summer starts",
           "summer_hours": "Summer windows",
@@ -470,7 +470,7 @@
       },
       "offpeak_custom": {
         "title": "Custom periods",
-        "description": "Add one row per window, including windows that cross midnight. The review shows each period's nominal daily total. Only enter a switch time if you know it. Without a confirmed time, conflicting windows on a switch day remain unknown unless supported by a usable tariff observation.\n\nThe French residential peak/off-peak reference is 8 hours per day. This is nominal, not elapsed time on clock-change days. Submit to calculate the total. **Nominal duration by period: {nominal}.**",
+        "description": "One row per window, even across midnight. Without a confirmed switch time, conflicting windows are unknown unless backed by a tariff reading.\n\n**Nominal duration by period: {nominal}** (reference: 8 h/day).",
         "data": {
           "seasons": "Periods and windows",
           "season_transition": "Local switch time (optional)",
@@ -480,7 +480,7 @@
       },
       "history": {
         "title": "Recover Home Assistant history",
-        "description": "Latest statistic detected per source: **{available}**. Not detected or incompatible: **{unavailable}**. The first measurement and continuity are not established. The eligible import period also depends on sensor identity.",
+        "description": "Optional. Latest detected statistic: **{available}**. Unconfirmed: **{unavailable}**. Coverage is not guaranteed.",
         "data": {
           "history_range": "Range to import",
           "history_start": "Custom start date"
@@ -864,9 +864,9 @@
   "selector": {
     "mode": {
       "options": {
-        "local": "Local",
+        "local": "Home Assistant sensors (local)",
         "enedis": "Enedis (experimental)",
-        "hybrid": "Hybrid (experimental)"
+        "hybrid": "Sensors and Enedis (experimental)"
       }
     },
     "gateway": {

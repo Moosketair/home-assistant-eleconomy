@@ -185,8 +185,10 @@ class Store:
             db.close()
 
     @contextmanager
-    def _tx(self, write=False, *, before_commit=None, commit_guard=None):
+    def _tx(self, write=False, *, before_commit=None, commit_guard=None, wait=True):
         with self._connection() as db:
+            if not wait:
+                db.execute("PRAGMA busy_timeout=0")
             t = perf_counter()
             db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
             acquired = perf_counter()

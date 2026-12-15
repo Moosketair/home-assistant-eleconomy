@@ -42,6 +42,13 @@ try {
     assert.match(await selected.getAttribute("aria-label"),/23 nov.*Sans donnée/);
     await panel.locator(".origin-grid + p + h3").waitFor();
     await p.screenshot({path:resolve(captures,"alerte-mois-precedent.png"),animations:"disabled"});
+    const recover=panel.locator('.origins a[href*="task=history"]');
+    await recover.click();
+    const wizard=panel.locator("eleconomy-options dialog");
+    await wizard.waitFor();
+    assert.deepEqual(await wizard.locator('input[type=date]').evaluateAll(inputs=>inputs.map(i=>i.value)),["2026-11-23","2026-11-23"],await wizard.innerText());
+    await p.screenshot({path:resolve(captures,"relecture-ciblee.png"),animations:"disabled"});
+    await wizard.getByRole("button",{name:"Annuler"}).click();
     await p.goto(`${url}/eleconomy/historique`);
     await panel.locator("eleconomy-bars").first().waitFor();
     await p.screenshot({path:resolve(captures,"r1-historique-sans-tarifs.png"),animations:"disabled"});
@@ -53,13 +60,13 @@ try {
       await panel.getByRole("button",{name:"Appliquer",exact:true}).click();
       await panel.locator(`eleconomy-bars [data-label="${start}"]:first-child`).waitFor();
     };
-    await range("2026-12-02","2026-12-05");
+    await range("2026-12-02","2026-12-04");
     const checks=panel.locator(".metric h3 .tip.check");
     assert.equal(await checks.count(),2);
     await checks.first().focus();
     await checks.first().getByRole("tooltip").waitFor();
     await p.screenshot({path:resolve(captures,"provenance-enedis.png")});
-    await range("2026-12-01","2026-12-05");
+    await range("2026-12-01","2026-12-04");
     assert.equal(await checks.count(),0);
     await p.screenshot({path:resolve(captures,"provenance-mixte.png")});
     // Isolate the installed chart at mobile width with a sub-milli-kWh series.
@@ -77,6 +84,50 @@ try {
     });
     assert.deepEqual(axis,{labels:["0,0002 kWh","0,0001 kWh","0 kWh"],overflow:0});
     await p.locator("body > eleconomy-bars").screenshot({path:resolve(captures,"graduations-320.png")});
+    // Let Core accept the write, then control response delivery across remounts.
+    for(const mode of ["after","before","lost"]){
+      await p.goto(`${url}/eleconomy/configuration?task=history&day=2026-11-23&last=2026-11-23`);
+      await wizard.getByRole("button",{name:"Vérifier sans envoyer"}).click();
+      let writes=0;
+      const path="**/config/config_entries/options/flow/*";
+      const intercept=async route=>{
+        if(route.request().method()!=="POST")return route.continue();
+        writes++;
+        const response=await route.fetch();
+        assert.equal((await response.json()).type,"create_entry");
+        if(mode!=="after")await remount();
+        if(mode==="lost")return route.abort();
+        await route.fulfill({response});
+      };
+      const remount=()=>panel.locator("eleconomy-options").evaluate(old=>{
+        const fresh=document.createElement("eleconomy-options");
+        Object.assign(fresh,{hass:old.hass,context:old.context,task:"history",openHistory:true,historyRange:old.historyRange});
+        old.replaceWith(fresh);
+      });
+      await p.route(path,intercept);
+      await wizard.getByRole("button",{name:"Relire ces jours"}).click();
+      const message=panel.getByText(mode==="lost"?/Accusé de réception indisponible/:/Demande de récupération acceptée/);
+      await message.first().waitFor({state:"attached"});
+      if(mode!=="before"){
+        const time=await panel.locator("eleconomy-options").evaluate(old=>{
+          const anchor=document.createComment("options suspended");
+          const fresh=document.createElement("eleconomy-options");
+          Object.assign(fresh,{hass:old.hass,context:old.context,task:"history",openHistory:true,historyRange:old.historyRange});
+          old.replaceWith(anchor);
+          window.restoreOptions=()=>anchor.replaceWith(fresh);
+          return Date.now();
+        });
+        await p.clock.setFixedTime(new Date(time+90000));
+        await p.evaluate(()=>window.restoreOptions());
+      }
+      await message.first().waitFor();
+      await panel.getByRole("link",{name:"Voir l’avancement ou le bilan"}).first().waitFor();
+      await panel.getByRole("button",{name:"Fermer l’avis"}).click();
+      await message.first().waitFor({state:"detached"});
+      assert.equal(await wizard.isVisible(),false);
+      assert.equal(writes,1);
+      await p.unroute(path,intercept);
+    }
   } else if(fixture.startsWith("season-")) {
     await p.goto(`${url}/eleconomy/contrat`);
     const panel=p.locator("eleconomy-panel");
@@ -131,11 +182,11 @@ try {
     ]) {
       const card=cards.nth(i);
       await card.getByText(/Dépenses calculables/).waitFor();
-      await card.locator("p.quiet").filter({hasText:/Partiel/}).first().waitFor();
+      await card.locator("p.quiet").filter({hasText:/Partiel/i}).first().waitFor();
       assert.match(await card.locator(".amount").innerText(),/2,26\s*€/);
       await card.getByText("Inclut des estimations par intégration de puissance",{exact:true}).waitFor();
       assert.equal(await card.locator("eleconomy-bars").count(),0);
-      if(i===0) await card.getByText(/Partiel.*Relevés jusqu’à/).waitFor();
+      if(i===0) await card.getByText(/Partiel.*Relevés jusqu’à/is).waitFor();
       else assert.equal(await card.getByText(/Relevés jusqu’à/).count(),0);
       assert.equal(await card.getByText(/^Total TTC (provisoire|estimé)$/).count(),0);
       await card.screenshot({path:resolve(captures,file),animations:"disabled"});
@@ -157,7 +208,7 @@ try {
     assert.match(await panel.locator(".slot.power").textContent(),/Aucune puissance active fraîche/);
     assert.equal(await panel.locator("eleconomy-curve .line").count(),0);
     await panel.locator(".slot.today .amount").waitFor();
-    assert.match(await panel.locator(".slot.today .quiet").first().textContent(),/Partiel/);
+    assert.match(await panel.locator(".slot.today .quiet").first().textContent(),/Partiel/i);
     const n=new Date(Date.UTC(new Date().getUTCFullYear(),new Date().getUTCMonth()+1,0)).getUTCDate();
     assert.match(await panel.locator(".slot.today .amount").textContent(),
       new RegExp((.597+18.6/n).toFixed(2).replace(".",",")+"\\s*€"));
@@ -185,7 +236,7 @@ try {
     await history.getByText(/Consommation provisoire.*Relevés jusqu’à/).waitFor();
     assert.match(await history.locator(".amount").textContent(),/8\s*kWh/);
     await history.locator("summary").click();
-    const partial=history.getByText("Dépenses calculables (partielles)",{exact:true});
+    const partial=history.getByText("Abonnement seul",{exact:true});
     await partial.waitFor();
     assert.match(await partial.locator("+ dd").textContent(),/0,60\s*€/);
   }

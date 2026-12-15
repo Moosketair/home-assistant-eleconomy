@@ -25,8 +25,11 @@ from .finance_flow import finance_input, payment_plan_field, saved_payment_plan
 from .finance_fields import annual_last_day, contract_at, hour_selector, money, object_selector
 from .finance_selectors import PAYMENT_SECTIONS, finance_selectors, payment_changes, payment_suggestions, payments_fields, saved_fields, to_legacy_form
 from .gateway_secrets import remove_gateway, store_gateway
-from .history import history_preview, history_request, repair_bindings, repair_candidates, repair_request, repair_schema
+from .history import (
+    history_preview, history_request, repair_bindings, repair_request, repair_review, repair_schema, review_series,
+)
 from .incarnations import incarnations
+from .nucleus.store import Stale
 from .onboarding import GATEWAY_LINKS, MODES, Onboarding, choices, entities
 from .recorder_port import recent_period_states
 from .review import _name, _safe
@@ -303,11 +306,14 @@ class _Steps:
             description_placeholders=GATEWAY_LINKS,
         )
 
+    def _request_user(self):
+        context = self.context.get("context")
+        return self.context.get("user_id") or getattr(context, "user_id", None)
+
     async def _authorize(self):
         # The HA Config/Options WS endpoints are admin-only. Defense in depth when a
         # user_context is also supplied by another caller of the registered flow.
-        context = self.context.get("context")
-        user_id = self.context.get("user_id") or getattr(context, "user_id", None)
+        user_id = self._request_user()
         if user_id is None:
             return True
         user = await self.hass.auth.async_get_user(user_id)
@@ -796,45 +802,63 @@ class EleconomyOptions(_Steps, config_entries.OptionsFlow):
         if not await self._authorize():
             return self.async_abort(reason="not_admin")
         runtime = self._runtime()
-        if runtime is None:
+        snapshot = repair_review(runtime, self._request_user())
+        if snapshot is None:
             return self.async_abort(reason="configuration_changed")
         if user_input is None:
             self._open_existing()
         errors = {}
-        candidates = repair_candidates(runtime)
-        bindings = await repair_bindings(runtime, candidates)
-        if self._form_stale():
+        candidates = tuple(row.source.entity for row in snapshot.sources)
+        selected = frozenset((user_input or {}).get("history_sources", ()))
+        recorded = await repair_bindings(runtime, selected or candidates)
+        if recorded is None or self._form_stale():
             return self.async_abort(reason="configuration_changed")
         if user_input is not None:
             try:
-                request = history_request(user_input, day_at(runtime.now(), runtime.store.zone),
+                request = history_request(user_input, snapshot.today,
                                           last_day=user_input.get("history_last_day"))
-                if request is not None:
-                    repair_request(request, user_input, runtime, self._history_bindings, bindings, candidates)
-                    request["correct"] = True
             except (TypeError, ValueError, KeyError):
                 errors["base"] = "invalid_history_repair"
             else:
                 if request is None:
                     return self.async_create_entry(title="", data=None)
-                async with self.config_entry.setup_lock:
-                    if self._form_stale() or runtime is not self._runtime() or runtime.stopping.is_set():
-                        return self.async_abort(reason="configuration_changed")
-                    async with runtime.recorder_replay_lock:
-                        if self._form_stale() or runtime is not self._runtime() or runtime.stopping.is_set():
+                opened, series = self._history_review
+                review = opened.select(selected)
+                expected = {name: state for name, state in series if not selected or name in selected}
+                if (not selected.issubset(candidates) or snapshot.select(selected) != review
+                        or review_series(recorded) != expected):
+                    return self.async_abort(reason="configuration_changed")
+                try:
+                    repair_request(request, user_input, review, recorded)
+                except (TypeError, ValueError, KeyError):
+                    errors["base"] = "invalid_history_repair"
+                else:
+                    request["correct"] = True
+
+                    async def confirm():
+                        # Run only on HA's loop. After authorization there is no
+                        # await between sampling the entire context and deciding.
+                        if not await self._authorize() or self._form_stale():
+                            return False
+                        current = repair_review(self._runtime(), self._request_user())
+                        return current is not None and current.select(selected) == review
+
+                    async with self.config_entry.setup_lock, runtime.recorder_replay_lock:
+                        if not await confirm():
                             return self.async_abort(reason="configuration_changed")
-                        replacements = dict(self._previous.get("history_replacements", {}))
-                        for source in runtime.sources.values():
-                            old = runtime.replacement_since(source)
-                            new = request.get("replacement_since", 0) if source.role in request.get("roles", ()) else 0
-                            if fence := max(old, new):
-                                replacements[source.identity] = fence
-                        return self._finish({**self._previous, "history_request": request,
-                                             **({"history_replacements": replacements} if replacements else {})})
+                        try:
+                            await runtime.admit_repair(request, review, recorded, confirm)
+                        except (Stale, OSError, sqlite3.Error):
+                            return self.async_abort(reason="configuration_changed")
+                        return self.async_create_entry(title="", data=None)
+        # A validation error renders a new review, so take a complete snapshot.
+        if selected:
+            recorded = await repair_bindings(runtime, candidates)
         preview, _ = await history_preview(self.hass, tuple(runtime.sources.values()))
-        if self._form_stale():
+        if (recorded is None or self._form_stale()
+                or repair_review(self._runtime(), self._request_user()) != snapshot):
             return self.async_abort(reason="configuration_changed")
-        self._history_bindings = bindings
+        self._history_review = snapshot, tuple(review_series(recorded).items())
         return self.async_show_form(
             step_id="history_only", errors=errors, last_step=True,
             data_schema=self.add_suggested_values_to_schema(

@@ -14,7 +14,8 @@ try {
   const page=await context.newPage();
   await page.goto(`${url}/eleconomy/contrat`,{waitUntil:"domcontentloaded"});
   const panel=page.locator("eleconomy-panel");
-  await panel.locator(".payment-summary").getByText(/Présumé versé|Presumed paid/).waitFor({timeout:14_000});
+  await panel.locator(".settlement-body").getByText(/Présumé versé|Presumed paid/).waitFor({timeout:14_000});
+  assert.equal(await panel.getByText(/Présumé versé|Presumed paid/).filter({visible:true}).count(),1);
   const progress=panel.getByRole("progressbar");
   assert.deepEqual(await progress.evaluate(el=>[el.value,el.max]),[1500,1650]);
   assert.match(await panel.locator(".payment-summary").innerText(),/1[\s ]650[,.]00/);
@@ -35,7 +36,8 @@ try {
   await today.screenshot({path:join(captures,"jour-provisoire.png")});
   assert.match(await today.innerText(),/19[,.]49/);
   assert.match(await today.locator(".amount").innerText(),/3[,.]58/);
-  assert.match(await today.innerText(),/Partiel|Partial/);
+  assert.match(await today.innerText(),/Dépenses connues · partiel|Known spending · partial/);
+  assert.doesNotMatch(await today.innerText(),/Couverture des relevés partielle|Partial reading coverage/);
   await today.locator(".open-card").click();
   const detail=panel.locator(".section-stack");
   await detail.getByText(/Relevés jusqu’à|Readings through/).first().waitFor({timeout:12_000});

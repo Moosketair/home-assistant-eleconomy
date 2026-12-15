@@ -190,7 +190,7 @@ try {
   }
   await next();
   await show(fr ? "Tarifs et contrat · Type de tarif" : "Rates and contract · Tariff type");
-  if (fr) await choose(0, "Heures pleines / heures creuses");
+  await choose(0, fr ? "Heures pleines / heures creuses" : "Single rate — Base");
   await next();
   if (fr) {
     await show("Sources tarifaires facultatives");

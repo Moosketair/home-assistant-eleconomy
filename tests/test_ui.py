@@ -143,6 +143,10 @@ def test_light_panel_views_share_the_qualified_financial_results(tmp_path):
     full = dashboard(finance, "grid_import", today, plan, now)
     light = home_observed(finance, "grid_import", today, now, ["today", "yesterday", "month", "year"])
     assert {name: light[name]["row"] for name in ("today", "month", "year")} == full["observed"]
+    assert light["today"]["row"]["kwh_status"] == "provisional"
+    assert light["month"]["row"]["kwh_status"] == "partial"
+    monthly = timeline(finance, "grid_import", month, today+timedelta(days=1), "day", now)
+    assert monthly["summary"]["kwh_status"] == light["month"]["row"]["kwh_status"]
     assert light["today"]["comparison"] == comparison(
         finance, "grid_import", today, today+timedelta(days=1), now, "day")
     forecasts = home_forecast(finance, "grid_import", today, plan, now, ["month", "year", "cycle"])

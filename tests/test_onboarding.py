@@ -27,6 +27,33 @@ from tests.test_ui import browser_tokens
 pytestmark = [pytest.mark.asyncio, pytest.mark.ha]
 
 
+async def test_initial_tariff_requires_a_choice_and_remembers_it_at_review(setup_ha):
+    from voluptuous import UNDEFINED
+
+    hass, _ = await setup_ha()
+    meter = "sensor.test_main"
+    hass.states.async_set(meter, "10", ENERGY)
+    mgr = hass.config_entries.flow
+    ident = (await init(hass))["flow_id"]
+    await mgr.async_configure(ident, {"mode": "local"})
+    await mgr.async_configure(ident, {"energy": meter, "confirm": True})
+    step = await mgr.async_configure(ident, {})
+    assert step["step_id"] == "contract"
+    field, = step["data_schema"].schema
+    assert field.schema == "regime" and field.default is UNDEFINED
+    await mgr.async_configure(ident, {"regime": "base"})
+    await mgr.async_configure(ident, {})
+    step = await mgr.async_configure(ident, {})
+    assert step["step_id"] == "history"
+    history_range = next(key for key in step["data_schema"].schema if key.schema == "history_range")
+    assert history_range.default() == "none"
+    await mgr.async_configure(ident, {})
+    step = await mgr.async_configure(ident, {"next": "contract"})
+    field, = step["data_schema"].schema
+    assert field.default is UNDEFINED and field.description["suggested_value"] == "base"
+    assert not hass.config_entries.async_entries("eleconomy")
+
+
 async def test_manual_aliases_are_exact_and_legacy_mappings_lossless():
     legacy = '{" PEAK ":"hp","Alpha\\nBeta":"hc","02":"hc"}'
     assert serialize("hphc", fields("hphc", legacy), legacy) == legacy

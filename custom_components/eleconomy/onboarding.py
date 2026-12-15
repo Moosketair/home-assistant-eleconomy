@@ -278,7 +278,7 @@ class Onboarding:
                 self._calendar_deferred = False
             self._draft["regime"] = regime
             return await self.async_step_tariffs()
-        return self._guide_form("contract", {vol.Required("regime", default="base"): choices(REGIMES, "regime")})
+        return self._guide_form("contract", {vol.Required("regime"): choices(REGIMES, "regime")})
 
     async def _guided_tariffs(self, user_input=None, *, stale=False):
         if not await self._authorize():

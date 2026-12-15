@@ -3,6 +3,7 @@ import {addDays, civil, civilDate, civilLabel, clock, fmt, labelOf, num, tr} fro
 import type {Context, Dashboard, Decimal, Row, Settlement, Unit} from "./model.ts";
 import type {Comparison} from "./analysis-view.ts";
 import {icon, precision, missing} from "./views.ts";
+import {expenseText, financeQuality, rowFinanceHelp} from "./finance-ux.ts";
 
 export const metricStyles = css`
   .money{display:flex;align-items:center;gap:7px;margin:9px 0 5px}
@@ -44,17 +45,17 @@ export const enedisCheck = (l:string) => tip(tr(l,
   "All consumption comes from Enedis. Cost is still an estimate."),"✓","check");
 
 export function metric(title:string, ico:string, row:Row, cmp:Comparison|undefined,c:Context,l:string,
-                       unit:Unit="€",secondary=true,device=false,href?:string) {
+                       unit:Unit="€",secondary=true,device=false,href?:string,showHelp=true) {
   const key=unit==="kWh"?"kwh":device?"energy":"total";
-  const status=row.pending||row.pending_days?"pending":key==="kwh"?row.kwh_status:row.status;
-   const provenance=row.enedis&&enedisCheck(l);
+  const quality=financeQuality(row,key,l);
+  const kwhQuality=financeQuality(row,"kwh",l);
+  const provenance=row.enedis&&enedisCheck(l);
   return html`<section class="tile metric">
     <h3>${icon(ico)}${title}${provenance||nothing}</h3>
-    <div class="money"><strong class="amount">${row[key]==null?missing(l):precision(row[key],unit,l)}</strong>${indicator(cmp,unit,c,l)}</div>
-    <p class="quiet">${secondary?html`${precision(row.kwh,"kWh",l)} `:nothing}
-      ${status&&status!=="complete"?html`${secondary?" · ":""}${status==="partial"&&row.energy==null&&key==="total"
-        ?tr(l,"Partiel · coût énergétique indisponible","Partial · energy cost unavailable"):labelOf(status,l)}`:nothing}
-      ${row.estimated&&status!=="estimated"?html` · ${labelOf("estimated",l)}`:nothing}</p>
+    <div class="money"><strong class="amount">${row[key]==null?missing(l):expenseText(row,key,unit,l)}</strong>${indicator(cmp,unit,c,l)}</div>
+    ${quality&&(!secondary||key==="kwh"||quality!==kwhQuality)?html`<p class="quiet">${quality}</p>`:nothing}
+    ${secondary&&key!=="kwh"?html`<p class="quiet">${precision(row.kwh,"kWh",l)}${kwhQuality?html` · ${kwhQuality}`:nothing}</p>`:nothing}
+    ${showHelp?rowFinanceHelp(row,key,l,c,href):nothing}
     ${href?html`<a class="open-card" aria-label=${title} href=${href}></a>`:nothing}
   </section>`;
 }
@@ -62,14 +63,14 @@ export function metric(title:string, ico:string, row:Row, cmp:Comparison|undefin
 export function balance(value:Decimal,l:string) {
   const n=num(value);
   return n===null?missing(l):n===0?tr(l,"Équilibre estimé","Estimated balance"):
-    `${precision(Math.abs(n),"€",l)} ${n>0?tr(l,"à payer","to pay"):tr(l,"à récupérer","to receive")}`;
+    `${precision(Math.abs(n),"€",l)} ${n>0?tr(l,"à payer","to pay"):tr(l,"à récupérer","to receive")} · ${tr(l,"estimation","estimate")}`;
 }
 
 export function paymentProgress(s:Settlement,l:string) {
   const paid=(num(s.presumed_paid)??0)+(num(s.confirmed_paid)??0);
   const remaining=num(s.future_planned);
   if(remaining==null || paid+remaining<=0 || s.unresolved_past)return undefined;
-  const label=tr(l,"Progression des versements (présumés et confirmés)","Payment progress (presumed and confirmed)");
+  const label=tr(l,"Versements présumés ou déclarés payés","Payments presumed or declared paid");
   return html`<p class="quiet">${label} · ${fmt(100*paid/(paid+remaining),"%",l,0)}</p>
     <progress aria-label=${label} .value=${paid} .max=${paid+remaining}></progress>`;
 }
@@ -105,7 +106,7 @@ export function cycleChart(d:Dashboard,c:Context,l:string) {
     <div class="ends"><small>${civilDate(start,l)}</small><small>${civilDate(end,l)}</small></div>
     <div class="tools keys"><span>${t("Dépenses calculables","Calculable expenses")}</span>
       ${showEstimates?html`<span class="estimate">${t("Avec estimations historiques","With historical estimates")}</span>`:nothing}
-      <span class="paid">${t("Versements présumés ou confirmés","Presumed or confirmed payments")}</span>
+       <span class="paid">${t("Versements présumés ou déclarés payés","Payments presumed or declared paid")}</span>
       <span class="future">${t("Prévision et versements programmés","Forecast and scheduled payments")}</span></div>
     ${bill.actual.trans_civil?.length?html`<small>${t("Historique indivisible : seul le cumul est disponible.","Indivisible history: only the total is available.")}</small>`:nothing}
   </div>`;

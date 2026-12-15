@@ -143,10 +143,18 @@ export class EntitySettings extends LitElement {
           <span>${m.name} · ${m.unit ?? (m.key==="next_tariff"?tr(l,"Horodatage","Timestamp"):tr(l,"État","State"))}
             ${m.financial ? html`<small> · ${tr(l,"Financier","Financial")}</small>` : nothing}</span></label>
           <div class="quiet">${enabled(m.id) ? tr(l,"Activée","Enabled") : tr(l,"Désactivée","Disabled")}
-            ${row ? html` · <code>${row.id}</code>` : nothing}
+            ${row ? html`<details><summary>${tr(l,"Identifiant","Entity ID")}</summary><code>${row.id}</code></details>` : nothing}
             ${p ? html` · ${value} · ${labelOf(p.quality,l)}${p.evidence==="estimated" && p.quality!=="estimated"?
               ` · ${labelOf("estimated",l)}`:""}${p.period_start?` · ${civilDate(p.period_start,l)}`:""}` : nothing}</div></li>`;
       })}</ul>` : nothing}
+      ${keys.length?html`<section class="callout"><strong>${tr(l,"Modifications à publier","Changes to publish")}</strong>
+        ${keys.map(key=>{
+          const metric=c.metrics.find(m=>m.key===key.split("/").at(-1));
+          const asset=c.assets.find(a=>key===`${a.key}/${metric?.key}`);
+          return html`<div>${this.draft[key]?tr(l,"Activer","Enable"):tr(l,"Désactiver","Disable")} ·
+            ${metric?.name.replace("{asset}",asset?assetLabel(asset,l):tr(l,"Appareil indisponible","Device unavailable"))??tr(l,"Valeur indisponible","Value unavailable")}
+            ${metric?.financial?tr(l," · Financier"," · Financial"):nothing}</div>`;
+        })}</section>`:nothing}
       ${requiresConfirmation ? html`<label class="approval"><input type="checkbox" .checked=${this.confirmed}
         ?disabled=${this.busy} @change=${(e:Event)=>{this.confirmed=(e.currentTarget as HTMLInputElement).checked;}}>
         ${tr(l,"J’autorise la publication des valeurs financières sélectionnées dans les états Home Assistant.",

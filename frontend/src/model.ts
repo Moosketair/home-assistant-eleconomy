@@ -9,7 +9,7 @@ export interface Row {
   trans_civil?: {kwh: Decimal; energy: Decimal}[];
   label?: string; day?: string; at?: number; kwh?: Decimal; total?: Decimal; energy?: Decimal;
   subscription?: Decimal; status?: string; energy_status?: string; kwh_status?: string; quality?: string;
-  open?: boolean; through?: number|null; closed_total?: Decimal; includes_today?: boolean; estimated?: boolean;
+  open?: boolean; since?: number; through?: number|null; closed_total?: Decimal; includes_today?: boolean; estimated?: boolean;
   origin?: string; origins?: string[]; qualities?: string[]; pending?: boolean;
   coverage_us?: number; day_us?: number; expected_days?: number; complete_days?: number;
   direct_coverage_us?:number; statistical_coverage_us?:number; power_coverage_us?:number;
@@ -48,7 +48,10 @@ export interface Curve {
   difference_kwh:Decimal; used_for_tariff:boolean; detail_retained:boolean; compacted:boolean;
   intervals:{start:number;end:number;kwh:Decimal;watts:Decimal;price:Decimal;energy:Decimal;quality:string;category:string|null}[];
 }
-export interface Timeline { summary: Row; bars: Row[]; definition?: Row; resolution: Resolution; curve?:Curve|null; }
+export interface Timeline {
+  summary: Row; bars: Row[]; definition?: Row; resolution: Resolution; curve?:Curve|null;
+  recovery_gap?: {start:string; last:string};
+}
 export interface Power { value: Decimal; unit: "W"; observed_at: number; valid_until?:number }
 export interface Sample { at: number; watts: string; break: boolean }
 export interface Contract {
@@ -82,13 +85,18 @@ export interface Forecast {
   historical_modeled_days: number; historical_estimated_energy: Decimal;
   historical_methods: Record<string, number>;
   reason?: string;
+  blockers?: Partial<Record<ForecastBlocker, string>>;
+  subscription_days?: number;
 }
+export type ForecastBlocker = "pending"|"scope"|"closed_coverage"|"power_only"|"breakdown"|"unpriced"|
+  "missing_contract"|"incompatible_rates"|"missing_price"|"subscription"|"comparable";
 export interface Settlement {
   status: string; settlement: Decimal; paid: Decimal; planned: Decimal; replacement: Decimal;
   rounding_balance: Decimal; remaining_installments: number|null;
   balance_to_date?: Decimal; balance_to_date_status?: string|null;
   confirmed_paid?:Decimal; future_planned?:Decimal; unresolved_past?:boolean; cycle_not_linked?:boolean;
   presumed_paid?:Decimal; next_payment?:string|null; payment_states?:Record<string,string>;
+  payment_plan_configured?:boolean; unknown_future_payment?:string;
 }
 export type Annual = Range & {total:Decimal; current:Decimal; recommended:Decimal; count:number|null; monthly:Decimal;
   payments:Decimal; settlement:Decimal; difference:Decimal; basis:string};
@@ -151,10 +159,15 @@ export const tabIcons = ["mdi:home-outline", "mdi:chart-bar", "mdi:power-plug-ou
 const DAY = 86400000;
 export const civil = (value: string) => new Date(`${value}T00:00:00Z`);
 export const dateKey = (value: Date) => value.toISOString().slice(0, 10);
+export function validCivilDay(value:string):boolean {
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(value) || value<"1971-01-01" || value>"9998-12-31")return false;
+  const day=civil(value);
+  return Number.isFinite(+day) && dateKey(day)===value;
+}
 export const addDays = (value: string, count: number) => dateKey(new Date(+civil(value) + count * DAY));
 export const dayCount = (range: Range) => (+civil(range.end) - +civil(range.start)) / DAY;
 export function validRange(range: Range, limit = 366): boolean {
-  return [range.start, range.end].every(v => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(+civil(v)) && dateKey(civil(v)) === v && +v.slice(0, 4) >= 1971 && +v.slice(0, 4) <= 9998)
+  return [range.start, range.end].every(validCivilDay)
     && dayCount(range) > 0 && dayCount(range) <= limit;
 }
 export function rangeFor(day: string, period: Period, delta = 0): Range {
@@ -203,7 +216,14 @@ export function metricStatus(row: Row, metric: Metric): string | undefined {
   // a kWh status. Never substitute its monetary status.
   if (num(row.kwh) === null) return "unavailable";
   if (row.coverage_us == null || row.day_us == null) return undefined;
-  if (row.coverage_us !== row.day_us) return "partial";
+  const covered=row.coverage_us+(row.statistical_coverage_us??0);
+  if(row.open){
+    // Period totals carry today's coverage, not the coverage of the period.
+    // Without a daily boundary only the provisional label is warranted.
+    if(row.since==null||row.through==null||row.expected_days!=null)return undefined;
+    if(covered>0&&covered===row.through-row.since)return "provisional";
+  }
+  if (covered !== row.day_us) return "partial";
   return row.quality?.startsWith("estimated") ? "estimated" : "complete";
 }
 export const langOf = (hass?: Hass) => (hass?.locale?.language || hass?.language || "fr").toLowerCase();
@@ -249,7 +269,7 @@ export const clock = (at: number | null | undefined, lang: string, zone: string,
     format.format(at / 1000);
 };
 export const civilDate = (value:string|null|undefined, lang:string) =>
-  value && /^\d{4}-\d{2}-\d{2}$/.test(value) ?
+  value && validCivilDay(value) ?
     dateFormat(lang,{timeZone:"UTC",dateStyle:"medium"}).format(civil(value)) : "—";
 export const wallTime = (minutes:number, lang:string) => minutes===1440 ? (lang.startsWith("fr") ? "24\u00a0h\u00a000" : "24:00") :
   clock(minutes*60_000_000,lang,"UTC");

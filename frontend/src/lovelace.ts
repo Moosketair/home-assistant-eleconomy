@@ -4,6 +4,8 @@ import { Polls, Reads, invalidates, ui } from "./client.ts";
 import type { Change } from "./client.ts";
 import { assetLabel } from "./entity-settings.ts";
 import type { AssetChoice } from "./entity-settings.ts";
+import { noHelpLink } from "./finance-ux.ts";
+import type { HelpLink } from "./finance-ux.ts";
 import { actionSlots, cardDefinitions, optionsFor, periodNames } from "./lovelace-config.ts";
 import type { ActionSlot, CardKind, CardOptions, CardPeriod } from "./lovelace-config.ts";
 import { budgetView, historyView, liveView, lovelaceStyles, periodView } from "./lovelace-views.ts";
@@ -205,10 +207,12 @@ export class LovelaceCard extends LitElement {
     }
   }
 
-  private detailPath(asset?: AssetChoice) {
-    const cfg=this.config!, p=cfg.periods[0];
+  private detailPath(asset?: AssetChoice,p=this.config!.periods[0]) {
     const base=tabPath(cardDefinitions[this.kind].tab);
-    if (this.kind==="equipment" && asset) return `${base}?asset=${encodeURIComponent(asset.detail)}`;
+    if (this.kind==="equipment" && asset) {
+      const period=p==="yesterday"?"day&previous=1":p;
+      return `${base}?asset=${encodeURIComponent(asset.detail)}${period?`&period=${period}`:""}`;
+    }
     if ((this.kind==="history" || this.kind==="spending") && p)
       return p==="yesterday" ? `${base}?period=day&previous=1` : `${base}?period=${p}`;
     return base;
@@ -261,6 +265,11 @@ export class LovelaceCard extends LitElement {
     const p=this.pressed;
     if (p && p.id===e.pointerId && Math.hypot(e.clientX-p.x,e.clientY-p.y)>10) this.cancelHold();
   }
+  private helpLink(cfg:CardOptions, period?:CardPeriod, asset?:AssetChoice):HelpLink {
+    if(this.preview || !cfg.show_link) return noHelpLink;
+    return href=>href===tabPath("historique")&&(period||asset)?this.detailPath(asset,period):href;
+  }
+
   private equipment(c: Context,cfg: CardOptions,asset?: AssetChoice) {
     const l=this.l, p=cfg.periods[0];
     if (!asset) return wait(this.reads.read<Assets>("assets"),l,()=>html`<p class="quiet">${
@@ -276,14 +285,14 @@ export class LovelaceCard extends LitElement {
       const span=periodRange(p,c);
       return html`${span?html`<small>${civilLabel(span,l)}</small>`:nothing}
         ${periodView(undefined,e.detail?.summary??summary,c,cfg,l,false,e.detail,e.comparisons?.[asset.detail],
-          this.reads.read<Equipment>("equipment-shares").data?.shares?.[asset.detail])}`;
+          this.reads.read<Equipment>("equipment-shares").data?.shares?.[asset.detail],this.helpLink(cfg,p,asset))}`;
     })}`;
   }
   private content(c: Context,cfg: CardOptions,asset?: AssetChoice) {
     const l=this.l;
     if (this.kind==="live") return wait(this.reads.read<Live>("instant"),l,v=>
-      liveView(v,this.reads.read<{samples:Sample[]}>("power").data?.samples??[],c,cfg,l));
-    if (this.kind==="budget") return wait(this.reads.read<Dashboard>("budget"),l,d=>budgetView(d,cfg,l));
+      liveView(v,this.reads.read<{samples:Sample[]}>("power").data?.samples??[],c,cfg,l,this.helpLink(cfg)));
+    if (this.kind==="budget") return wait(this.reads.read<Dashboard>("budget"),l,d=>budgetView(d,cfg,l,this.helpLink(cfg)));
     if (this.kind==="equipment") return this.equipment(c,cfg,asset);
     const dash=this.reads.read<Dashboard>("budget");
     return html`<div class=${`periods ${cfg.layout}`}>${repeat(cfg.periods,p=>p,p=>{
@@ -291,10 +300,11 @@ export class LovelaceCard extends LitElement {
       if (!span) return p==="billing" ?
         wait(dash,l,()=>html`<p class="quiet">${tr(l,"Cycle non disponible","Billing cycle unavailable")}</p>`) : nothing;
       const cmp=this.reads.read<Comparison>(`${p}-ref`).data;
+      const link=this.helpLink(cfg,p);
       return wait(this.reads.read<Timeline>(p),l,d=>this.kind==="history" ?
         html`<section class="period-block"><small>${title} · ${civilLabel(span,l)}</small>
-          ${historyView(d,cmp,cfg,l,true,{legend:cfg.indicators.includes("legend"),stacked:cfg.indicators.includes("stacked")})}</section>` :
-        periodView(title,d.summary,c,cfg,l,true,d,cmp));
+          ${historyView(d,cmp,cfg,l,true,{legend:cfg.indicators.includes("legend"),stacked:cfg.indicators.includes("stacked"),link})}</section>` :
+        periodView(title,d.summary,c,cfg,l,true,d,cmp,undefined,link));
     })}</div>`;
   }
   protected render() {

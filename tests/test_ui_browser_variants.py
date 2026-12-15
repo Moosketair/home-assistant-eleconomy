@@ -198,8 +198,10 @@ async def test_beta3_r1_mixed_reliability_panel(setup_ha, monkeypatch):
 
     if not (captures := os.environ.get("ELECONOMY_CAPTURE_DIR")):
         pytest.skip("Set ELECONOMY_CAPTURE_DIR for the browser acceptance")
-    hass, url = await setup_ha(browser=True, zone="Europe/Paris")
-    entity = "sensor.reliability_fixture"
+    from homeassistant.helpers import entity_registry as er
+
+    hass, url = await setup_ha(browser=True, recorder=True, history=True, zone="Europe/Paris")
+    entity = er.async_get(hass).async_get_or_create("sensor", "fixture", "reliability_fixture").entity_id
     hass.states.async_set(entity, "42", ENERGY)
     async def offline(*args, **kwargs):
         return 503, None, {}
@@ -247,7 +249,7 @@ async def test_beta3_r1_mixed_reliability_panel(setup_ha, monkeypatch):
     try:
         out,_ = await asyncio.wait_for(run.communicate(json.dumps({
             "url":url,"admin":admin,"captures":captures,"case":"reliability-r1","now":now.isoformat(),
-        }).encode()),25)
+        }).encode()),45)
     finally:
         if run.returncode is None:
             run.kill()

@@ -96,6 +96,7 @@ try {
   await screenshot(page,"07-lovelace-sections");
   await overviewCard.locator(`a[href="/eleconomy/resume"]`).click();
   const panel=await panelReady(page,"resume");
+  assert.deepEqual(await panel.locator("nav.primary a").allInnerTexts(),["Accueil","Historique","Appareils","Budget"]);
   await panel.locator("eleconomy-curve .line").first().waitFor();
   await panel.locator("eleconomy-bars .stack").first().waitFor();
   await panel.locator(".slot.today .amount").waitFor();
@@ -109,12 +110,13 @@ try {
   assert.ok(d?.startsWith("M18 5.2"),"HA sidebar did not render the custom icon path");
   await screenshot(page,"01-resume");
   await panel.locator(".slot.power").screenshot({path:resolve(target,"20-puissance-lissee.png")});
-  await panel.locator(".slot.month").getByText(/Provisoire|Provisional/).waitFor();
+  await panel.locator(".slot.month").filter({hasText:/Provisoire|Provisional/}).waitFor();
   await panel.locator(".personalize summary").click();
   for(const name of ["budget","background"])await panel.locator(`[data-block=${name}] input`).check();
   await panel.locator(".personalize summary").click();
   const budgetTile=panel.locator(".slot.budget");
-  await budgetTile.getByText("Aujourd’hui inclus · provisoire",{exact:false}).waitFor();
+  await budgetTile.getByText("Budget à ce jour (aujourd’hui inclus)",{exact:true}).waitFor();
+  await budgetTile.locator("p.quiet").filter({hasText:/Provisoire/i}).waitFor();
   const actual = await panel.locator(".slot.month .amount").innerText();
   const budgetActual = (root) => root.locator("dt").filter({hasText:/^Dépenses du mois$/}).locator("+ dd");
   assert.ok((await budgetActual(budgetTile).innerText()).startsWith(actual));
@@ -190,7 +192,7 @@ try {
   assert.equal(bare.bars[0].total,null);
   await period("custom").click();
   await panel.locator("input[name=start]").fill(dateOffset(-400));
-  await panel.locator("input[name=end]").fill(dateOffset(-399));
+  await panel.locator("input[name=end]").fill(dateOffset(-400));
   await panel.getByRole("button",{name:/^Appliquer$|^Apply$/}).click();
   const bareBar=panel.locator(`eleconomy-bars .column[data-label="${dateOffset(-400)}"]`);
   await bareBar.focus();
@@ -235,7 +237,8 @@ try {
   assert.equal(await panel.locator(".device").count(),1);
   assert.match(await panel.locator(".device").innerText(),/Étiquette démo/);
   await screenshot(page,"r1-recherche-equipements");
-  await search.fill("");
+  await panel.getByRole("button",{name:"Effacer les filtres"}).click();
+  assert.equal(await search.inputValue(),"");
   await panel.locator("input[type=color]").fill("#ba7622");
   const colored=panel.locator(".device").filter({hasText:"Étiquette démo"}).locator(".meter i");
   assert.equal(await colored.evaluate(el=>getComputedStyle(el).backgroundColor),"rgb(186, 118, 34)");
@@ -279,6 +282,7 @@ try {
   await panel.getByText(/Enregistré\. Les périodes concernées sont recalculées/).waitFor();
   await screenshot(page,"04-tarif-programme");
   const before=await ws(page,{type:"eleconomy/ui",view:"dashboard"});
+  await panel.locator(".simulator summary").click();
   await panel.locator(".simulator input[name=count]").fill("11");
   await panel.locator(".simulator input[type=range]").fill("70");
   await panel.locator(".simulator input[type=range]").fill("75");

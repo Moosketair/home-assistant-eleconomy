@@ -55,34 +55,47 @@ export class LovelaceEditor extends LitElement {
       navigation_path:t("Chemin Home Assistant","Home Assistant path"),
     };
     const options=periodOptions(kind).map(value=>({value,label:t(...periodNames[value])}));
-    const schema: Field[] = [
+    const appearance: Field[] = [
       bool("show_title"), ...(cfg.show_title?[{name:"title",selector:{text:{}}}]:[]),
       bool("show_icon"), ...(cfg.show_icon?[{name:"icon",selector:{icon:{}}}]:[]),
       picker("layout",[{value:"horizontal",label:t("Horizontale","Horizontal")},{value:"vertical",label:t("Verticale","Vertical")}]),
+      bool("show_link"),
+    ];
+    const schema: Field[] = [
+      ...(kind==="equipment" && assets.data ? [picker("asset",[
+        ...assets.data.assets.map(a=>({value:a.key,label:assetLabel(a,l)})),
+        ...(cfg.asset && !assets.data.assets.some(a=>a.key===cfg.asset)?[{value:cfg.asset,label:t("Ancien appareil indisponible","Previous device unavailable")}]:[]),
+      ])] : []),
       ...(kind==="spending"?[picker("periods",options,true)]:["history","equipment"].includes(kind)?[picker("period",options)]:[]),
       ...(kind==="history"||kind==="equipment"?[picker("unit",["€","kWh"].map(value=>({value,label:value})))]:[]),
       ...(kind==="live" && cfg.indicators.includes("power_chart")?[picker("minutes",
         minuteOptions.map(n=>({value:String(n),label:`${n} min`})))] : []),
-      ...(kind==="equipment" && assets.data ? [picker("asset",[
-        ...assets.data.assets.map(a=>({value:a.key,label:assetLabel(a,l)})),
-        ...(cfg.asset && !assets.data.assets.some(a=>a.key===cfg.asset)?[{value:cfg.asset,label:cfg.asset}]:[]),
-      ])] : []),
       picker("indicators",def.indicators.map(value=>({value,label:t(indicatorNames[value][0],indicatorNames[value][1])})),true),
-      bool("show_link"),
     ];
     const data={...cfg,icon:this.raw.icon??cfg.icon,period:cfg.periods[0],minutes:String(cfg.minutes)};
-    const visible = Object.fromEntries(schema.map(f=>[f.name,data[f.name as keyof typeof data]]));
-    return html`<div class="editor">
-      ${this.form(schema,visible,labels,(values)=>{
-        const changes=Object.fromEntries(schema.filter(({name})=>
+    const group=(fields:Field[])=>{
+      const visible = Object.fromEntries(fields.map(f=>[f.name,data[f.name as keyof typeof data]]));
+      return this.form(fields,visible,labels,(values)=>{
+        const changes=Object.fromEntries(fields.filter(({name})=>
           JSON.stringify(visible[name])!==JSON.stringify(values[name])).map(({name})=>[name,values[name]]));
         if ("minutes" in changes) changes.minutes=Number(changes.minutes)||60;
         if ("indicators" in changes && !Array.isArray(changes.indicators)) changes.indicators=[];
         if ("periods" in changes && !Array.isArray(changes.periods)) changes.periods=[];
         if (Object.keys(changes).length) this.emit(changes);
-      })}
+      });
+    };
+    const essentials={
+      live:["power","power_chart","tariff","price"],spending:["spending","consumption","comparison"],
+      history:["legend"],equipment:["name","consumption"],budget:["settlement","next_payment"],
+    };
+    return html`<div class="editor">
       ${kind==="equipment" && !assets.data?wait(assets,l,()=>nothing):nothing}
-      <details><summary>${t("Actions Lovelace","Lovelace actions")}</summary>
+      ${kind==="equipment"&&assets.data&&!assets.data.assets.length?html`<p>${t("Ajoutez d’abord un appareil dans Eleconomy.","Add a device in Eleconomy first.")}</p>`:nothing}
+      ${group(schema)}
+      <div class="tools"><button @click=${()=>this.emit({indicators:essentials[kind]})}>${t("L’essentiel","Essentials")}</button>
+      <button @click=${()=>this.emit({indicators:[...def.defaults]})}>${t("Par défaut","Defaults")}</button></div>
+      <details><summary>${t("Apparence et actions","Appearance and actions")}</summary>
+      ${group(appearance)}
       ${actionSlots.map(slot=>{
         const stored=this.raw[slot] as CardAction|undefined;
         const action=stored?.action ?? "none";
@@ -94,8 +107,7 @@ export class LovelaceEditor extends LitElement {
         return html`<h3>${t(actionLabels[slot][0],actionLabels[slot][1])}</h3>
           ${this.form(fields,{...stored,action},labels,values=>this.emit({[slot]:values}))}`;
       })}
-      </details><small>${t("La taille se règle dans l’onglet Disposition de Home Assistant.",
-        "Set the size in Home Assistant’s Layout tab.")}</small></div>`;
+      </details></div>`;
   }
   static styles=[common,css`
     :host,ha-form{display:block;min-width:0}.editor{padding-block:8px;display:grid;gap:12px}

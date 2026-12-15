@@ -31,7 +31,7 @@ try {
   }
   await panel.getByText("Versements, hypothèses et couverture").click();
   await panel.getByText("Échéancier",{exact:true}).click();
-  await panel.getByText(/1[\s\u202f]650,00/).first().waitFor();
+  await panel.getByText(/1[\s\u202f]650,00/).filter({visible:true}).first().waitFor();
   await page.screenshot({path:resolve(captures,`finance-${fixture}.png`)});
   if(fixture!=="avant"){
     await page.goto(`${url}/electro-recette-r1/budget`);

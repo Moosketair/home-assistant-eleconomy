@@ -73,7 +73,7 @@ export async function gallery(page,url,dir) {
   }
   await page.setViewportSize({width:1366,height:900});
   await nav("configuration");
-  await settings.getByRole("button",{name:/Sources tarifaires.*Tarif actif et compteurs d’énergie par catégorie/}).click();
+  await settings.getByRole("button",{name:/Sources tarifaires/}).click();
   await settings.getByText("Sources tarifaires facultatives",{exact:true}).waitFor();
   const tariffForm=settings.locator("dialog ha-form");
   await tariffForm.waitFor();
@@ -92,6 +92,18 @@ export async function gallery(page,url,dir) {
   await settings.locator("dialog ha-selector-text input").first().waitFor();
   assert.equal(await settings.locator("dialog ha-selector-text input").first().inputValue(),"66.50");
   await shot("config-echeancier");
+  await settings.getByRole("button",{name:"Vérifier sans envoyer"}).click();
+  await settings.locator("dialog").getByText("66.50",{exact:true}).first().waitFor();
+  await shot("revue-echeancier");
+  await settings.getByRole("button",{name:"Annuler"}).click();
+  await settings.getByRole("button",{name:/Groupes et sous-compteurs/}).click();
+  const editor=settings.locator("dialog");
+  await editor.locator(".page-choices [aria-pressed=true]").filter({hasText:"Groupes"}).waitFor();
+  await editor.getByRole("button",{name:"Prix et abonnement"}).click();
+  await editor.locator("ha-form").first().waitFor();
+  const schema=await editor.locator("ha-form").first().evaluate(f=>f.schema.map(x=>x.name));
+  assert.ok(schema.includes("eur_hp")&&!schema.includes("equipment_graph"));
+  await shot("prix-abonnement");
   await settings.getByRole("button",{name:"Annuler"}).click();
   const dashboard=()=>page.evaluate(()=>document.querySelector("home-assistant").hass.callWS({type:"eleconomy/ui",view:"dashboard"}));
   const previous=await dashboard();
@@ -117,10 +129,11 @@ export async function gallery(page,url,dir) {
   const up=edit.locator("[data-block=history] button").first();
   for(let i=0;i<10&&await up.isEnabled();i++)await up.click();
   await edit.locator("[data-block=tariff] input").uncheck();
+  await edit.locator("[data-block=history] select").selectOption("12");
   const firstThree=await panel.locator(".tiles .slot").evaluateAll(els=>els.slice(0,3).map(el=>{
     const {x,y}=el.getBoundingClientRect();return [el.classList[1],x,y];
   }));
-  assert.deepEqual(firstThree.map(r=>r[0]),["history","power","today"]);
+  assert.deepEqual(firstThree.map(r=>r[0]),["history","today","power"]);
   assert.ok(firstThree[2][2]>=firstThree[1][2]);
   assert.ok(await panel.locator(".slot.history").evaluate(el=>el.clientWidth===el.parentElement.clientWidth));
   assert.equal(await edit.locator("[data-block=month] select").inputValue(),"6");
@@ -131,6 +144,11 @@ export async function gallery(page,url,dir) {
   assert.equal(await panel.locator(".slot.yesterday").count(),0);
   await shot("formats-accueil");
   await edit.locator("summary").click();
+  await edit.getByText("Essayer l’accueil simplifié").click();
+  assert.equal(await panel.locator(".slot.history").count(),0);
+  await edit.getByText("Revenir à ma disposition").click();
+  assert.equal(await edit.locator("[data-block=history] select").inputValue(),"12");
+  assert.equal(await panel.locator(".slot.yesterday").count(),0);
   await edit.getByText("Restaurer la disposition").click();
   await edit.locator("summary").click();
   await panel.locator(".slot.yesterday .open-card").click({position:{x:16,y:24}});
@@ -224,6 +242,7 @@ export async function gallery(page,url,dir) {
   await shot("anneau-jour-explore");
   await nav("contrat");
   const sim=panel.locator(".simulator");
+  await sim.locator("summary").click();
   await sim.locator("input[name=count]").fill("11");
   const marker=await sim.locator(".slider i").boundingBox();
   await sim.locator("input[type=range]").fill("96");

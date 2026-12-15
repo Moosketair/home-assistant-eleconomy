@@ -2,7 +2,8 @@
 
 import asyncio
 from calendar import monthrange
-from datetime import timedelta
+from dataclasses import dataclass, replace
+from datetime import date, timedelta
 import sqlite3
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -11,8 +12,9 @@ import voluptuous as vol
 
 from homeassistant.helpers import selector
 
-from .engine.model import bounds, day_at
+from .engine.model import Source, bounds, day_at
 from .engine.tariffs import date_value
+from .nucleus.store import dump
 from .recorder_statistics import inventory
 from .review import _name
 from .sources import recorder_identity_binding, recorder_identity_since
@@ -78,35 +80,97 @@ def repair_candidates(runtime):
             and recorder_identity_binding(runtime.hass, src)}
 
 
-async def repair_bindings(runtime, candidates):
-    """Snapshot exactly what the form refers to, before offering attestation."""
+@dataclass(frozen=True)
+class RepairSource:
+    source: Source
+    binding: tuple
+    epoch: int
+    generation: int
+    authority: str
+
+
+@dataclass(frozen=True)
+class RepairReview:
+    """HA-side authority at review time. Never retain mutable option or proof values."""
+
+    runtime: object
+    store: object
+    recorder: object
+    user_id: str | None
+    ha_zone: str
+    today: date
+    reset: str
+    mirror: str
+    effective: str
+    sources: tuple[RepairSource, ...]
+
+    def select(self, names):
+        if not names:
+            return self
+        return replace(self, sources=tuple(row for row in self.sources if row.source.entity in names))
+
+
+def repair_review(runtime, user_id):
+    """Sample all loop-owned dependencies together, without yielding to another HA task."""
     from homeassistant.components.recorder import get_instance
 
-    bindings = {entity: recorder_identity_binding(runtime.hass, src) for entity, src in candidates.items()}
-    if not bindings:
+    if (runtime is None or runtime.stopping.is_set() or runtime.hass.is_stopping or not runtime.matches_repair_config()
+            or runtime.history_request != runtime.configured_history_request):
+        return None
+    hass = runtime.hass
+    try:
+        recorder = get_instance(hass) if "recorder" in hass.config.components else None
+    except KeyError:
+        return None
+    if recorder is not None and not recorder.is_alive():
+        return None
+    config = runtime.entry.options or runtime.entry.data
+    rows = []
+    for name, source in repair_candidates(runtime).items():
+        epoch = runtime.epochs[source.role]
+        rows.append(RepairSource(source, recorder_identity_binding(hass, source), epoch,
+                                 runtime.recorder_generation(name), dump(runtime.recorder_history.get(str(epoch)))))
+    return RepairReview(
+        runtime, runtime.store, recorder, user_id, hass.config.time_zone, day_at(runtime.now(), runtime.store.zone),
+        dump(runtime.history_reset), dump((config.get("history_request"), config.get("history_replacements"))),
+        dump(runtime.history_request), tuple(rows),
+    )
+
+
+def repair_series(row):
+    reason, signature, _ = row
+    return signature if signature else reason
+
+
+def review_series(recorded):
+    # Losing the last usable sum invalidates a review even if metadata survives.
+    # Appending a new hour of the same eligible series does not.
+    return {name: (reason, tuple(signature or ())) for name, (reason, signature, _) in recorded.items()}
+
+
+async def repair_bindings(runtime, candidates):
+    """Read the Recorder identity even for a request without attestation."""
+    from homeassistant.components.recorder import get_instance
+
+    if not candidates or "recorder" not in runtime.hass.config.components:
         return {}
     try:
         async with asyncio.timeout(5):
-            series = await get_instance(runtime.hass).async_add_executor_job(_series, runtime.hass, tuple(bindings))
-    except (KeyError, TimeoutError, ValueError, sqlite3.Error):
-        return {}
-    return {
-        entity: [*binding, series[entity][1]]
-        for entity, binding in bindings.items()
-        if binding and series[entity][0] == "eligible"
-        and binding == recorder_identity_binding(runtime.hass, candidates[entity])
-    }
+            return await get_instance(runtime.hass).async_add_executor_job(_series, runtime.hass, tuple(candidates))
+    except (KeyError, OSError, TimeoutError, ValueError, sqlite3.Error):
+        return None
 
 
-def repair_request(request, data, runtime, rendered, current, candidates):
+def repair_request(request, data, review, recorded):
+    runtime = review.runtime
+    candidates = {row.source.entity: row for row in review.sources}
     selection = data.get("history_sources", [])
     selected = set(selection) if selection else set(candidates)
     identity = data.get("history_identity", "unknown")
-    if (identity not in ("unknown", "same", "replaced") or not selected <= candidates.keys()
+    if (identity not in ("unknown", "same", "replaced") or not selected or not selected <= candidates.keys()
             or (identity != "unknown" and not selection)):
         raise ValueError("Invalid history selection")
-    if selection:
-        request["roles"] = sorted(runtime.sources[entity].role for entity in selected)
+    request["roles"] = sorted(candidates[entity].source.role for entity in selected)
     if identity == "replaced":
         replacement = date_value(data.get("history_identity_start"))
         first_full_day = replacement + timedelta(days=1)
@@ -122,16 +186,18 @@ def repair_request(request, data, runtime, rendered, current, candidates):
             raise ValueError("Continuity requires a closed day")
         proof = request["continuity"] = {}
         for entity in selected:
-            if entity not in current or current[entity] != rendered.get(entity):
-                raise ValueError("Source or Recorder series changed")
-            source = candidates[entity]
-            record_id, created, modified, signature = current[entity]
+            if recorded.get(entity, (None,))[0] != "eligible":
+                raise ValueError("No Recorder series to attest")
+            row = candidates[entity]
+            source, binding, epoch = row.source, row.binding, row.epoch
+            record_id, created, modified = binding
+            signature = recorded[entity][1]
             if (not 0 < created < modified or max(created, start) >= modified
                     or since < day_at(created, runtime.store.zone)):
                 raise ValueError("Continuity must start before the conservative boundary")
             proof[source.role] = {
                 "entity": entity, "binding": [record_id, created, modified], "series": signature,
-                "since": max(created, start), "epoch": runtime.epochs[source.role],
+                "since": max(created, start), "epoch": epoch,
             }
     return request
 

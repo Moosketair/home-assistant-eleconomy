@@ -6,7 +6,7 @@
 
 1. Check [compatibility](HA-COMPATIBILITY.md) and [back up](#backup-and-restore).
 2. In HA 2026.11 or later, go to **Settings → Marketplace → Add from link**. Connect GitHub if prompted. Enter `https://github.com/Moosketair/home-assistant-eleconomy` and select **Integration** if the type is not detected.
-3. Open Eleconomy’s Marketplace page, choose **⋮ → Include pre-releases**, and select `0.1.0-beta.7`. A custom repository can be installed from its link even if it has no icon in Marketplace.
+3. Open Eleconomy’s Marketplace page, choose **⋮ → Include pre-releases**, and select `0.1.0-beta.8`. A custom repository can be installed from its link even if it has no icon in Marketplace.
 4. Install this version and restart Home Assistant. For a fresh install, go to **Settings → Devices & services → Add integration → Eleconomy**.
 
 [Built-in Marketplace](https://www.home-assistant.io/integrations/marketplace/) succeeds HACS as of 2026.11. Home Assistant **2026.11.1** is the supported minimum. This route uses the existing custom repository and requires no manual installation.
@@ -60,7 +60,7 @@ Search for **Eleconomy** in the dashboard card picker. See the [entity catalogue
 
 ## Update, roll back or uninstall
 
-From beta.6, back up, open the existing repository in Marketplace, include pre-releases and select `0.1.0-beta.7`. Keep the existing integration entry and database. Restart Home Assistant, refresh the page, then check sources, history, contract and cards. Review gaps in **Reliability** before requesting targeted recovery.
+From beta.7, back up, open the existing repository in Marketplace, include pre-releases and select `0.1.0-beta.8`. Keep the existing integration entry and database. Restart Home Assistant, refresh the page, then check sources, history, contract and cards. Review gaps in **Reliability** before requesting targeted recovery.
 
 If anything goes wrong, disable the integration first and keep a separate cold copy of the newer volume. For rollback, restore a verified full pre-update point on a replacement volume: matching Home Assistant version, code, configuration, registries, dashboards, Eleconomy SQLite and the corresponding Recorder snapshot if external. Reinstalling an older release through Marketplace only replaces code. A full rollback does not include subsequent readings or settings. Do not manually merge the two volumes.
 

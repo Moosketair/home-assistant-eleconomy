@@ -55,13 +55,22 @@ class Cell:
     index: bool = False  # a continuous, admissible single-index delta
 
     def __post_init__(self):
-        if (not self.support or any(type(a) is not int or type(b) is not int or b <= a for a, b in self.support)
-                or self.quality not in QUALITIES or type(self.step) is not int or self.step < 0
+        if (not self.support or self.quality not in QUALITIES or type(self.step) is not int or self.step < 0
                 or isinstance(self.kwh, float)):
             raise ValueError("Invalid energy cell")
-        for (_, end), (start, _) in zip(self.support, self.support[1:]):
-            if end > start:
-                raise ValueError("Invalid support order")
+        # Most cells decoded for a report have a single interval.
+        if len(self.support) == 1:
+            (start, end), = self.support
+            if type(start) is not int or type(end) is not int or end <= start:
+                raise ValueError("Invalid energy cell")
+        else:
+            previous_end = None
+            for start, end in self.support:
+                if type(start) is not int or type(end) is not int or end <= start:
+                    raise ValueError("Invalid energy cell")
+                if previous_end is not None and previous_end > start:
+                    raise ValueError("Invalid support order")
+                previous_end = end
         quantity = self.kwh if type(self.kwh) is Fraction else Fraction(self.kwh)
         if not 0 <= quantity.numerator <= 10**12 * quantity.denominator:
             raise ValueError("Invalid quantity")

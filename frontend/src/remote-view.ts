@@ -68,7 +68,7 @@ export class LoadCurve extends LitElement {
         ${pick.price!=null?html` · ${price} · ${precision(pick.energy,"€",l)}`:nothing}
         · ${labelOf(curve.origin,l)} · ${labelOf(pick.quality,l)}`:
         this.selected===-1?t("Aucune mesure à cette heure.","No reading at this time."):
-          t("Survoler, toucher ou choisir une barre.","Hover, touch or choose a bar.")}</div>`;
+          t("Sélectionnez une barre.","Select a bar.")}</div>`;
   }
   static styles=css`
     :host{display:block;min-width:0;color:var(--primary-text-color);font-variant-numeric:tabular-nums}

@@ -25,6 +25,10 @@ class MaintenanceView extends LitElement {
   private refresh() {
     if (this.isConnected && this.context) void this.reads.load("status",this.msg("status"),true);
   }
+  protected updated(changed:Map<PropertyKey,unknown>){
+    if(changed.has("confirmation")&&this.confirmation)
+      this.renderRoot.querySelector<HTMLButtonElement>(".warning button")?.focus();
+  }
   protected willUpdate(changed:Map<PropertyKey,unknown>) {
     const identity=this.reads.update(this.hass);
     if (identity || (changed.has("context") && (changed.get("context") as Context|undefined)?.entry_id!==this.context?.entry_id)){
@@ -91,7 +95,6 @@ class MaintenanceView extends LitElement {
         ])}`)}
       <div class="tools">
         <button @click=${()=>this.refresh()}>${this.t("Actualiser","Refresh")}</button>
-        <small>${this.t("Relire l’état sans modifier les données.","Read the current state without changing data.")}</small>
       </div>
       <details>
         <summary>${this.t("Recalculer les données enregistrées","Recalculate stored data")}</summary>
@@ -112,10 +115,8 @@ class MaintenanceView extends LitElement {
       </details>
       <details>
         <summary>${this.t("Réparation","Recovery")}</summary>
-        <p class="quiet">${this.t("Ouvre les options de reprise par source dans Home Assistant.",
-          "Opens source-specific recovery options in Home Assistant.")}</p>
-        <div class="tools"><a class="button" href="/config/integrations/integration/eleconomy?operation=repair">${
-          this.t("Réparer depuis Recorder","Recover from Recorder")}</a></div>
+        <div class="tools"><a class="button" href="/eleconomy/configuration?task=history">${
+          this.t("Relire les relevés Home Assistant","Recover Home Assistant readings")}</a></div>
       </details>
       <details>
         <summary>${this.t("Vérification","Verification")}</summary>
@@ -131,8 +132,8 @@ class MaintenanceView extends LitElement {
       ${confirm?html`<section class="warning" aria-label=${this.operationTitle(confirm.operation)}>
         <h3>${this.operationTitle(confirm.operation)}</h3>
         <p>${confirm.operation==="factory"?
-          this.t("Supprime l’historique, les contrats et paiements, les sources configurées, les réglages et les connexions Eleconomy. Une nouvelle installation sera nécessaire pour réutiliser les cartes.",
-            "Deletes Eleconomy history, contracts and payments, configured sources, settings and connections. Set up Eleconomy again to use the cards."):
+          this.t("Retire Eleconomy et supprime l’historique, les contrats, paiements, sources, réglages et connexions. Réinstallation nécessaire, redémarrage possible.",
+            "Removes Eleconomy and deletes history, contracts, payments, sources, settings and connections. Setup is required again; a restart may be needed."):
           this.t("Supprime les consommations et leurs preuves, les projections et l’avancement des imports. Préserve les contrats, paiements et réglages.",
             "Deletes energy history and its evidence, projections and import progress. Keeps contracts, payments and settings.")}</p>
         <p>${confirm.operation==="erase_now"?this.t("Aucune reprise automatique avant la borne d’effacement.",
@@ -145,7 +146,7 @@ class MaintenanceView extends LitElement {
         <div class="tools">
           <button @click=${()=>{this.confirmation=undefined;}}>${this.t("Annuler","Cancel")}</button>
           <button class="danger" @click=${()=>{this.confirmation=undefined;
-            void this.run(confirm.operation,{confirmation:confirm.token});}}>${this.t("Confirmer cette suppression","Confirm this deletion")}</button>
+            void this.run(confirm.operation,{confirmation:confirm.token});}}>${this.t("Confirmer","Confirm")} · ${this.operationTitle(confirm.operation)}</button>
         </div>
       </section>`:nothing}
       ${this.notice?html`<p role="status">${this.notice}</p>`:nothing}

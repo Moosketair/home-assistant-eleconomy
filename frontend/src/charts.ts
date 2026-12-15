@@ -2,6 +2,7 @@ import { LitElement, css, html, nothing, svg } from "lit";
 import { styleMap } from "lit/directives/style-map.js";
 import { repeat } from "lit/directives/repeat.js";
 import { chartStamp, clock, coverageLabel, fmt, labelDate, labelOf, metricFor, metricStatus, num, tone, tr } from "./model.ts";
+import { subscriptionOnly } from "./finance-ux.ts";
 import type { Labels, Metric, Orientation, Row, Sample, Unit } from "./model.ts";
 
 export function labelPlan(n: number, width: number, mode: Labels, orientation: Orientation, chars: number) {
@@ -106,6 +107,7 @@ export class Bars extends LitElement {
     const tick=(v:number)=>fmt(v,this.unit,this.lang,this.decimals??
       Math.min(20,Math.max(0,2-Math.floor(Math.log10(Math.abs(v)||1)))));
     const status = (r: Row) => metricStatus(r,metric);
+    const qualifier=(r:Row)=>subscriptionOnly(r,metric)?t("Abonnement seul","Subscription only"):labelOf(status(r),this.lang);
     const dense=points.length*58>this.width;
     const display = points.map(n => dense?format(n).replace(`\u00a0${this.unit}`,""):format(n));
     const layout = labelPlan(points.length, this.width, this.labels, this.orientation, Math.max(...display.map(v => v.length)));
@@ -142,7 +144,7 @@ export class Bars extends LitElement {
                const show = v !== null && this.labels !== "never" && i % layout.step === 0 &&
                  (i===0||this.labels==="always"||points.length-i>layout.step/2);
               const y = Math.max(0, Math.min(100, (Math.max(0, val) - min) / vertical * 100));
-               const info = `${chartStamp(label,this.lang)} · ${v === null ? t("Indisponible", "Unavailable") : format(v, true)} · ${labelOf(status(r), this.lang)}`;
+               const info = `${chartStamp(label,this.lang)} · ${v === null ? t("Indisponible", "Unavailable") : format(v, true)} · ${qualifier(r)}`;
                return html`<button type="button" class="column ${i === this.selected ? "selected" : ""}" data-label=${label} aria-label=${info}
                   tabindex=${i===Math.max(this.selected,0)?"0":"-1"}
                   aria-pressed=${i === this.selected ? "true" : "false"} @focus=${() => this.selected = i}
@@ -168,7 +170,7 @@ export class Bars extends LitElement {
           : key === "kwh" ? t("Consommation sans ventilation", "Consumption without breakdown") : labelOf(key, this.lang)}</span>`)}</div>` : nothing}
       ${this.rows.some(r=>status(r)==="provisional") ? html`<small class="provisional-key">${t("Barre pointillée : cumul provisoire","Dashed bar: provisional total")}</small>` : nothing}
        <div class="detail" role="status">${pick ? html`<b>${chartStamp(pick.label ?? pick.day ?? "",this.lang)} · ${format(points[this.selected], true)}</b>
-        · ${labelOf(status(pick), this.lang)}
+         · ${qualifier(pick)}
         ${this.reference?html`<span>${t("Référence","Reference")} ${chartStamp(ref?.label??"",this.lang)}
           ${ref?.last&&ref.last!==ref.label?` – ${chartStamp(ref.last,this.lang)}`:""} : ${format(refs[this.selected],true)}</span>`:nothing}
         ${this.drill&&pick.label&&points[this.selected]!=null?html`<button @click=${()=>this.drill!(pick.label!)}>${t("Explorer","Explore")}</button>`:nothing}
@@ -186,7 +188,7 @@ export class Bars extends LitElement {
              ${t("Mesures directes","Direct measurements")} : ${fmt(pick.direct_coverage_us/pick.day_us*100,"%",this.lang,1)}</span>` : nothing}
          ` : nothing}
         ${(pick.segments?.[metric] ?? []).map(s => html`<span>${labelOf(s.key, this.lang)} : ${format(num(s.value), true)}</span>`)}` :
-      t("Survoler, toucher ou sélectionner une barre pour le détail.", "Hover, touch or select a bar for details.")}</div>`;
+      t("Sélectionnez une barre.", "Select a bar.")}</div>`;
   }
   private scrollPlot(direction: number) {
     const port=this.renderRoot.querySelector(".scroll");

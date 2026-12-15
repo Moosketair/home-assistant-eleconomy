@@ -17,11 +17,23 @@ export const design=css`
   [data-motion=false] *{transition:none!important;animation:none!important}
   .hero{border:0;background:none;padding:16px 0 8px}
   .brand img{width:38px}.brand svg{width:176px}.brand small{display:none}
-  nav{grid-template-columns:repeat(5,1fr) auto;gap:6px;border-bottom:1px solid var(--divider-color);
+  nav.primary{grid-template-columns:repeat(4,1fr);gap:6px;border-bottom:1px solid var(--divider-color);
     padding:0 0 10px;margin-bottom:12px}
   nav a{white-space:normal;text-align:center;padding:6px}
-  nav a:last-child span,nav .short{display:none}
-  nav a:last-child{width:48px}
+  nav.utilities{display:flex;margin:0;gap:4px}
+  nav.utilities a{font-size:.92rem;padding:6px 12px}
+  .import-note a,.recovery summary{display:flex;align-items:center;min-height:44px;font-weight:600;color:inherit}
+  .recovery summary:before{content:"＋";margin-right:8px}.recovery[open] summary:before{content:"−"}
+  .recovery[open]{background:var(--card-background-color);padding:12px;border-radius:14px}
+  .recovery .import-tile{padding:0;border:none;box-shadow:none}
+  .import-note a{text-decoration:none;justify-content:center;background:color-mix(in srgb,var(--econ-accent) 9%,transparent);border-radius:12px}
+  .import-note a{gap:6px;flex-wrap:wrap;padding:6px}.import-note progress{width:min(120px,35%)}
+  .slot.today>.tile{background:color-mix(in srgb,var(--econ-accent) 10%,var(--card-background-color));border-color:color-mix(in srgb,var(--econ-accent) 45%,transparent)}
+  .slot.today .amount{font-size:clamp(2rem,10cqi,3.4rem);letter-spacing:-.03em}
+  .slot.today .tip{min-height:44px}
+  .finance-help a{position:relative;z-index:2}
+  .finance-help p{margin-block:5px}
+  .quartet:empty{display:none}
   nav a[aria-current=page]{color:color-mix(in srgb,var(--econ-accent) 48%,var(--primary-text-color));
     background:color-mix(in srgb,var(--econ-accent) 14%,var(--card-background-color))}
   .tile,.slot>.tile,.tile.accent,.tile.blue,.tile.yellow,.tile.forecast{background:var(--card-background-color,#fff);
@@ -35,7 +47,7 @@ export const design=css`
   .slot>.tile{height:100%}.slot.history{--econ-chart-min:146px;--econ-chart-max:205px}
   @container panel (min-width:1041px){.stacked>.history{grid-row:span 2;--econ-chart-max:254px}}
   .slot:is(.power,.tariff)>.tile{padding-block:14px}
-  .slot.power{--econ-power-height:62px}
+  .slot.power{--econ-power-height:100px}
   .slot.power .power-window{float:right;margin-left:10px;font-size:.88rem}
   @container slot (min-width:460px){
     .power :is(.amount,.secondary-value){display:inline-block;vertical-align:middle;margin:0 10px 0 0}
@@ -51,7 +63,8 @@ export const design=css`
   .tile .device button{min-height:34px}
   .tile .device-name ha-icon{align-self:center}
   .slot .amount{font-size:clamp(1.38rem,10cqi,2.1rem)}
-  .slot.today .money{display:grid;grid-template-columns:minmax(0,1fr) min(42%,6.5rem);min-height:2.25rem}
+  .slot.today .money{display:grid;grid-template-columns:minmax(0,1fr) auto;min-height:2.25rem}
+  .slot.today .amount{overflow-wrap:anywhere}
   .slot.today .variation{max-width:100%;justify-self:start}
   .slot.settlement .amount{font-size:clamp(1.25rem,6.6cqi,1.85rem)}
   .metric,.slot .metric{display:flex;flex-direction:column;justify-content:center;min-height:136px}
@@ -66,7 +79,7 @@ export const design=css`
   .custom-list .tools{padding:8px;border-bottom:1px solid var(--divider-color);margin:0}
   .custom-list label:first-child{width:100%}
   .section-stack{grid-template-columns:minmax(0,1fr);gap:14px}
-  .quartet{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+  .quartet{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:14px}
   .quartet .amount{margin-block:8px;font-size:clamp(1.2rem,2vw,1.8rem)}
   .tile.settlement-lead{border-inline-start:4px solid var(--econ-accent);
     background:color-mix(in srgb,var(--econ-accent) 5%,var(--card-background-color,#fff))}
@@ -139,13 +152,16 @@ export const design=css`
   @container panel (max-width:700px){
     main{padding:0 10px calc(92px + env(safe-area-inset-bottom))}
     .hero{padding-block:10px}.hero,.brand{gap:7px}.brand svg{width:135px}.refresh small{display:none}
-    nav{position:fixed;bottom:0;inset-inline:0;margin:0;z-index:15;gap:0;grid-template-columns:repeat(6,minmax(0,1fr));
+    nav.primary{position:fixed;bottom:0;inset-inline:0;margin:0;z-index:15;gap:0;grid-template-columns:repeat(4,minmax(0,1fr));
       border-top:1px solid var(--divider-color);background:var(--card-background-color,#fff);padding:5px 0 calc(5px + env(safe-area-inset-bottom))}
-    nav a,nav a:last-child{flex-direction:column;gap:4px;font-size:clamp(10px,2.8vw,13px);padding:5px 0;width:auto;min-height:54px}
-    nav a span,nav a:last-child span{display:none}nav a .short,nav a:last-child .short{display:block}
+    nav.primary a{flex-direction:column;gap:4px;font-size:clamp(12px,3.4vw,14px);padding:5px 0;min-height:54px}
+    nav.utilities a{padding:0;min-width:44px}nav.utilities a:first-child span{display:none}
+    nav.utilities a:last-child ha-icon{display:none}
+    .brand img{width:30px}.brand svg{width:100px}
+    .hero .refresh button,.hero .menu{padding:5px;min-width:38px}
     .tiles{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}
     .tiles>.slot{grid-column:span 2}
-    .tiles>.slot:is(.today,.yesterday,.month,.year){grid-column:span 1}
+    .tiles>.slot:is(.yesterday,.year){grid-column:span 1}
     .slot>.tile,.tile{padding:12px}
     .slot.tariff :is(.tile-heading,.chips){display:inline-flex;vertical-align:middle;margin:0 8px 0 0;max-width:100%}
     .periods{gap:6px;padding:0}
@@ -177,7 +193,7 @@ export const design=css`
     .money{gap:4px}.quiet{font-size:.79rem}
   }
   @container panel (max-width:355px){
-    nav a .short,nav a:last-child .short{display:none}
+    .brand svg{width:80px}.brand img{display:none}
     .quartet,.history-totals{grid-template-columns:1fr}
     .history-totals .metric{display:grid;grid-template-columns:1fr auto;gap:3px}
     .history-totals .money{margin:0}.history-totals .variation{max-width:none}
