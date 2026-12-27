@@ -14,7 +14,7 @@ from .engine.model import bounds, day_at, stamp
 from .history import _continuity, _series, matches_history, repair_series, review_series, series_signatures
 from .nucleus.imports import Imports, TERMINAL, recorder_report
 from .nucleus.store import Stale, dump
-from .recorder_port import SeriesChanged, fetch, fetch_batch
+from .recorder_port import RecorderWindow, SeriesChanged, SnapshotBudgetExceeded, fetch, fetch_batch
 from .recorder_statistics import RecorderStatisticsUnavailable
 from .sources import recorder_identity_binding
 
@@ -26,6 +26,12 @@ def _parameters(runtime, request, sources):
     if "v10_continuity" in request:
         params["reconstruction"] = True
     return params
+
+
+def _smaller_portion(portion):
+    """Keep (day, scope) intact when reducing an oversized snapshot."""
+    splits = [i for i in range(1, len(portion)) if portion[i-1][:2] != portion[i][:2]]
+    return portion[:min(splits, key=lambda i: abs(2*i - len(portion)))] if splits else portion
 
 
 def _handoff(store, db, request, params, era, previous):
@@ -438,16 +444,21 @@ async def replay(runtime, request):
                 return {}, "excluded", generation
             if not admitted(role) or runtime.recorder_generation(source.entity) != generation:
                 return {}, "excluded", generation
-            outcome = ("partial" if getattr(result, "raw_limited", False) else "ok") if result else "missing"
+            outcome = "partial" if getattr(result, "raw_limited", False) else ("ok" if result else "missing")
             return result, outcome, generation
 
-        async def recover(portion):
+        async def recover(portion, *, statistics_only=False):
             batch = []
             now = runtime.now()
             planned = [(label, role, *prepare(label, role, now)) for label, _, role in portion]
             requests = [item for _, _, _, item in planned if item]
+            if statistics_only:
+                # All linked lanes are reread together. Keep the identity,
+                # time fence and signature, but do not use a partial raw guard.
+                requests = [(reader, (core, source, policy, day, zone, False, since), options)
+                            for reader, (core, source, policy, day, zone, _, since), options in requests]
             try:
-                if len(requests) > 1:
+                if requests and (statistics_only or len(requests) > 1):
                     results = await instance.async_add_executor_job(fetch_batch, hass, requests)
                 elif requests:
                     reader, args, options = requests[0]
@@ -456,6 +467,8 @@ async def replay(runtime, request):
                     results = []
             except SeriesChanged as err:
                 results = [err]
+            except SnapshotBudgetExceeded:
+                raise
             except RecorderStatisticsUnavailable:
                 for _, role, _, item in planned:
                     if item:
@@ -465,7 +478,10 @@ async def replay(runtime, request):
             for label, role, generation, item in planned:
                 if not valid():
                     raise Stale("Recorder request superseded")
-                accepted = await accept(role, generation, next(answers) if item else None)
+                result = next(answers) if item else None
+                if statistics_only and isinstance(result, RecorderWindow):
+                    result.raw_limited = item[1][5]
+                accepted = await accept(role, generation, result)
                 batch.append((label, role, *accepted))
             return batch
 
@@ -516,13 +532,32 @@ async def replay(runtime, request):
                         portion = portion[:position]
                         break
                     epochs.add(epoch)
-            size = len(portion)
             async with runtime.recorder_replay_lock:
+                while valid():
+                    try:
+                        batch = await recover(portion)
+                        break
+                    except SnapshotBudgetExceeded:
+                        smaller = _smaller_portion(portion)
+                        if len(smaller) < len(portion):
+                            portion = smaller
+                            continue
+                        if not valid():
+                            return
+                        try:
+                            batch = await recover(portion, statistics_only=True)
+                        except SnapshotBudgetExceeded:
+                            # No usable snapshot for this group. Record the
+                            # gap without publishing evidence or stalling the plan.
+                            _LOGGER.warning("Eleconomy Recorder read budget exhausted for %s (%s units)", label,
+                                            len(portion))
+                            batch = [(day, lane, {}, "snapshot_timeout", None) for day, _, lane in portion]
+                        break
+                else:
+                    return
                 if not valid():
                     return
-                batch = await recover(portion)
-                if not valid():
-                    return
+                size = len(portion)
                 if size > 1:
                     batch = [(label, role, result, outcome, generation)
                              if not (result or getattr(result, "physical_cut", False)) or admitted(role)

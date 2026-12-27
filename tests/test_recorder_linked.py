@@ -1,15 +1,22 @@
 """Recorder read cuts over linked inputs, and reset context before the window."""
 
+import asyncio
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from datetime import timedelta
+from decimal import Decimal
 from fractions import Fraction
+from functools import partial
+from threading import Event
+from types import SimpleNamespace
 
 import pytest
 from homeassistant.helpers.recorder import DATA_INSTANCE
 
+from custom_components.eleconomy import nucleus_recorder, runtime as runtime_module
 from custom_components.eleconomy import recorder_port as port
-from custom_components.eleconomy.engine.model import HOUR, Policy
+from custom_components.eleconomy.engine.model import Counter, CounterBoundary, CounterWindow, HOUR, Policy, Reading, bounds
+from custom_components.eleconomy.nucleus.imports import Imports
 from tests.test_collection_p1 import DAY, METER, UTC, recorder_cut  # noqa: F401
 from tests.test_collection_recovery import configured, open_store
 
@@ -42,6 +49,148 @@ def correct(writer):
 def recover(hass, sources=LANES):
     return port.fetch_batch(hass, [(port.fetch, (hass, s, Policy(), TOMORROW, UTC, False, 0), {})
                                    for s in sources])
+
+
+def test_snapshot_deadline_aborts_raw_pages_without_a_window(recorder_cut, monkeypatch):
+    hass = recorder_cut(raw=[(0, 100), (HOUR, 101), (2*HOUR, 102)])
+    monkeypatch.setattr(port, "RAW_PAGE_SIZE", 1)
+    clock = iter((0., .1, .6))
+    monkeypatch.setattr(port, "monotonic", lambda: next(clock))
+    with pytest.raises(port.SnapshotBudgetExceeded, match="snapshot budget"):
+        port.fetch(hass, METER, Policy(energy_gap=HOUR), DAY, UTC, True, 0)
+
+
+def test_statistics_retry_cannot_use_either_side_of_a_pending_index(recorder_cut, tmp_path):
+    hass = recorder_cut(hourly=[(23, 1000, 0, None), (24, 1020, 20, None), (25, 1021, 21, None),
+                                (26, 1022, 22, None)])
+    point = Reading(24*HOUR, Decimal(1020), counter=Counter(Decimal(1000), 24*HOUR-1, broken="outlier"))
+    boundary = CounterBoundary(TOMORROW, point, ((24, Decimal(1020)),))
+    store, epochs = configured(tmp_path/"pending", METER)
+    window = port.RecorderWindow()
+    window.physical_cut = CounterWindow(None, boundary)
+    epoch = epochs[METER.role]
+    store.import_window(epoch, TOMORROW, window, commit_guard=nullcontext)
+    statistics = port.fetch(hass, METER, Policy(max_kw=Decimal(36)), TOMORROW, UTC, False, 0)
+    assert sum(s.value for s in statistics["statistics"]) == 22
+    store.import_window(epoch, TOMORROW, statistics, commit_guard=nullcontext)
+    assert store.read("grid", TOMORROW).view.kwh == 1
+    assert store.recorder_boundary(epoch) == boundary
+    store.finish_collection()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["statistics", "timeout", "pending"])
+async def test_history_budget_recovers_from_saved_cursor_without_splitting_linked_day(
+        recorder_cut, tmp_path, monkeypatch, case):
+    hass, _ = linked(recorder_cut)
+    instance = hass.data[DATA_INSTANCE]
+    path = tmp_path/"resumed"
+    store, epochs = configured(path, *LANES)
+    now = bounds(TOMORROW, UTC)[1] + HOUR
+    request = {"id": "resume", "first": str(DAY-timedelta(days=43)), "end": str(TOMORROW+timedelta(days=1)),
+               "range": "custom", "correct": True}
+    params = nucleus_recorder._parameters(SimpleNamespace(epochs=epochs), request, LANES)
+    jobs = Imports(store)
+    jobs.start("resume", params, era=0)
+    days = [DAY+timedelta(days=i) for i in range(-43, 2 if case == "pending" else 3)]
+    jobs.plan("resume", [(day, "grid", lane.role) for day in days for lane in LANES], era=0)
+    jobs.publish("resume", 0, [([], "missing")]*3, store.ticket([]))
+    jobs.stop("resume", "interrupted", era=0)
+    boundary = None
+    if case == "pending":
+        point = Reading(47*HOUR, Decimal(110), counter=Counter(Decimal(100), 47*HOUR-1, broken="outlier"))
+        boundary = CounterBoundary(TOMORROW, point, ((47, Decimal(110)),))
+        window = port.RecorderWindow()
+        window.physical_cut = CounterWindow(None, boundary)
+        store.import_window(epochs[METER.role], TOMORROW, window, commit_guard=nullcontext)
+    store.finish_collection()
+    store, epochs = configured(path, *LANES)
+    jobs = Imports(store)
+
+    async def execute(operation, *args):
+        return operation(*args)
+
+    async def accept(*args):
+        return True
+
+    async def persist():
+        pass
+
+    hass.async_add_executor_job = instance.async_add_executor_job = execute
+    instance.auto_purge, instance.keep_days = True, 2
+    flags = SimpleNamespace(
+        hass=hass, store=store, sources={s.entity: s for s in LANES}, epochs=epochs, stopping=Event(), invalid=set(),
+        configured_history_request=request, recorder_history={}, recorder_replay_lock=asyncio.Lock(),
+        now=lambda: now, replay_ready=lambda: True, commit_history=execute, notify=lambda *a, **k: None,
+        recorder_generation=lambda _: 0, replacement_since=lambda _: 0, remember_recorder=lambda *args: None,
+        persist_recorder_history=persist, pin_recorder_window=accept, recorder_commit_guard=lambda _: nullcontext(),
+    )
+    readings = []
+    fetch_batch = port.fetch_batch
+    raw_states = port._raw_states
+    hourly = port.hourly_statistics
+    target_start, target_end = bounds(TOMORROW, UTC)
+
+    def batch(core, requests):
+        readings.append([(args[3], args[1].role, args[5]) for _, args, _ in requests])
+        if len(requests) > len(LANES):
+            raise port.SnapshotBudgetExceeded("fixture large batch")
+        return fetch_batch(core, requests)
+
+    def raw(core, entity, start, end, **kwargs):
+        if kwargs["window_start"] == target_start:
+            raise port.SnapshotBudgetExceeded("fixture dense prefix")
+        return raw_states(core, entity, start, end, **kwargs)
+
+    def statistics(core, entity, start, end, **kwargs):
+        if case == "timeout" and end == target_end:
+            raise port.SnapshotBudgetExceeded("fixture slow statistics")
+        return hourly(core, entity, start, end, **kwargs)
+
+    monkeypatch.setattr(nucleus_recorder, "recorder_identity_binding", lambda _, source: (source.identity, 0, 0))
+    monkeypatch.setattr(nucleus_recorder, "fetch_batch", batch)
+    monkeypatch.setattr(port, "_raw_states", raw)
+    monkeypatch.setattr(port, "hourly_statistics", statistics)
+    await nucleus_recorder.replay(flags, request)
+    progress = jobs.status("resume")
+    assert progress["cursor"] == progress["total"] == len(days)*len(LANES)
+    assert progress["status"] == "partial"
+    assert readings[0][0][0] == days[1] and any(len(batch) > len(LANES) for batch in readings)
+    target = [batch for batch in readings if batch[0][0] == TOMORROW]
+    assert target == [[(TOMORROW, source.role, raw) for source in LANES] for raw in (True, False)]
+    assert [store.recorder_boundary(epochs[s.role]) for s in LANES] == [boundary, None, None]
+    view = store.read("grid", TOMORROW).view
+    if case == "timeout":
+        assert view.kwh is None
+        assert progress["outcome_counts"]["snapshot_timeout"] == len(LANES)
+        assert all(row["snapshot_timeout_days"] == [str(TOMORROW)] for row in progress["report_by_source"].values())
+    elif case == "pending":
+        assert view.kwh == 0
+        assert not view.alternative
+        flags.history_reset, flags._closed_request, flags._closed_stamps = {}, None, {}
+        flags._closed_batches = runtime_module.Runtime._closed_batches
+        flags._recover_window = partial(runtime_module.Runtime._recover_window, flags)
+        flags.recorder_history = {str(epochs[s.role]): {
+            "entity": s.entity, "epoch": epochs[s.role], "binding": [s.identity, 0, 0],
+            "series": [i, "kWh"], "since": 0,
+        } for i, s in enumerate((METER, HP, HC), 1)}
+        monkeypatch.setattr(runtime_module, "recorder_identity_binding",
+                            lambda _, source: (source.identity, 0, 0))
+        await runtime_module.Runtime._recheck_closed(flags, instance, {"grid": LANES}, TOMORROW+timedelta(days=1))
+        assert (METER.role, TOMORROW) in flags._closed_stamps
+        assert store.read("grid", TOMORROW).view.kwh == 0
+        assert jobs.status("resume") == progress
+    else:
+        assert view.kwh == 10
+        assert {g.series.category for g in view.alternative} == {"hp", "hc"}
+        assert progress["published"] == len(LANES)
+    count = len(readings)
+    store.finish_collection()
+    store, epochs = configured(path, *LANES)
+    flags.store, flags.epochs = store, epochs
+    await nucleus_recorder.replay(flags, request)
+    assert len(readings) == count and Imports(store).status("resume") == progress
+    store.finish_collection()
 
 
 def test_independent_windows_cannot_attest_a_partition(recorder_cut, tmp_path):

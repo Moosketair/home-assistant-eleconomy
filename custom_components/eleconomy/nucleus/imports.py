@@ -128,7 +128,8 @@ class Imports:
                 raise Stale("Not current import work")
             changes = []
             for (day, scope, source), (proofs, outcome) in zip(plan[start:length], units):
-                if outcome not in ("ok", "partial", "missing", "excluded", "duplicate", "redundant") or any(
+                if outcome not in ("ok", "partial", "missing", "excluded", "duplicate", "redundant",
+                                   "snapshot_timeout") or any(
                         (c.day.isoformat(), c.scope, c.series.source) != (day, scope, source) for c in proofs):
                     raise ValueError("Unexpected import unit")
                 changes.extend(proofs)
@@ -152,6 +153,8 @@ class Imports:
                 p["outcomes"].append(support)
                 stats = p.setdefault("report_by_source", {}).setdefault(
                     source, {"complete_days": 0, "partial_days": 0, "missing_days": 0})
+                if outcome == "snapshot_timeout":
+                    stats.setdefault("snapshot_timeout_days", []).append(day)
                 size = end-anchor
                 metric = ("complete_days" if support == ((0, size),) else "partial_days"
                           if available else "missing_days")

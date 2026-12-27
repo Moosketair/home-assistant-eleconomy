@@ -1355,6 +1355,20 @@ class HAStore(Store):
                 s = replace(s, recorder_cut=cut)
             levels = getattr(results, "levels", {}) if origin == "statistics" else {}
             if levels:
+                # Only a mixed cut with actual raw evidence can settle a
+                # pending rejection. This also covers later statistics-only
+                # rechecks of cells omitted by the historical retry.
+                if isinstance(physical_cut, CounterWindow):
+                    boundary = physical_cut.closing
+                else:
+                    recorder_scope, recorder_series = self.series(epoch, "recorder")
+                    boundary = self._counter_boundary(db, self._boundary_key(recorder_scope, recorder_series))
+                if boundary and boundary.pending:
+                    pending = set(boundary.pending)
+                    denied = {h for h, level in levels.items() if (h, level) in pending}
+                    cells = tuple(c for c in cells if c.start//HOUR not in denied and c.start//HOUR-1 not in denied)
+                    if not cells:
+                        continue
                 opposed = self._get(db, self._opposed_key(epoch, day), {})
                 if isinstance(physical_cut, CounterWindow) and physical_cut.opposed:
                     for hour, level in physical_cut.opposed:

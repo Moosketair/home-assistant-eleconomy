@@ -25,6 +25,10 @@ class RawBudgetExceeded(Exception):
     """The raw cut cannot be reconciled within its observation budget."""
 
 
+class SnapshotBudgetExceeded(RecorderStatisticsUnavailable):
+    """The coherent snapshot ran out of time, rather than losing its authority."""
+
+
 class SeriesChanged(ValueError):
     """A read cannot use its requested Recorder series authority."""
 
@@ -221,13 +225,16 @@ def _mixed_cut(hass):
                     conn.exec_driver_sql("BEGIN")
             else:
                 session.connection(execution_options={"isolation_level": "REPEATABLE READ"})
-            started = monotonic()
-            session.info["eleconomy_deadline"] = started + .5
+            session.info["eleconomy_deadline"] = monotonic() + .5
             yield session
-        if monotonic()-started > .5:
-            raise RecorderStatisticsUnavailable("Recorder read exceeded snapshot budget")
+            _check_snapshot_budget(session)
     except SQLAlchemyError:
         raise RecorderStatisticsUnavailable("Recorder read snapshot unavailable") from None
+
+
+def _check_snapshot_budget(session):
+    if monotonic() >= session.info.get("eleconomy_deadline", float("inf")):
+        raise SnapshotBudgetExceeded("Recorder read exceeded snapshot budget")
 
 
 def _raw_states(hass, entity, start, end, *, session=None, window_start=None):
@@ -260,8 +267,7 @@ def _raw_states(hass, entity, start, end, *, session=None, window_start=None):
         last_value = pending = None
         with reader.execute(statement) as result:
             for page in result.partitions():
-                if prefix and monotonic() >= reader.info.get("eleconomy_deadline", float("inf")):
-                    raise RecorderStatisticsUnavailable("Recorder read exceeded snapshot budget")
+                _check_snapshot_budget(reader)
                 for at, value, attrs in page:
                     ts = round(at*1_000_000)
                     if ts < window_start:
