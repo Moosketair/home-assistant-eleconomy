@@ -59,6 +59,14 @@ def catalogue(runtime, choices=None):
     return records
 
 
+def dependency(runtime, request):
+    """Scalar requests sharing an executor lane need not share an index."""
+    _, asset = request
+    if asset is None:
+        return runtime.scope
+    return asset.detail if asset.detail.startswith("equipment:") else None
+
+
 @dataclass(frozen=True)
 class Value:
     value: object = None

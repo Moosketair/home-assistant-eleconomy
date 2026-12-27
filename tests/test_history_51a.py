@@ -1,7 +1,7 @@
 """Recorder continuity on disposable volumes; no pilot data or transports."""
 
 import asyncio
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import replace
 from datetime import timedelta
@@ -90,7 +90,7 @@ def _durable_replay(store):
 @pytest.mark.parametrize("event", [
     "removed", "registry", "unknown", "replaced", "same", "before_commit", "already_changed",
     "already_absent_unknown", "already_absent_replaced", "already_changed_durable", "old_runtime",
-    "old_policy", "old_depth", "write_failure", "commit_failure", "after_read", "outside",
+    "old_policy", "old_depth", "write_failure", "write_rejected", "commit_failure", "after_read", "outside",
     "zone", "midnight", "policy", "registry_all", "role_revoked", "lost_sums", "cancel", "cancel_after_decision",
     "timeout", "contended", "same_id", "missing_mirror",
 ])
@@ -287,6 +287,23 @@ async def test_admission_preserves_in_progress_recovery_if_review_becomes_stale(
             with monkeypatch.context() as patch:
                 patch.setattr(Imports, "start", rollback)
                 response = await flows.async_configure(flow_id, payload)
+        elif event == "write_rejected":
+            start = Imports.start
+
+            def refuse(self, *args, **kwargs):
+                db = kwargs["_db"]
+
+                def deny(action, table, *_):
+                    if action == sqlite3.SQLITE_INSERT and table == "jobs":
+                        return sqlite3.SQLITE_DENY
+                    return sqlite3.SQLITE_OK
+
+                db.set_authorizer(deny)
+                start(self, *args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(Imports, "start", refuse)
+                response = await flows.async_configure(flow_id, payload)
         elif event in ("commit_failure", "cancel_after_decision"):
             transaction = runtime.store._tx
             reached_commit = Event()
@@ -421,6 +438,14 @@ async def test_admission_preserves_in_progress_recovery_if_review_becomes_stale(
             assert await hass.async_add_executor_job(_durable_replay, runtime.store) == durable
     finally:
         release.set()
+    if event == "write_failure":
+        # A statement error without a SQLite classification leaves the
+        # collection closed, even though the handoff itself rolled back.
+        await asyncio.wait_for(asyncio.shield(runtime.history_task), 10)
+        assert runtime.store.barrier.failed
+        assert runtime.history_status["status"] == "interrupted"
+        assert await hass.async_add_executor_job(_durable_replay, runtime.store) == durable
+        return
     await _done(hass, entry)
     final = await hass.async_add_executor_job(jobs.status, job)
     if event in ("outside", "after_read", "cancel_after_decision"):
@@ -647,6 +672,15 @@ async def test_old_proof_never_authorizes_incompatible_recorder_history(setup_ha
     assert (await _repair(hass, entry, meter, first, history_range="custom",
                           history_start=str(late)))["type"] == "create_entry"
     previous = await _done(hass, entry)
+    before = await hass.async_add_executor_job(previous.store.day, late, "grid_import")
+    assert before["total"]["value"] == "24"
+
+    def retained():
+        with closing(sqlite3.connect(previous.store.path.as_uri()+"?mode=ro", uri=True)) as db:
+            return db.execute("SELECT revision,payload FROM days WHERE scope='grid' AND day=? AND bridge=0",
+                              (str(late),)).fetchone()
+
+    kept = await hass.async_add_executor_job(retained) if change in ("rename", "recreate") else None
     registry = er.async_get(hass)
     if change == "options":
         from homeassistant.components.sensor import DOMAIN as SENSOR_DOMAIN
@@ -671,6 +705,16 @@ async def test_old_proof_never_authorizes_incompatible_recorder_history(setup_ha
     await _flush_recorder(hass)
     if change in ("rename", "recreate"):
         assert meter in previous.invalid
+        for day in (first, late):
+            row = await hass.async_add_executor_job(previous.store.day, day, "grid_import")
+            if row is not None and not row["pending"]:
+                # Only an exact copy of the already published late day may
+                # survive the registry change. No new epoch acquires it.
+                assert day == late and row == before
+            elif row is not None:
+                assert row == {"pending": True, "total": None, "local": []}
+        assert kept is not None and await hass.async_add_executor_job(retained) == kept
+        return
     else:
         assert (await _repair(hass, entry, meter, first, history_identity="unknown"))["type"] == "create_entry"
         previous = await _done(hass, entry)
@@ -704,7 +748,8 @@ async def test_new_statistic_series_cannot_inherit_an_unchanged_registry_boundar
     before = await hass.async_add_executor_job(old.store.day, late, old.scope)
     assert Decimal(before["total"]["value"]) == 24
     finance = await hass.async_add_executor_job(old.finance.history, old.scope, late, late+timedelta(days=1))
-    assert finance["days"][0]["justified_energy"] == Fraction(24, 5)
+    assert finance["days"][0]["justified_energy"] is None
+    assert finance["days"][0]["estimated_energy"] == Fraction(24, 5)
     async_update_statistics_metadata(hass, meter, new_statistic_id="sensor.detached_history")
     await _flush_recorder(hass)
     start = dt_util.as_utc(dt_util.parse_datetime(f"{first}T00:00:00+00:00"))
@@ -792,23 +837,25 @@ async def test_current_recovery_pins_the_original_statistic_signature(setup_ha, 
                                       until=bounds(day, zone)[1])
 
     persisted_before_publish = []
-    import_day = runtime.store.import_day
+    import_window = runtime.store.import_window
 
-    def require_signature(epoch, day, origin, spans, *args, **kwargs):
-        if epoch == runtime.epochs["energy"] and day == first and origin == "statistics":
+    def require_signature(epoch, day, window, *args, **kwargs):
+        if epoch == runtime.epochs["energy"] and day == first and "statistics" in window:
             saved, _ = runtime.store.recorder_history((epoch,))
             assert saved[str(epoch)]["series"][1] == "kWh"
+            assert window.signature == saved[str(epoch)]["series"]
             persisted_before_publish.append(saved[str(epoch)]["series"])
-        return import_day(epoch, day, origin, spans, *args, **kwargs)
+        return import_window(epoch, day, window, *args, **kwargs)
 
     with monkeypatch.context() as publication:
-        publication.setattr(runtime.store, "import_day", require_signature)
+        publication.setattr(runtime.store, "import_window", require_signature)
         await recover(meter, first)
     assert len(persisted_before_publish) == 1
     old_bill = await hass.async_add_executor_job(runtime.finance.history, runtime.scope, first, first+timedelta(days=1))
     old_day = await hass.async_add_executor_job(runtime.store.day, first, runtime.scope)
     assert Decimal(old_day["total"]["value"]) == 24
-    assert old_bill["days"][0]["justified_energy"] == Fraction(24, 5)
+    assert old_bill["days"][0]["justified_energy"] is None
+    assert old_bill["days"][0]["estimated_energy"] == Fraction(24, 5)
     if event == "missed_edit_on_failed_unload":
         async def refuse(target, platforms):
             assert target is entry and runtime.stopping.is_set() and not runtime.unsub
@@ -979,35 +1026,40 @@ async def test_exact_history_upgrade(setup_ha, monkeypatch, tmp_path, route):
     if route == "beta4-beta5-foreign":
         # A foreign v10 with the same entity/series binding must never unlock
         # the previous beta.5 catalogue. Only this disposable fixture is edited.
-        with sqlite3.connect(legacy) as db:
+        with closing(sqlite3.connect(legacy)) as db, db:
             db.execute("UPDATE epochs SET confirmation = ?", ("a"*32,))
     legacy_hash = sha256(legacy.read_bytes()).hexdigest() if legacy.is_file() else None
+    if route != "beta4":
+        folder = legacy.parent
+        current = folder / f"{expected['id']}.nucleus.sqlite"
+        assert current.is_file()
+        assert not current.with_name(current.name+"-wal").exists()
+        with closing(sqlite3.connect(current.as_uri()+"?mode=ro&immutable=1", uri=True)) as db:
+            assert db.execute("PRAGMA application_id").fetchone() == (0x454C4E33,)
+        before = {p.name: sha256(p.read_bytes()).digest() for p in folder.iterdir() if p.is_file()}
+        hass, _ = await setup_ha(fixture_dir=lab/"ha", recorder=True)
+        entry = hass.config_entries.async_get_entry(expected["id"])
+        assert entry.state is ConfigEntryState.SETUP_ERROR
+        assert getattr(entry, "runtime_data", None) is None
+        await hass.async_stop(force=True)
+        assert current.is_file()
+        assert all(p.is_file() for p in folder.iterdir())
+        assert {p.name: sha256(p.read_bytes()).digest() for p in folder.iterdir()} == before
+        if route == "beta4-beta5":
+            assert legacy_hash == (lab/"v10.sha").read_text()
+        return
     hass, url = await setup_ha(fixture_dir=lab/"ha", recorder=True)
     entry = hass.config_entries.async_get_entry(expected["id"])
     first = date_value(expected["first"])
-    if route == "beta4":
-        from tests.test_nucleus_n4_ha import _approve
+    from tests.test_nucleus_n4_ha import _approve
 
-        assert entry.state is ConfigEntryState.SETUP_ERROR
-        await _approve(hass, url, entry)
-    elif route == "beta5":
-        assert await _kwh(hass, entry.runtime_data, first) is None
-        assert (await _repair(hass, entry, expected["meter"], first, history_identity="unknown"))["type"] == "create_entry"
-    else:
-        old = await _done(hass, entry)
-        assert await _kwh(hass, old, first) is None
-        assert {row["role"] for row in old.history_status["sources"].values()
-                if row["identity_proof"] == "administrator"} == {"tariff:hp", "tariff:hc"}
-        # The public beta.5 receipt cannot by itself prove the identity of
-        # the old v10 file today. Ask for the missing source only.
-        assert (await _repair(hass, entry, expected["meter"], first))["type"] == "create_entry"
+    assert entry.state is ConfigEntryState.SETUP_ERROR
+    await _approve(hass, url, entry)
     runtime = await _done(hass, entry)
     assert await _kwh(hass, runtime, first) == 23
     assert await _kwh(hass, runtime, date_value(expected["late"])) == 24
-    if route != "beta5":
-        assert sha256(legacy.read_bytes()).hexdigest() == legacy_hash
-        if route != "beta4-beta5-foreign":
-            assert legacy_hash == (lab/"v10.sha").read_text()
+    assert sha256(legacy.read_bytes()).hexdigest() == legacy_hash
+    assert legacy_hash == (lab/"v10.sha").read_text()
     request = runtime.history_request
     hass, _ = await setup_ha(restart_from=hass, recorder=True)
     current = await _done(hass, hass.config_entries.async_get_entry(expected["id"]))

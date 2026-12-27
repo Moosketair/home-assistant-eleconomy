@@ -67,7 +67,8 @@ test("pending comes before evidenced coverage or price, and absence is not zero"
   assert.match(text,/\/eleconomy\/contrat/);
   assert.equal(forecastHelp({...projected,total:0},"fr","month"),nothing);
   assert.match(render(forecastHelp({...missing,reason:"observed_exceeds_forecast"},"fr","year")),
-    /Prévision inférieure aux dépenses observées/);
+    /profil estimé ne respecte pas les relevés/);
+  assert.match(render(forecastHelp({...missing,cost_minimum:"4.60"},"fr","year")),/Dépenses d’au moins.*4,60/s);
 });
 
 test("settlement follows distinct cycle and payment evidence and leaves a real zero intact",()=>{
@@ -84,6 +85,12 @@ test("settlement follows distinct cycle and payment evidence and leaves a real z
   assert.match(render(financeHelp({...d,billing:{...missing,total:80},
     settlement:{...s,unknown_future_payment:when}},"fr")),/Vérifier le montant du versement/);
   assert.equal(financeHelp({...d,settlement:{...s,settlement:"0.00"}},"fr"),nothing);
+  assert.match(render(financeHelp({...d,settlement:{...s,settlement:"-2.00",presumed_paid:"3.00"}},"fr")),
+    /Sous réserve/);
+  assert.match(render(financeHelp({...d,settlement:{...s,balance_direction:"due",balance_minimum:"0.60"}},"fr")),
+    /Au moins.*0,60.*à payer/s);
+  assert.match(render(financeHelp({...d,settlement:{...s,balance_direction:"credit",balance_maximum:"-1.00"}},"fr")),
+    /Au moins.*1,00.*à récupérer/s);
   assert.equal(balance("0","fr"),"Équilibre estimé");
 });
 
@@ -95,4 +102,12 @@ test("cycle cost alone on the budget card does not get a payment-specific diagno
   const text=render(budgetView(d,card,"fr"));
   assert.match(text,/Abonnement incomplet/);
   assert.doesNotMatch(text,/Versements à associer/);
+});
+
+test("the card reports unavailable cycle advice independently of the civil-year scenario",()=>{
+  const d=dashboard({annual:{
+    total:"365.00",recommended:null,recommendation_blocked:"next_cycle",
+  } as Dashboard["annual"]});
+  const card={indicators:["recommended_payment"],layout:"horizontal"} as CardOptions;
+  assert.match(render(budgetView(d,card,"fr")),/Conseil indisponible pour le prochain cycle/);
 });

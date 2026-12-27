@@ -8,7 +8,7 @@ from hashlib import sha256
 from .engine.equipment import shares
 from .engine.evidence import catalog_from
 from .engine.finance import consumption_status, days, period_consumption_status, rounded
-from .engine.forecast import MAX_GENERATED_ROWS, PLAN_METADATA, overview, settlement
+from .engine.forecast import MAX_GENERATED_ROWS, PLAN_METADATA, cycle_settlement, overview
 from .engine.model import TEMPO_ZONE, bounds, day_at, instant
 from .engine.tariffs import ONE_DAY, amount
 from .nucleus.proofs import union
@@ -145,10 +145,12 @@ def _budget_levels(data, scope, today):
             return "over"
         return "near" if value >= limit * 9 / 10 else "under"
     dated_level = level(current["actual"], dated_goal)
+    dated_exceeded = level(current["actual_minimum"], dated_goal) == "over"
     current.update(dated_goal=dated_goal, dated_level=(
-                       "unknown" if actual["status"] == "partial" and dated_level != "over" else
+                       "over" if dated_exceeded else
+                       "unknown" if actual["status"] in ("partial", "estimated") or dated_level == "over" else
                        "under_provisional" if dated_level == "under" else dated_level),
-                   monthly_exceeded=level(current["actual"], projection_goal) == "over",
+                   monthly_exceeded=level(current["actual_minimum"], projection_goal) == "over",
                    projected_level=level(data["month"]["total"], projection_goal))
 
 
@@ -171,6 +173,7 @@ def annual_scenario(data, plan, monthly=None, count=None):
     """A complete modelled year, never the remaining portion of a cycle."""
     schedule = plan.get("schedule", {})
     following = data.get("next_cycle") or {}
+    waiting_for_cycle = plan.get("next_count") is not None and following.get("total") is None
     period = following if following.get("total") is not None else data["year"]
     total = period["total"]
     configured = plan.get("next_count") or schedule.get("count")
@@ -183,14 +186,15 @@ def annual_scenario(data, plan, monthly=None, count=None):
     paid = trial * count if trial is not None and count else None
     end = period.get("end", period.get("end_exclusive"))
     start = period.get("start")
-    recommendation = total / count if total is not None and count else None
+    recommendation = total / count if total is not None and count and not waiting_for_cycle else None
     return {
         "start": start, "end": end, "total": total, "count": count, "current": current,
         "monthly": trial, "payments": paid,
         "difference": trial - Fraction(current) if trial is not None and current is not None else None,
         "settlement": total - paid if total is not None and paid is not None else None,
         "recommended": recommendation if recommendation is not None and recommendation <= 1_000_000 else None,
-        "basis": sha256(dump([start, end, str(total), current, configured]).encode()).hexdigest(),
+        "recommendation_blocked": "next_cycle" if waiting_for_cycle else None,
+        "basis": sha256(dump([start, end, str(total), current, configured, waiting_for_cycle]).encode()).hexdigest(),
     }
 
 
@@ -242,8 +246,7 @@ def simulation(finance, scope, today, plan, monthly, now=None):
             for p in plan["payments"]
         ]
     return {"unchanged": data["settlement"], "simulation_basis": _simulation_basis(today, plan, billing),
-            "trial": settlement(billing["total"] if billing else None, trial, today,
-                                billing.get("observed", billing["actual"]) if billing else None)}
+             "trial": cycle_settlement(billing, trial, today)}
 
 
 def chart_row(row, label):
@@ -336,26 +339,55 @@ def _recovery_gap(rows, summary, today, zone):
     return {"start": first, "last": last} if first else None
 
 
-def timeline(finance, scope, start, end, resolution, now=None):
+def timeline(finance, scope, start, end, resolution, now=None, *, include_statistics=False):
     store = finance.store
     with store.transaction(write=False) as db:
         catalog = catalog_from(db, store.zone)
         today = day_at(now, store.zone) if now is not None else None
-        if today is not None and end == today+ONE_DAY:
-            rows = finance.rows(db, catalog, scope, start, today) if start < today else []
-            rows.append(finance.day_row(db, catalog, scope, today, open_at=now))
-        else:
-            rows = finance.rows(db, catalog, scope, start, end)
+        opened = today is not None and end == today+ONE_DAY
+        rows = []
+
+        def observe(day, tariffs):
+            rows.append(finance.day_row(db, catalog, scope, day, tariffs=tariffs,
+                                        open_at=now if opened and day == today else None))
+
+        reference = {}
+        if include_statistics:
+            if not 0 < (end-start).days <= 3660 + int(opened):
+                raise ValueError("Finance range out of bounds")
+            estimate = store.statistical_reference(db, catalog, scope, start, end, open_at=now, observe=observe,
+                                                  display_only=True)
+            reference["statistical_reference"] = estimate
+        if not rows:  # Includes a contested statistical reference.
+            if opened:
+                rows = finance.rows(db, catalog, scope, start, today) if start < today else []
+                rows.append(finance.day_row(db, catalog, scope, today, open_at=now))
+            else:
+                rows = finance.rows(db, catalog, scope, start, end)
+        if include_statistics:
+            explain_statistical_reference(estimate, rows)
         if resolution == "half":
             detail = _half_hours(store, db, catalog, scope, start, now)
             summary = _summary(finance, db, catalog, scope, rows, now)
             return {"summary": summary, "bars": detail, "definition": rows[0], "resolution": "half",
-                    "curve": store.curve_view(db, catalog, start, scope)}
+                    "curve": store.curve_view(db, catalog, start, scope), **reference}
         result = _timeline_rows(rows, resolution, lambda group: _summary(finance, db, catalog, scope, group, now))
+        result.update(reference)
         if resolution == "day" and today is not None and result["summary"]["kwh_status"] in ("partial", "unavailable"):
             if gap := _recovery_gap(rows, result["summary"], today.isoformat(), store.zone):
                 result["recovery_gap"] = gap
         return result
+
+
+def explain_statistical_reference(estimate, rows):
+    if estimate and estimate.get("nature") == "estimated":
+        estimate["shared_with_observed"] = any(
+            row["statistical_coverage_us"] or (
+                row["estimated_energy"] is not None and row["_tariff_proofs"] and
+                any(group.series.origin == "statistics" for group in row["_tariff_proofs"][2])
+            ) for row in rows
+        )
+    return estimate
 
 
 def reliability(store, scope, start, end):

@@ -35,18 +35,20 @@ def apply(store, *changes):
 
 def test_foreign_nucleus_and_alias_are_preserved(tmp_path):
     original = tmp_path / "source.nucleus.sqlite"
-    new_store(original)
+    database = new_store(original).path
     target = tmp_path / "target.nucleus.sqlite"
-    shutil.copyfile(original, target)
-    before = target.read_bytes()
+    target.mkdir()
+    copy = target/database.name
+    shutil.copyfile(database, copy)
+    before = copy.read_bytes()
     with pytest.raises(TransitionRequired, match="another entry"):
         new_store(target, "other")
-    assert target.read_bytes() == before and not target.with_name(target.name+"-wal").exists()
+    assert copy.read_bytes() == before and not copy.with_name(copy.name+"-wal").exists()
     alias = tmp_path / "alias.nucleus.sqlite"
     alias.symlink_to(original)
     with pytest.raises(TransitionRequired, match="Aliased"):
         new_store(alias)
-    assert original.read_bytes() == before
+    assert database.read_bytes() == before
 
 
 def test_unrelated_equal_curve_does_not_price_official_day(tmp_path):

@@ -199,9 +199,9 @@ def temoin_5_decembre(lab):
     lab.close()
     r = lab.read()
     assert r.view.kwh == F("25.612")
-    assert (r.cost.justified_kwh, r.cost.unattributed_kwh, r.cost.unpriced_kwh, r.cost.justified) == (
-        F("25.333"), F(".279"), F(".279"), F("4.037754276"))
-    assert r.cost.estimated is None and r.cost.subscription == F(2339, 3100) and r.cost.total is None
+    assert (r.cost.estimated_kwh, r.cost.unattributed_kwh, r.cost.unpriced_kwh, r.cost.estimated) == (
+         F("25.333"), F(".279"), F(".279"), F("4.037754276"))
+    assert r.cost.justified is None and r.cost.subscription == F(2339, 3100) and r.cost.total is None
     assert r.coverage == {("statistics", "statistical"): 24*HOUR}
     for days in (5, 91):
         lab.purge(days)
@@ -212,7 +212,8 @@ def temoin_5_decembre(lab):
     )):
         scope = f"equipment:{i}"
         statistical_registers(lab, q, hp, hc, scope=scope)
-        assert lab.q(scope=scope) == (F(q), F(expected) if expected else None)
+        report = lab.read(scope=scope)
+        assert (report.view.kwh, report.cost.estimated) == (F(q), F(expected) if expected else None)
 
 
 def temoin_index_prix(lab):
@@ -220,7 +221,7 @@ def temoin_index_prix(lab):
     lab.hc({"hp": ".20", "hc": ".135828"}, at="12:30")
     statistical_registers(lab, 24, 16, 8)
     cost = lab.read().cost
-    assert (cost.justified_kwh, cost.justified, cost.unpriced_kwh, cost.estimated) == (8, F("1.086624"), 16, None)
+    assert (cost.estimated_kwh, cost.estimated, cost.unpriced_kwh, cost.justified) == (8, F("1.086624"), 16, None)
 
 
 def tempo(lab):
@@ -306,7 +307,12 @@ def reprise_reset(lab):
         lab.reopen()
         assert lab.store.checkpoint(scope, M)[1] == lab.at("09:00" if abrupt else "09:10")
         lab.points([("09:00", 102)], scope=scope)
-        lab.points([("09:30", 104), ("09:40", 0), ("09:55", ".5")], scope=scope, session="two")
+        # N1 explicitly specifies a reset. Supply the dated attestation: a
+        # transient reading of zero alone cannot prove this premise.
+        marker = instant(lab.at("09:40")).isoformat()
+        lab.store.collect([(scope, M, Reading(lab.at(t), q, reset), "kWh") for t, q, reset in (
+            ("09:30", 104, None), ("09:40", 0, marker), ("09:55", ".5", marker),
+        )], era=lab.era, session="two")
         r = lab.read(scope=scope)
         assert r.view.kwh == F("2.5" if abrupt else "3.5")
         assert r.view.support[-1:] == ((lab.at("09:40"), lab.at("09:55")),)
@@ -317,9 +323,9 @@ def temoin_jour(lab):
     lab.put([(i, i+1, "1.446") for i in range(10)], s=STAT)
     lab.put([("10:00", "10:20", "5.03")], s=RAW)
     r = lab.read()
-    assert lab.q() == (F("19.49"), F("3.078247248"))
-    assert r.cost.categories == {"hp": F("10.814"), "hc": F("8.676")}
-    assert r.coverage == {("statistics", "statistical"): 10*HOUR, ("recorder", "measured"): 20*60*SECOND}
+    assert lab.q() == (F("5.03"), F(".8836704"))
+    assert r.cost.categories == {"hp": F("5.03")}
+    assert r.coverage == {("recorder", "measured"): 20*60*SECOND}
     assert r.as_of == lab.at("10:20") and r.cost.total is None
     lab.purge()
     assert lab.read() == r
@@ -333,8 +339,8 @@ def equipement(lab):
     lab.put([(1, 2, 2)], s=STAT, day=tomorrow, scope=scope)
     reports = [lab.read(d, scope) for d in (J, tomorrow)]
     assert sum(r.view.kwh for r in reports) == F("22.35")
-    assert sum(r.cost.justified_kwh for r in reports) == 2 and reports[0].cost.unpriced_kwh == F("20.35")
-    assert reports[1].cost.justified == F(".271656") and all(r.cost.subscription is None for r in reports)
+    assert sum(r.cost.estimated_kwh for r in reports) == 2 and reports[0].cost.unpriced_kwh == F("20.35")
+    assert reports[1].cost.estimated == F(".271656") and all(r.cost.subscription is None for r in reports)
     assert lab.q() == (None, None)
     lab.purge(95)
     assert [lab.read(d, scope) for d in (J, tomorrow)] == reports
@@ -357,8 +363,8 @@ def fusion(lab):
         for index in order:
             lab.apply(changes[index])
         r = lab.read(scope=scope)
-        assert (r.view.kwh, r.cost.justified) == (9, F("1.80"))
-        assert r.coverage == {("statistics", "statistical"): 6*HOUR, ("direct", "measured"): 1200*SECOND,
+        assert (r.view.kwh, r.cost.justified) == (3, F(".60"))
+        assert r.coverage == {("direct", "measured"): 1200*SECOND,
                               ("recorder", "measured"): 660*SECOND}
         expected = expected or r.view
         assert r.view == expected
@@ -423,16 +429,16 @@ def retention_stat(lab):
     lab.put([(0, 1, 1), (1, 2, 1)], s=STAT)
     lab.price(".30", version=2)
     r = lab.read()
-    assert lab.q() == (2, F(".60"))
+    assert r.view.kwh == 2 and r.cost.estimated == F(".60") and r.cost.justified is None
     lab.purge()
     lab.reopen()
     assert lab.read() == r
     lab.put([("03:00", "03:20", 1)])
     lab.price(".20", version=3)
     lab.price(".30", at="01:00")
-    assert lab.q() == (3, F(".80"))
+    assert lab.q() == (1, F(".30"))
     lab.price(".30", at="00:30")
-    assert lab.q() == (3, F(".60")) and lab.read().cost.unpriced_kwh == 1
+    assert lab.q() == (1, F(".30")) and lab.read().cost.unpriced_kwh == 0
 
 
 def ttc_stable(lab):
@@ -461,7 +467,7 @@ def enrichissement_prefixe(lab):
     ticket = lab.store.ticket((proof,))
     assert lab.q() == (3, F(".80"))
     lab.store.apply((proof,), ticket)
-    assert lab.q() == (4, F("1.00"))
+    assert lab.q() == (3, F(".80"))
 
 
 def distribution_et_heures(lab):
@@ -470,13 +476,13 @@ def distribution_et_heures(lab):
     lab.price()
     lab.price(".40", at="01:00")
     r = lab.read()
-    assert lab.q() == (4, F("1.40"))
+    assert (r.view.kwh, r.cost.estimated, r.cost.justified) == (4, F("1.40"), None)
     assert lab.put([(0, 1, 3), (1, 2, 1)], s=STAT, version=1, correct=(lab.at(0), lab.at(2))) == 1
-    assert lab.q() == (4, F("1.00")) and lab.read().revision == r.revision+1
+    assert lab.read().cost.estimated == F("1.00") and lab.read().revision == r.revision+1
     lab.put([(0, 1, 2)])
-    assert lab.q() == (3, F(".80"))
+    assert lab.q() == (2, F(".40"))
     assert {g.series.origin: [c.kwh for c in g.cells] for g in lab.read().view.native} == {
-        "direct": [2], "statistics": [1]}
+        "direct": [2]}
 
 
 def prix_en_lecture(lab):
@@ -485,9 +491,9 @@ def prix_en_lecture(lab):
     r = lab.read()
     assert lab.q() == (2, None) and r.cost.unpriced_kwh == 2
     lab.price(".30")
-    assert lab.q() == (2, F(".60"))
+    assert lab.read().cost.estimated == F(".60") and lab.read().cost.justified is None
     lab.price(".40", version=2)
-    assert lab.q() == (2, F(".80")) and lab.read().revision == r.revision
+    assert lab.read().cost.estimated == F(".80") and lab.read().revision == r.revision
     lab.price(".30", version=3)
     lab.price(".40", at="12:30")
     assert lab.q() == (2, None) and lab.read().cost.unpriced_kwh == 2
@@ -592,7 +598,7 @@ def import_(lab):
     assert jobs.publish("setup", 0, [((first,), "ok"), ((second,), "ok")], lab.store.ticket((first, second)))
     assert lab.q(d2) == (6, None)
     lab.points([("06:01", 100), ("06:10", 101)])
-    assert lab.q() == (4, F(".80"))
+    assert lab.q() == (1, F(".20"))
     jobs.phase("setup", "publish", era=lab.era)
     with pytest.raises(RuntimeError):
         jobs.publish("setup", 2, [((third,), "partial")], lab.store.ticket((third,)), before_commit=fail_commit)
@@ -603,10 +609,10 @@ def import_(lab):
     ticket = lab.store.ticket((third,))
     assert jobs.publish("setup", 2, [((third,), "partial")], ticket)
     assert not jobs.publish("setup", 2, [((third,), "partial")], ticket)
-    assert lab.q(d1) == (2, F(".40")) and jobs.status("setup")["percent"] == 99
+    assert lab.q(d1) == (None, None) and jobs.status("setup")["percent"] == 99
     jobs.verify("setup", era=lab.era)
     assert jobs.status("setup") == Imports(lab.reopen()).status("setup")
-    assert jobs.status("setup")["status"] == "partial" and jobs.status("setup")["days_with_unpriced"] == 1
+    assert jobs.status("setup")["status"] == "partial" and jobs.status("setup")["days_with_unpriced"] == 0
     for status in ("success", "failed", "cancelled"):
         jobs.start(status, {}, era=lab.era)
         jobs.plan(status, [(d2, "grid", M.source)], era=lab.era)
@@ -617,7 +623,8 @@ def import_(lab):
             jobs.stop(status, status, era=lab.era)
             with pytest.raises(Stale):
                 jobs.publish(status, 0, [((second,), "ok")], lab.store.ticket((second,)))
-        assert jobs.status(status)["status"] == status and lab.q(d2) == (6, None)
+        assert jobs.status(status)["status"] == ("partial" if status == "success" else status)
+        assert lab.q(d2) == (None, None)
 
 
 def concurrence_effacement(lab):
@@ -731,7 +738,7 @@ def test_concurrent_collection_and_import_atomic_snapshot(tmp_path):
         jobs.publish("request", 0, [((change,), "ok")], ticket)
     assert jobs.status("request")["cursor"] == 0
     jobs.publish("request", 0, [((change,), "ok")], lab.store.ticket((change,)))
-    assert lab.q() == (7, F("1.40"))
+    assert lab.q() == (2, F(".40"))
 
 
 def test_transport_handoff_blocks_erase_until_transfer(tmp_path):
@@ -970,10 +977,10 @@ def test_import_verify_detects_loss_of_hour_when_source_remains(tmp_path):
     lab.price()
     p = lab.change([(0, 1, 1), (2, 3, 1)], s=STAT)
     jobs.publish("request", 0, [((p,), "ok")], lab.store.ticket((p,)))
-    assert lab.q() == (2, F(".40"))
+    assert lab.read().view.kwh == 2 and lab.read().cost.estimated == F(".40")
     lab.put([], s=STAT, version=1, correct=(lab.at(0), lab.at(1)))
     jobs = Imports(lab.reopen())
-    assert lab.q() == (1, F(".20"))
+    assert lab.read().view.kwh == 1 and lab.read().cost.estimated == F(".20")
     jobs.verify("request", era=0)
     status = jobs.status("request")
     assert status["cursor"] == status["still_published"] == status["support_reduced_after_publication"] == 1

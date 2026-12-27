@@ -10,13 +10,14 @@ from homeassistant.components.sensor import SensorEntity, SensorDeviceClass
 from homeassistant.core import CoreState, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 from homeassistant.helpers.entity import EntityCategory, EntityPlatformState
 from homeassistant.helpers.entity_platform import async_get_current_platform
 from homeassistant.helpers.storage import Store
 
 from .engine.model import bounds, day_at, SECOND
 from .engine.tariffs import ONE_DAY
-from .entity_data import Value, catalogue, read_values
+from .entity_data import Value, catalogue, dependency, read_values
 from .runtime import UPDATE_EVENT
 from .sources import DOMAIN
 
@@ -68,6 +69,7 @@ class CollectionStatus(SensorEntity):
         self._attr_available = not runtime.stopping.is_set()
         self._attr_native_value = "degraded" if (
             runtime.failed or runtime.recorder_failed or runtime.overflow or runtime.invalid
+            or runtime.store.barrier.failed or runtime.store.barrier.review
         ) else "running"
 
 
@@ -195,7 +197,7 @@ class EntityCollection:
         self.sensors[sensor.key] = sensor
         metric, _ = sensor.request
         if self.unlisten is None:
-            self.unlisten = self.hass.bus.async_listen(UPDATE_EVENT, self.changed, event_filter=self.own_entry)
+            self.unlisten = async_dispatcher_connect(self.hass, UPDATE_EVENT, self.changed)
         lane = self.lanes.setdefault(metric.lane, SensorLane(self, metric.lane))
         lane.sensors[sensor.key] = sensor
         lane.schedule(0)
@@ -214,17 +216,16 @@ class EntityCollection:
             self.unlisten = None
 
     @callback
-    def own_entry(self, data):
-        return data.get("entry_id") == self.runtime.entry.entry_id
-
-    @callback
-    def changed(self, event):
-        kind = event.data["kind"]
+    def changed(self, data):
+        if data.get("entry_id") != self.runtime.entry.entry_id:
+            return
+        kind = data["kind"]
         for name, lane in self.lanes.items():
-            if kind == "cut":
+            if kind == "cut" or kind == "proof" and self.runtime.admission() is None:
                 for sensor in lane.sensors.values():
-                    sensor._set_value(Value(quality="unavailable"))
-            if (kind in ("cut", "plan") or kind == "live" and name == "live"
+                    if kind == "cut" or self.runtime.admission(dependency(self.runtime, sensor.request)) is None:
+                        sensor._set_value(Value(quality="unavailable"))
+            if (kind in ("cut", "plan", "proof") or kind == "live" and name == "live"
                     or kind == "days" and name in ("period", "forecast")
                     or kind == "import" and name == "import"):
                 lane.schedule(0 if kind == "cut" else 0.25)
@@ -266,17 +267,23 @@ class SensorLane:
         runtime = self.collection.runtime
         reset = runtime.history_reset
         sensors = dict(self.sensors)
+        scopes = {k: dependency(runtime, sensor.request) for k, sensor in sensors.items()}
+        stamps = {k: runtime.admission(scope) for k, scope in scopes.items()}
         boundary = None
         try:
             if not runtime.stopping.is_set():
                 try:
-                    values, boundary = await read_values(runtime, self.name, {
-                        key: sensor.request for key, sensor in sensors.items()})
+                    requests = {k: s.request for k, s in sensors.items() if stamps[k] is not None}
+                    values = {}
+                    if requests:
+                        values, boundary = await read_values(runtime, self.name, requests)
                 except (OSError, sqlite3.Error, ValueError):
                     values = {key: Value(quality="unavailable") for key in sensors}
                 if runtime.history_reset is reset and not runtime.stopping.is_set():
-                    for key, value in values.items():
-                        sensor = sensors[key]
+                    for key, sensor in sensors.items():
+                        value = values.get(key, Value(quality="unavailable"))
+                        if not runtime.admitted(stamps[key], scopes[key]):
+                            value = Value(quality="unavailable")
                         if (self.sensors.get(key) is sensor and
                                 (not sensor.request[0].financial or key in self.collection.authorized)):
                             sensors[key]._set_value(value)

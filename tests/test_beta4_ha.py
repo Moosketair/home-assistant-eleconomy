@@ -42,14 +42,15 @@ async def _history_done(hass, runtime):
     await hass.async_add_executor_job(runtime.store.maintain, runtime.now())
 
 
-def _nucleus_evidence(store, origin=None):
-    """Observe durable selection, independently of adapters' cursors."""
+def _nucleus_evidence(store, origin=None, *, include_alternative=False):
+    """Observe durable evidence, independently of adapters' cursors."""
     with store.transaction(write=False) as db:
         result = []
         for scope, label, bridge in db.execute("SELECT scope,day,bridge FROM days ORDER BY day,scope,bridge"):
             key = (scope, label, bridge)
             a, _ = store._domain(key)
-            _, main, local, _, _ = store._published(db, key, a)
+            read = store._stored if include_alternative else store._published
+            _, main, local, _, _ = read(db, key, a)
             result.extend((label, g.series.origin, scope, g.cells)
                           for g in (*main.native, *main.alternative, *local.native, *local.alternative)
                           if origin is None or g.series.origin == origin)
@@ -275,7 +276,8 @@ async def test_declared_replacement_fences_both_real_recorder_replays(setup_ha, 
     old.subscribe()
 
     def profiles(store, origin):
-        return _nucleus_evidence(store, "direct" if origin == "live" else origin)
+        return _nucleus_evidence(store, "direct" if origin == "live" else origin,
+                                 include_alternative=origin == "statistics")
 
     direct = await hass.async_add_executor_job(profiles, old.store, "live")
     assert direct and not await hass.async_add_executor_job(profiles, old.store, "statistics")
@@ -361,7 +363,7 @@ async def test_superseded_continuity_cannot_resume_after_restart(setup_ha, monke
     runtime.subscribe()
 
     def snapshot(store):
-        return _nucleus_evidence(store)
+        return _nucleus_evidence(store, include_alternative=True)
 
     direct = [row for row in await hass.async_add_executor_job(snapshot, runtime.store) if row[1] == "direct"]
     assert direct

@@ -95,7 +95,11 @@ async def test_lovelace_collection(setup_ha):
                 parts=[Span(s,min(t,end),Decimal(9+i%6)/(idx+1)*Decimal(min(t,end)-s)/Decimal(b-a))
                        for s,t in zip(edges,edges[1:]) if s<end]
                 if parts:
-                    assert runtime.store.import_day(epoch,date,"recorder",parts)
+                    # The card fixture supplies published synthetic readings.
+                    # A span alone is not a historical Recorder frontier.
+                    scope,series=runtime.store.series(epoch)
+                    change=Change(scope,date,series,tuple(cell(p.start,p.end,p.value) for p in parts))
+                    assert runtime.store.apply((change,),runtime.store.ticket((change,)))
 
     await hass.async_add_executor_job(seed)
     for watts in ("930","960","990","985"):

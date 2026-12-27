@@ -22,13 +22,15 @@ ONE = timedelta(days=1)
 
 
 @pytest.mark.parametrize("severe", [False, True])
-def test_real_shape_of_blocked_cycle_on_synthetic_evidence(tmp_path, severe):
+@pytest.mark.parametrize("origin", ["statistics", "direct"])
+def test_real_shape_of_blocked_cycle_on_synthetic_evidence(tmp_path, severe, origin):
     store, fin, epoch = build(tmp_path)
     year_start, today, end = date(2026, 2, 7), date(2026, 12, 11), date(2027, 2, 7)
     hp, hc, monthly = F(".175680"), F(".135828"), F("23.39")
     contract(fin, label=str(year_start), regime="hphc", monthly="23.39",
              prices={"hp": ".175680", "hc": ".135828"}, hc="22:00-06:00")
     gaps = 0
+    expected_estimate = F(0)
     absent = next(days(year_start+3*ONE, today))
     for i, day in enumerate(days(year_start, today)):
         thin = (day.month == 6 and gaps < 24) if severe else i % 7 == 3 and gaps < 40
@@ -40,7 +42,8 @@ def test_real_shape_of_blocked_cycle_on_synthetic_evidence(tmp_path, severe):
         morning, evening = point(day, "06:00"), point(day, "22:00")
         thirds = [Span(a, morning, Decimal(7)), Span(morning, evening, Decimal(24)),
                   Span(evening, b, Decimal(3))]
-        publish_day(store, epoch["energy"], day, "statistics", thirds[1:2] if thin else thirds)
+        publish_day(store, epoch["energy"], day, origin, thirds[1:2] if thin else thirds)
+        expected_estimate += 24*hp + (0 if thin else 10*hc)
     publish_day(store, epoch["energy"], today, "direct", [
         Span(bounds(today, store.zone)[0], point(today, "06:00"), Decimal(1)),
     ])
@@ -50,10 +53,20 @@ def test_real_shape_of_blocked_cycle_on_synthetic_evidence(tmp_path, severe):
     plan = plan_settings(update_payment_plan({}, raw, confirm=True))
     out = dashboard(fin, "grid", today, plan, point(today, "08:00"))
     bill = out["billing"]
+    assert bill["future_subscription"] == sum(monthly / monthrange(d.year, d.month)[1] for d in days(today, end))
+    if origin == "statistics":
+        assert bill["future_days"] == 58 and bill["modeled_energy_days"] == 0
+        assert bill["future_energy"] is None and bill["total"] is None
+        assert out["settlement"]["settlement"] is None and out["settlement"]["replacement"] is None
+        report = fin.history("grid", year_start, today)
+        assert report["summary"]["kwh"] is None and report["summary"]["energy"] is None
+        reference = report["statistical_reference"]
+        assert (reference["nature"], reference["coverage"], reference["energy"]) == (
+            "estimated", "partial", expected_estimate)
+        return
     assert bill["future_days"] == bill["modeled_energy_days"] == 58
     assert bill["historical_missing_days"] == gaps
     assert bill["future_energy"] == 58*(24*hp + 10*hc)
-    assert bill["future_subscription"] == sum(monthly / monthrange(d.year, d.month)[1] for d in days(today, end))
     if severe or os.getenv("ELECONOMY_51B_PARENT"):
         assert bill["total"] is None and out["settlement"]["settlement"] is None
         assert out["settlement"]["replacement"] is None
@@ -161,10 +174,13 @@ def test_next_cycle_uses_seasonal_projection_and_explicit_instalment_count(tmp_p
     raw = update_payment_plan({}, {"start": str(a), "end": str(b), "payments": []}, confirm=True)
     assert overview(fin, "grid", b, plan_settings(raw))["next_cycle"] is None
     for count in (11, 12):
-        for today in (b-ONE, b, b+ONE):
+        for today in (b-ONE, b):
             suggested = overview(fin, "grid", today, plan_settings({**raw, "next_count": count}))["next_cycle"]
             assert suggested["total"] == 365 + 120 and suggested["monthly"] == F(485, count)
             assert suggested["basis"] == "prior_year"
+        # A day of the new cycle has elapsed without evidence or a comparable
+        # closed cohort in that cycle. It no longer counts as future energy.
+        assert overview(fin, "grid", b+ONE, plan_settings({**raw, "next_count": count}))["next_cycle"]["monthly"] is None
     contract(fin, label="2026-03-01", supplier="Different")
     assert overview(fin, "grid", b, plan_settings({**raw, "next_count": 11}))["next_cycle"]["monthly"] is None
 
@@ -193,10 +209,12 @@ def test_next_cycle_qualifies_the_confirmed_slice_of_each_month(tmp_path, gap_co
             # boundary has too few comparable weekend days for a fallback.
             assert sample["modeled_energy_days"] == 364 and sample["total"] is None
             assert suggested["monthly"] is None
-        else:
+        elif today == b:
             expected = 485 + (9 if last_kwh == "50" else 0)
             assert sample["modeled_energy_days"] == 365 and sample["total"] == expected
             assert suggested["total"] == expected and suggested["monthly"] == F(expected, 12)
+        else:
+            assert suggested["monthly"] is None
 
 
 def test_partial_prefix_does_not_appear_to_save_money(tmp_path):

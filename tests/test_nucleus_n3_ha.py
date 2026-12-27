@@ -183,6 +183,7 @@ async def test_exact_crossing_completes_history_calendar_and_closed_cycle(setup_
             assert result["subscription"] == "28.00" and result["total"] == "33.60"
             assert result["status"] == "complete" and result["period_support_complete"]
             assert result["complete_days"] == 26 and len(result["trans_civil"]) == 1
+            assert result["energy_complete_days"] == 26
         assert cycle["future_days"] == 0 and cycle["total"] == "33.60"
         for rows in (history["days"], calendar["days"]):
             crossed = [r for r in rows if (r.get("day") or r["label"]) in
@@ -193,8 +194,12 @@ async def test_exact_crossing_completes_history_calendar_and_closed_cycle(setup_
 
 
 @pytest.mark.parametrize("route", ("single", "batch", "automatic"))
-async def test_recorder_invalidates_proof_between_executor_and_commit(setup_ha, monkeypatch, route):
+@pytest.mark.parametrize("revocation", ("registry", "review"))
+async def test_recorder_invalidates_proof_between_executor_and_commit(setup_ha, monkeypatch, route, revocation):
     from homeassistant.components.recorder import get_instance
+
+    from custom_components.eleconomy.engine.model import CounterBoundary, CounterWindow, Reading
+    from custom_components.eleconomy.recorder_port import RecorderWindow
 
     hass, _ = await setup_ha(recorder=True)
     today = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -233,6 +238,10 @@ async def test_recorder_invalidates_proof_between_executor_and_commit(setup_ha, 
         if day != first.date():
             return {}
         a = bounds(day, zone)[0]
+        if revocation == "review":
+            result = RecorderWindow(recorder=[Span(a, a+HOUR, Decimal(1))])
+            result.physical_cut = CounterWindow(None, CounterBoundary(day, Reading(a+HOUR, Decimal(501))))
+            return result
         return {"statistics": [Span(a, a+HOUR, Decimal(1), "recorder_unverified")]}
 
     monkeypatch.setattr(store, "_tx", transaction)
@@ -249,10 +258,14 @@ async def test_recorder_invalidates_proof_between_executor_and_commit(setup_ha, 
         task = asyncio.create_task(nucleus_recorder.replay(runtime, request))
     try:
         await asyncio.wait_for(entered.wait(), 5)
-        registry.async_remove(meter.entity_id)
-        async with asyncio.timeout(3):
-            while meter.entity_id not in runtime.invalid:
-                await asyncio.sleep(.005)
+        if revocation == "review":
+            store.barrier.contest("grid", "overflow")
+            assert meter.entity_id not in runtime.invalid
+        else:
+            registry.async_remove(meter.entity_id)
+            async with asyncio.timeout(3):
+                while meter.entity_id not in runtime.invalid:
+                    await asyncio.sleep(.005)
     finally:
         release.set()
     if route == "automatic":
@@ -263,7 +276,67 @@ async def test_recorder_invalidates_proof_between_executor_and_commit(setup_ha, 
         status = await hass.async_add_executor_job(Imports(store).status, request["id"])
         assert status["cursor"] == int(route == "batch")  # today's empty unit is the only prior commit
         assert status["published"] == 0 and status["status"] == "interrupted"
-    assert (await hass.async_add_executor_job(store.read, "grid", first.date())).view.kwh is None
+    with store.transaction(write=False) as db:
+        assert db.execute("SELECT 1 FROM days WHERE scope='grid' AND day=?", (str(first.date()),)).fetchone() is None
+    assert await hass.async_add_executor_job(store.recorder_boundary, runtime.epochs["energy"]) is None
+    if revocation == "review":
+        with pytest.raises(Stale):
+            await hass.async_add_executor_job(store.read, "grid", first.date())
+    else:
+        row = await hass.async_add_executor_job(store.day, first.date(), "grid")
+        assert row is None or row == {"pending": True, "total": None, "local": []}
+
+
+async def test_new_statistic_series_revokes_an_earlier_window_in_the_uncommitted_batch(setup_ha, monkeypatch):
+    from homeassistant.components.recorder import get_instance
+
+    from custom_components.eleconomy.recorder_port import RecorderWindow, SeriesChanged
+
+    hass, _ = await setup_ha(recorder=True)
+    instance = get_instance(hass)
+    monkeypatch.setattr(instance, "auto_purge", True)
+    today = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    first = today - timedelta(days=130)
+    meter = er.async_get(hass).async_get_or_create("sensor", "fixture", "revoked-statistical-batch")
+    for field in ("created_at", "modified_at"):
+        object.__setattr__(meter, field, first-timedelta(days=1))
+    hass.states.async_set(meter.entity_id, "500", test_ha.ENERGY)
+
+    async def idle(self):
+        pass
+
+    monkeypatch.setattr(runtime_module.Runtime, "_import_current", idle)
+    entry = await _install(hass, {"energy": meter.entity_id})
+    runtime = entry.runtime_data
+    signature = [1, "kWh"]
+    monkeypatch.setattr(nucleus_recorder, "_series", lambda *_: {
+        meter.entity_id: ("eligible", signature, runtime.now()),
+    })
+    reads = []
+
+    def recover(ha, source, policy, day, zone, raw, fence, **kwargs):
+        if day == first.date():
+            reads.append(day)
+            assert not raw and kwargs["expected_series"] == signature
+            start = bounds(day, zone)[0]
+            result = RecorderWindow(statistics=[Span(start, start+HOUR, Decimal(1), "recorder_unverified")])
+            result.signature = signature
+            return result
+        if day == first.date()+timedelta(days=1):
+            reads.append(day)
+            raise SeriesChanged
+        return {}
+
+    monkeypatch.setattr(nucleus_recorder, "fetch", recover)
+    request = {"id": "revoked-batch", "first": str(first.date()), "end": str(today.date()), "range": "custom"}
+    runtime.initial_history = request
+    await asyncio.wait_for(nucleus_recorder.replay(runtime, request), 10)
+    assert reads == [first.date(), first.date()+timedelta(days=1)]
+    assert meter.entity_id not in runtime.invalid
+    assert runtime.recorder_history[str(runtime.epochs["energy"])]["series_changed"]
+    status = await hass.async_add_executor_job(Imports(runtime.store).status, request["id"])
+    assert (status["cursor"], status["published"], status["status"]) == (1, 0, "interrupted")
+    assert (await hass.async_add_executor_job(runtime.store.read, "grid", first.date())).view.kwh is None
 
 
 async def test_nucleus_native_publication_reconnect_and_cut(setup_ha, monkeypatch):
@@ -328,7 +401,12 @@ async def test_nucleus_native_publication_reconnect_and_cut(setup_ha, monkeypatc
             reply = await test_ha.command(session, url, admin, hist)
             assert reply["success"], reply
             row, = reply["result"]["days"]
-            assert row["kwh"] == "24" and row["total"] == "4.80" and row["statistical_coverage_us"] == 86_400_000_000
+            assert row["kwh"] is None and row["energy"] is None and row["statistical_coverage_us"] == 0
+            estimate = reply["result"]["statistical_reference"]
+            dated, = estimate["days"]
+            assert (estimate["nature"], estimate["coverage"], dated["day"]) == ("estimated", "complete", str(day.date()))
+            assert dated["kwh"] == "24" and dated["estimated_energy"] == "4.80"
+            assert dated["justified_energy"] is None and dated["statistical_coverage_us"] == 86_400_000_000
             assert runtime.history_status["percent"] == 100
             assert runtime.history_status["days_with_cost"] >= 1
             with runtime.store.transaction(write=False) as db:
@@ -339,7 +417,7 @@ async def test_nucleus_native_publication_reconnect_and_cut(setup_ha, monkeypatc
             export = {"type": "eleconomy/ui", "view": "csv", "language": "en",
                       "start": str(day.date()), "end": str(today.date()), **ws}
             assert not (await test_ha.command(session, url, viewer, export))["success"]
-            assert "4.80" in (await test_ha.command(session, url, admin, export))["result"]["csv"]
+            assert "4.80" not in (await test_ha.command(session, url, admin, export))["result"]["csv"]
             if process:
                 async with asyncio.timeout(18):
                     line = await process.stdout.readline()
@@ -369,6 +447,7 @@ async def test_nucleus_native_publication_reconnect_and_cut(setup_ha, monkeypatc
                 assert (await asyncio.wait_for(old, 5))["error"]["code"] == "not_found"
             new = await test_ha.command(session, url, admin, hist)
             assert new["result"]["days"][0]["kwh"] is None
+            assert new["result"]["statistical_reference"] is None
             if process:
                 output, _ = await asyncio.wait_for(process.communicate(), 18)
                 assert process.returncode == 0, output.decode()
@@ -380,8 +459,15 @@ async def test_nucleus_native_publication_reconnect_and_cut(setup_ha, monkeypatc
         assert restarted.configured_history_request is None
         cold_admin = await test_ha.token(cold, "Synthetic N3 cold administrator", GROUP_ID_ADMIN)
         async with ClientSession() as session:
-            response = await test_ha.command(session, cold_url, cold_admin, hist)
-            assert response["success"] and response["result"]["days"][0]["kwh"] is None
+            async with asyncio.timeout(5):
+                while True:
+                    response = await test_ha.command(session, cold_url, cold_admin, hist)
+                    if response["success"]:
+                        break
+                    assert response["error"]["code"] == "eleconomy_changed" and "result" not in response, response
+                    await asyncio.sleep(.02)
+            assert response["result"]["days"][0]["kwh"] is None
+            assert response["result"]["statistical_reference"] is None
     finally:
         release.set()
         if process and process.returncode is None:

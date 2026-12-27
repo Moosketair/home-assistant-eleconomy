@@ -4,6 +4,7 @@ import asyncio
 import csv
 import json
 import sqlite3
+from contextlib import closing
 from datetime import date, timedelta
 from decimal import Decimal
 from fractions import Fraction
@@ -619,8 +620,12 @@ def test_v8_contract_recreation_keeps_financial_history_and_explicit_links(tmp_p
     check(Finance(reopened))
     reopened.maintain(at(130))
     check(Finance(reopened))
-    backup, restored = tmp_path / "snapshot", tmp_path / "restored"
-    with sqlite3.connect(reopened.path) as source, sqlite3.connect(restored) as target:
+    restored = tmp_path / "restored"
+    restored.mkdir()
+    with (
+        closing(sqlite3.connect(reopened.path)) as source,
+        closing(sqlite3.connect(restored/reopened.path.name)) as target,
+    ):
         source.backup(target)
     recovered = store_at(restored, store.zone.key)
     recovered.initialize()

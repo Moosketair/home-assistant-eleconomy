@@ -282,13 +282,27 @@ if find_spec("homeassistant"):
             hass.states.async_set(entity,"1450",{**POWER,"unit_of_measurement":"VA"})
             no_active = await live()
             assert no_active["power"] is None and no_active["tariff"]["eur_per_hour"] is None
+
+            def assert_dashboard(result):
+                assert result["today"]["total"] == result["today"]["subscription"]
+                assert result["today"]["energy"] is None and result["today"]["status"] == "partial"
+                assert result["year"]["total"] is None
+
+            assert_dashboard((await command(session,url,admin,{"type":"eleconomy/ui","view":"dashboard"}))["result"])
             hass.states.async_remove(entity)
             hass.states.async_set(entity,"450",POWER)
-            assert (await live())["power"] is None
-            result = (await command(session,url,admin,{"type":"eleconomy/ui","view":"dashboard"}))["result"]
-            assert result["today"]["total"] == result["today"]["subscription"]
-            assert result["today"]["energy"] is None and result["today"]["status"] == "partial"
-            assert result["year"]["total"] is None
+            async with asyncio.timeout(3):
+                while entity not in entry.runtime_data.invalid:
+                    await asyncio.sleep(.01)
+            for view in ("live", "dashboard"):
+                response = await command(session,url,admin,{"type":"eleconomy/ui","view":view})
+                if not response["success"]:
+                    assert response["error"]["code"] == "eleconomy_changed" and "result" not in response
+                elif view == "live":
+                    assert response["result"]["power"] is None
+                    assert response["result"]["tariff"]["eur_per_hour"] is None
+                else:
+                    assert_dashboard(response["result"])
 
     async def browser_tokens(hass, url, name, group):
         person = await hass.auth.async_create_user(name, group_ids=[group])

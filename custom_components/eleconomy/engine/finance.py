@@ -85,7 +85,8 @@ def _without_schedule(payload):
 
 def evidence_sums(rows):
     sums = {}
-    for key in ("kwh", "priced_kwh", "unpriced_kwh", "unallocated_kwh", "energy", "subscription", "estimated_energy"):
+    for key in ("kwh", "priced_kwh", "unpriced_kwh", "unallocated_kwh", "energy", "subscription",
+                "justified_energy", "estimated_energy", "estimated_kwh", "energy_minimum"):
         known = [row[key] for row in rows if row.get(key) is not None]
         sums[key] = sum(known) if known else None
     for key in ("categories_kwh", "category_cost"):
@@ -98,26 +99,61 @@ def evidence_sums(rows):
 
 
 def known_spending(energy, subscription):
+    """Known subtotal only. Neither its presence nor its sign proves completeness."""
     known = [amount for amount in (energy, subscription) if amount is not None]
     return sum(known) if known else None
 
 
+def _combined_status(states, amount):
+    """Combine the quality of every required contribution, including zeros."""
+    states = set(states)
+    if amount is None:
+        return "unavailable"
+    if not states or states - {"complete", "estimated", "provisional"}:
+        return "partial"
+    if "estimated" in states:
+        return "estimated"
+    return "provisional" if "provisional" in states else "complete"
+
+
 def summarize(rows):
     sums = evidence_sums(rows)
-    good = sum(r["status"] in ("complete", "estimated") for r in rows)
-    complete = bool(rows) and good == len(rows)
     sums["total"] = known_spending(sums["energy"], sums["subscription"])
-    sums["status"] = ("estimated" if any(r["status"] == "estimated" for r in rows) else "complete"
-                      ) if complete else ("partial" if sums["energy"] is not None or
-                                           sums["subscription"] is not None else "unavailable")
-    sums["complete_days"] = good
+    sums["status"] = _combined_status((r["status"] for r in rows), sums["total"])
+    sums["complete_days"] = sum(r["status"] == "complete" for r in rows)
     sums["expected_days"] = len(rows)
-    sums["energy_complete_days"] = sum(r["energy_status"] in ("complete", "estimated") for r in rows)
+    sums["energy_complete_days"] = sum(r["energy_status"] == "complete" for r in rows)
     sums["subscription_complete_days"] = sum(r["subscription_complete"] for r in rows)
     sums["pending_days"] = sum(r["pending"] for r in rows)
     sums["tariff_conflict_days"] = sum(r["tariff_conflict"] is not None for r in rows)
     sums["origins"] = sorted({r["origin"] for r in rows if r.get("origin") and r["kwh"] is not None})
     sums["qualities"] = sorted({r["quality"] for r in rows if r.get("quality") and r["kwh"] is not None})
+    return sums
+
+
+def combine_periods(members):
+    """Reduce disjoint branch summaries on the same calendar support."""
+    if len(members) == 1:
+        return members[0].copy()
+    sums = evidence_sums(members)
+    sums["total"] = known_spending(sums["energy"], sums["subscription"])
+    days = members[0]["expected_days"]
+    sums["expected_days"] = days
+    for field in ("complete_days", "energy_complete_days", "subscription_complete_days"):
+        # Without requiring a day-by-day assignment, only the intersection
+        # guaranteed by these coverages can be reported.
+        sums[field] = max(0, days - sum(days - m[field] for m in members))
+    for field in ("pending_days", "tariff_conflict_days"):
+        sums[field] = min(days, sum(m[field] for m in members))
+    for field in ("origins", "qualities"):
+        sums[field] = sorted({item for member in members for item in member[field]})
+    for field, amount in (("status", "total"), ("kwh_status", "kwh")):
+        sums[field] = _combined_status((m.get(field, "partial") for m in members), sums[amount])
+    maxima = [member["energy_maximum"] for member in members]
+    sums["energy_maximum"] = sum(maxima) if None not in maxima else None
+    for field in ("trans_civil", "boundary_bridges"):
+        if parts := [part for member in members for part in member.get(field, ())]:
+            sums[field] = parts
     return sums
 
 
@@ -133,8 +169,10 @@ def observed_summary(closed, current):
             "statistical_coverage_us": current["statistical_coverage_us"]}
     for plural, key in (("origins", "origin"), ("qualities", "quality")):
         data[plural] = sorted(set(closed[plural]) | ({current[key]} if current[key] else set()))
-    data["estimated"] = any(q.startswith("estimated") for q in data["qualities"])
     data.update(evidence_sums((closed, current)))
+    data["estimated"] = (data["estimated_energy"] is not None or
+                         any(q.startswith("estimated") or q in ("mixed", "recorder_unverified")
+                             for q in data["qualities"]))
     data["total"] = known_spending(data["energy"], data["subscription"])
     data["subscription_complete"] = (closed["expected_days"] == closed["subscription_complete_days"]
                                      and current["subscription_complete"])
@@ -142,10 +180,10 @@ def observed_summary(closed, current):
     data["subscription_complete_days"] += int(current["subscription_complete"])
     data["tariff_conflict_days"] += int(current["tariff_conflict"] is not None)
     data["expected_days"] += 1
-    if data["total"] is None:
-        data["status"] = "unavailable"
-    if current["status"] == "provisional" and closed["expected_days"] == closed["complete_days"]:
-        data.update(status="provisional", includes_today=True)
+    states = [current["status"]]
+    if closed["expected_days"]:
+        states.append(closed["status"])
+    data["status"] = _combined_status(states, data["total"])
     return data
 
 
@@ -158,7 +196,8 @@ def consumption_status(row):
         return "provisional"
     if covered != row["day_us"]:
         return "partial"
-    return "estimated" if (row.get("quality") or "").startswith("estimated") else "complete"
+    return "estimated" if (row.get("quality") or "") in ("recorder_unverified", "mixed") or (
+        row.get("quality") or "").startswith("estimated") else "complete"
 
 
 def period_consumption_status(rows):
@@ -443,7 +482,9 @@ class Finance:
                     groups[key].append(row)
             return {"days": rows, "periods": {
                  key: self.period_summary(db, catalog, scope, group, now=open_at) for key, group in groups.items()},
-                "summary": self.period_summary(db, catalog, scope, rows, now=open_at)}
+                "summary": self.period_summary(db, catalog, scope, rows, now=open_at),
+                "statistical_reference": self.store.statistical_reference(db, catalog, scope, start, end,
+                                                                          open_at=open_at)}
 
     def live(self, at, watts, observed=None):
         with self.store.transaction(write=False) as db:

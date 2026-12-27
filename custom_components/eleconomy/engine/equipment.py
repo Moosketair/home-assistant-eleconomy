@@ -1,11 +1,11 @@
 """Non-additive equipment views and explicitly disjoint attribution."""
 
 from collections import defaultdict
-from datetime import date
 from fractions import Fraction
 
+from ..nucleus.valuation import residual_fit
 from .evidence import catalog_from
-from .finance import days, summarize
+from .finance import combine_periods
 
 
 def graph_settings(raw, equipment, reference):
@@ -69,6 +69,17 @@ def separate_branches(nodes, graph):
     return True
 
 
+def _priced_categories(row):
+    """Amounts from the common valuation, only when they explain the energy subtotal."""
+    amounts = defaultdict(Fraction, row["category_cost"])
+    for category, amount in row.get("estimated_category_cost", {}).items():
+        amounts[category] += amount
+    if (row.get("energy") is None or sum(amounts.values()) != row["energy"]
+            or any(qty and category not in amounts for category, qty in row["categories_kwh"].items())):
+        return None
+    return amounts
+
+
 def residual(general, equipment):
     out = {"status": "unavailable", "kwh": None, "energy": None, "categories_kwh": {},
            "overlap_kwh": None}
@@ -81,21 +92,38 @@ def residual(general, equipment):
     if value < 0:
         return {**out, "status": "inconsistent", "overlap_kwh": -value}
     estimated = any((r["quality"] or "").startswith("estimated") for r in rows)
+    with_cost = all(r["energy_status"] in ("complete", "estimated")
+                    and sum(r["categories_kwh"].values()) == r["kwh"] for r in rows)
+    estimated_cost = estimated or any(r["energy_status"] == "estimated" for r in rows)
+    proofs = [r.get("_tariff_proofs") for r in rows]
+    physical, priced = (residual_fit(proofs[0][0], [p[1:] for p in proofs], with_cost=with_cost)
+                        if all(proofs) else (True, None))
+    if not physical:
+        return {**out, "status": "inconsistent_tariff"}
     out.update(kwh=value, status="estimated_energy_only" if estimated else "energy_only")
-    if not all(r["energy_status"] in ("complete", "estimated")
-               and sum(r["categories_kwh"].values()) == r["kwh"] for r in rows):
+    if not with_cost:
         return out
+    # A model incompatible with a branch can't price the residue. It also
+    # cannot refute the difference between the measured energy quantities.
+    conflict = out if estimated_cost else {**out, "status": "inconsistent_tariff", "kwh": None}
     categories = defaultdict(Fraction, {cat: Fraction(qty) for cat, qty in general["categories_kwh"].items()})
-    cost = defaultdict(Fraction, general["category_cost"])
     for row in equipment:
         for cat, qty in row["categories_kwh"].items():
             categories[cat] -= Fraction(qty)
-        for cat, subtotal in row["category_cost"].items():
-            cost[cat] -= subtotal
-    if any(v < 0 for v in (*categories.values(), *cost.values())):
-        return {**out, "status": "inconsistent_tariff", "kwh": None}
-    out.update(status="estimated" if estimated else "complete", categories_kwh=dict(categories),
-               energy=sum(cost.values(), Fraction()))
+    if priced is False or any(qty < 0 for qty in categories.values()):
+        return conflict
+    if priced is None:
+        return out
+    cost, *priced_members = map(_priced_categories, rows)
+    if cost is None or any(member is None for member in priced_members):
+        return out
+    for member in priced_members:
+        for cat, amount in member.items():
+            cost[cat] -= amount
+    if any(amount < 0 or (amount and not categories.get(cat)) for cat, amount in cost.items()):
+        return conflict
+    out.update(status="estimated" if estimated_cost else "complete",
+               categories_kwh=dict(categories), energy=sum(cost.values(), Fraction()))
     return out
 
 
@@ -158,9 +186,8 @@ def _attribution(graph, scope, main, assets, summaries, attested_epochs, with_sh
             group = {"members": sorted(nodes), "disjoint_members": candidate if proven else [],
                      "status": status, "summary": None}
             if proven:
-                series = [row for node in candidate for row in assets[node]]
-                if all(map(attested, series)):
-                    group["summary"] = summarize(series)
+                if all(period_attested(node, assets[node], summaries[node], attested_epochs) for node in candidate):
+                    group["summary"] = combine_periods([summaries[node] for node in candidate])
                 else:
                     group["status"] = "unattested_epoch"
             output["groups"][field][label] = group
@@ -174,3 +201,12 @@ def _attribution(graph, scope, main, assets, summaries, attested_epochs, with_sh
     if with_shares:
         output["shares"] = shares(main, {node: assets[node] for node in top}, attested) if disjoint else {}
     return output
+
+
+def period_attested(scope, rows, summary, epochs):
+    if epochs is None:
+        return True
+    permitted = epochs.get(scope, ())
+    return all(s.epoch in permitted for row in (*rows, *summary.get("trans_civil", ()),
+                                               *summary.get("boundary_bridges", ()))
+               for s in row["_series"])

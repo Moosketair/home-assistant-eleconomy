@@ -72,7 +72,8 @@ async def async_setup_entry(hass, entry):
     try:
         await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     except BaseException:
-        await runtime.stop()
+        if await runtime.stop():
+            await hass.async_add_executor_job(runtime.store.finalize_unloaded)
         del entry.runtime_data
         raise
     from .frontend import register
@@ -107,6 +108,8 @@ async def async_unload_entry(hass, entry):
             if not runtime.factory_pending:
                 runtime.subscribe()
             return False
+        if not await hass.async_add_executor_job(runtime.store.finalize_unloaded):
+            _LOGGER.error("Eleconomy unloaded with an unfinished collection session; recovery required")
     del entry.runtime_data
     # A reload is unload + setup; tearing down the panel in between makes HA
     # navigate away from the open tab. Only an explicit disable or removal

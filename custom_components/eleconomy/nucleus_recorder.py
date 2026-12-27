@@ -3,18 +3,18 @@
 import asyncio
 from concurrent.futures import CancelledError, Future
 from dataclasses import asdict
-from datetime import date, timedelta
+from datetime import UTC, date, timedelta
 from functools import partial
 import json
 import logging
 import sqlite3
 from time import monotonic
 
-from .engine.model import bounds, day_at
+from .engine.model import bounds, day_at, stamp
 from .history import _continuity, _series, matches_history, repair_series, review_series, series_signatures
 from .nucleus.imports import Imports, TERMINAL, recorder_report
 from .nucleus.store import Stale, dump
-from .recorder_port import SeriesChanged, fetch
+from .recorder_port import SeriesChanged, fetch, fetch_batch
 from .recorder_statistics import RecorderStatisticsUnavailable
 from .sources import recorder_identity_binding
 
@@ -96,7 +96,7 @@ def start_repair(hass, review, request, expected, decide, deadline):
     epochs = {row.source.role: row.epoch for row in review.sources}
     params = {"kind": "recorder", "request": request, "epochs": epochs}
     era = json.loads(review.reset).get("era", 0)
-    with store._tx(True, wait=False) as db:
+    with store._tx(True, wait=False, repair_admission=True) as db:
         previous, prior = _predecessor(db, review)
         active = store._get(db, "active_sources", {})
         sources = store._get(db, "sources", {})
@@ -362,6 +362,15 @@ async def replay(runtime, request):
                               authority["kind"] if authority else "registry_boundary"}
         if valid():
             await runtime.persist_recorder_history()
+
+        def first_raw_day():
+            if instance is None:
+                return date.max
+            manager = instance.recorder_runs_manager
+            starts = (run.start for run in (manager.first, manager.current) if run is not None)
+            return min((day_at(stamp(t if t.tzinfo else t.replace(tzinfo=UTC)), store.zone)
+                        for t in starts), default=date.min)
+
         remaining = await run(jobs.pending, job)
         if remaining is None:
             today = date.fromisoformat(request["end"])
@@ -375,7 +384,13 @@ async def replay(runtime, request):
                              for i in range((today-start).days))
             if not valid():
                 return
-            await runtime.commit_history(partial(jobs.plan, job, units, era=era, today=today, reports=reports))
+            before = None
+            if instance and len(units) >= 128 and not proofs:
+                before = first_raw_day()
+                if instance.auto_purge:
+                    before = max(before, today - timedelta(days=instance.keep_days+2))
+            await runtime.commit_history(partial(jobs.plan, job, units, era=era, today=today, reports=reports,
+                                                 statistics_before=before))
             remaining = await run(jobs.pending, job)
         p = await publish_status()
         index = p["cursor"]
@@ -383,44 +398,81 @@ async def replay(runtime, request):
         def admitted(role):
             source = sources[role]
             return (source.entity not in runtime.invalid
+                    and not store.barrier.recorder_excluded(store.signal_scope(source))
                     and recorder_identity_binding(hass, source) == bindings[role])
 
-        async def recover(label, role):
+        def permits_raw(day_start, now):
+            return instance is not None and (
+                not instance.auto_purge or now-day_start <= (instance.keep_days+1)*86_400_000_000)
+
+        def prepare(label, role, now):
             day, source = date.fromisoformat(label), sources[role]
             generation = runtime.recorder_generation(source.entity)
             day_start, day_end = bounds(day, store.zone)
-            now = runtime.now()
             if instance is None or role not in fences or not admitted(role):
-                return {}, "excluded", generation
+                return generation, None
             prior = runtime.recorder_history.get(str(runtime.epochs[role]))
             if prior and prior.get("series_changed"):
-                return {}, "excluded", generation
-            raw = not instance.auto_purge or (now-day_start) <= (instance.keep_days+1)*86_400_000_000
+                return generation, None
+            raw = permits_raw(day_start, now)
             expected = prior["series"] if prior else expected_series[role]
-            try:
-                options = {"expected_series": expected} if expected is not None else {}
-                result = await instance.async_add_executor_job(
-                    partial(fetch, hass, source, store.policy, day, store.zone, raw, fences[role],
-                            until=min(day_end, now), **options))
-            except SeriesChanged as err:
-                if err.present and admitted(role):
-                    runtime.mark_recorder_series_changed(source, bindings[role])
-                reports[role]["reason"] = "identity_changed" if err.present else "no_history"
+            options = {"until": min(day_end, now)}
+            if expected is not None:
+                options["expected_series"] = expected
+            if raw:
+                options["load_counter_boundary"] = partial(store.recorder_boundary, runtime.epochs[role])
+            return generation, (fetch, (hass, source, store.policy, day, store.zone, raw, fences[role]), options)
+
+        async def accept(role, generation, result):
+            source = sources[role]
+            if result is None:
                 return {}, "excluded", generation
-            except RecorderStatisticsUnavailable:
-                reports[role]["reason"] = "unsupported_statistics"
-                raise
+            if isinstance(result, SeriesChanged):
+                if result.present and admitted(role):
+                    runtime.mark_recorder_series_changed(source, bindings[role])
+                reports[role]["reason"] = "identity_changed" if result.present else "no_history"
+                return {}, "excluded", generation
             if not admitted(role) or runtime.recorder_generation(source.entity) != generation:
                 return {}, "excluded", generation
             if result and not await runtime.pin_recorder_window(source, bindings[role], getattr(result, "signature", None)):
                 return {}, "excluded", generation
             if not admitted(role) or runtime.recorder_generation(source.entity) != generation:
                 return {}, "excluded", generation
-            return result, "ok" if result else "missing", generation
+            outcome = ("partial" if getattr(result, "raw_limited", False) else "ok") if result else "missing"
+            return result, outcome, generation
+
+        async def recover(portion):
+            batch = []
+            now = runtime.now()
+            planned = [(label, role, *prepare(label, role, now)) for label, _, role in portion]
+            requests = [item for _, _, _, item in planned if item]
+            try:
+                if len(requests) > 1:
+                    results = await instance.async_add_executor_job(fetch_batch, hass, requests)
+                elif requests:
+                    reader, args, options = requests[0]
+                    results = [await instance.async_add_executor_job(partial(reader, *args, **options))]
+                else:
+                    results = []
+            except SeriesChanged as err:
+                results = [err]
+            except RecorderStatisticsUnavailable:
+                for _, role, _, item in planned:
+                    if item:
+                        reports[role]["reason"] = "unsupported_statistics"
+                raise
+            answers = iter(results)
+            for label, role, generation, item in planned:
+                if not valid():
+                    raise Stale("Recorder request superseded")
+                accepted = await accept(role, generation, next(answers) if item else None)
+                batch.append((label, role, *accepted))
+            return batch
 
         def publish_batch(start, batch):
             # Prepare and commit the bounded set against one SQLite snapshot.
-            tokens = tuple((sources[role].entity, generation) for _, role, result, _, generation in batch if result)
+            tokens = tuple((sources[role].entity, generation) for _, role, result, _, generation in batch
+                           if result or getattr(result, "physical_cut", False))
             with store._tx(True, commit_guard=partial(runtime.recorder_commit_guard, tokens)) as db:
                 store._authority(db, era)
                 units = [(store._recorder_changes(db, runtime.epochs[role], date.fromisoformat(label), result,
@@ -434,27 +486,54 @@ async def replay(runtime, request):
             label, _, role = remaining[offset]
             # Today's results should surface immediately. Batch closed days
             # only for long work lists, to keep writes and cursor churn bounded.
-            size = 24 if (len(remaining) >= 128 and label < request["end"]
-                           and not proofs) else 1
-            portion = remaining[offset:offset+size]
+            limit = 24 if (len(remaining) >= 128 and label < request["end"] and not proofs) else 1
+            # A civil day and scope are contiguous in the durable plan. Do
+            # not split the linked registers even for today's or a repair job.
+            stop = min(offset+limit, len(remaining))
+            if limit == 1:
+                while stop < len(remaining) and remaining[stop][:2] == remaining[offset][:2]:
+                    stop += 1
+            elif stop < len(remaining):
+                while stop > offset and remaining[stop-1][:2] == remaining[stop][:2]:
+                    stop -= 1
+            if not 0 < stop-offset <= 24:
+                raise ValueError("Recorder scope exceeds snapshot budget")
+            portion = remaining[offset:stop]
+            if limit > 1:
+                # A raw window must see the frontier committed by its
+                # predecessor for the same counter. Unrelated epochs do not
+                # share a frontier, even when HP and HC share the same day.
+                epochs = set()
+                now = runtime.now()
+                earliest = first_raw_day()
+                for position, (next_day, _, next_role) in enumerate(portion):
+                    epoch = runtime.epochs[next_role]
+                    next_date = date.fromisoformat(next_day)
+                    if (epoch in epochs and next_date >= earliest
+                            and permits_raw(bounds(next_date, store.zone)[0], now)):
+                        while position and portion[position-1][:2] == portion[position][:2]:
+                            position -= 1
+                        portion = portion[:position]
+                        break
+                    epochs.add(epoch)
+            size = len(portion)
             async with runtime.recorder_replay_lock:
                 if not valid():
                     return
+                batch = await recover(portion)
+                if not valid():
+                    return
                 if size > 1:
-                    batch = []
-                    for label, _, role in portion:
-                        result, outcome, generation = await recover(label, role)
-                        if not valid():
-                            return
-                        batch.append((label, role, result, outcome, generation))
-                    batch = [(label, role, result, outcome, generation) if not result or admitted(role)
+                    batch = [(label, role, result, outcome, generation)
+                             if not (result or getattr(result, "physical_cut", False)) or admitted(role)
                              else (label, role, {}, "excluded", generation)
                              for label, role, result, outcome, generation in batch]
                     await runtime.commit_history(publish_batch, index, batch)
                 else:
                     day, epoch = date.fromisoformat(label), runtime.epochs[role]
-                    result, outcome, generation = await recover(label, role)
-                    tokens = ((sources[role].entity, generation),) if result else ()
+                    _, _, result, outcome, generation = batch[0]
+                    has_cut = bool(result) or getattr(result, "physical_cut", False)
+                    tokens = ((sources[role].entity, generation),) if has_cut else ()
                     if not valid():
                         return
                     for retry in range(3):
@@ -462,13 +541,13 @@ async def replay(runtime, request):
                         ticket = await run(store.ticket, changes)
                         if ticket.era != era or not valid():
                             return
-                        if result and not admitted(role):
+                        if has_cut and not admitted(role):
                             raise Stale("Recorder identity changed before publication")
                         try:
                             await runtime.commit_history(partial(jobs.publish, job, index, [(changes, outcome)], ticket,
                                                                  commit_guard=partial(runtime.recorder_commit_guard, tokens)))
                         except Stale:
-                            if retry == 2 or (result and not admitted(role)):
+                            if retry == 2 or (has_cut and not admitted(role)):
                                 raise
                         else:
                             break
@@ -476,10 +555,13 @@ async def replay(runtime, request):
                 offset += len(portion)
             if size > 1 or index % 8 == 0:
                 await publish_status()
-                runtime.notify("days")
+                if jobs.publication_changed:
+                    runtime.notify("days", scoped=True)
+                    jobs.publication_changed = False
         if valid():
             await publish_status()
-            runtime.notify("days")
+            if jobs.publication_changed:
+                runtime.notify("days", scoped=True)
             for retry in range(3):
                 try:
                     await runtime.commit_history(partial(jobs.verify, job, era=era))

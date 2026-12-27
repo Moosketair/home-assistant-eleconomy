@@ -197,10 +197,11 @@ def test_budget_does_not_add_open_amount_to_prediction_or_enedis_total(tmp_path)
         assert import_day(db,epoch["energy"],day,[(None,None,"5")])
     assert import_day(db,epoch["energy"],today,[(None,"12:00","10")])
     data=dashboard(fin,"grid",today,{"budget":"16"},point(today,"13:00"))
-    assert data["month"]["total"]==60  # model 5 kWh/day, plus €1/day; today modeled once.
+    # A model of 5 kWh for today contradicts its 10 kWh already measured.
+    assert data["month"]["total"] is None
     assert data["month"]["actual"]["total"]==14
     assert data["budget"]["actual"]==17 and data["budget"]["monthly_exceeded"]
-    assert data["budget"]["projected_overrun"]==44
+    assert data["budget"]["projected_overrun"] is None
     start,end=bounds(today,PARIS)
     assert official(db, today, 15)
     next_day=dashboard(fin,"grid",today+ONE,{"budget":"16"},end)

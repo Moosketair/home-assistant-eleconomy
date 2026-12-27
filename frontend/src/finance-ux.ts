@@ -136,7 +136,8 @@ function forecastIssues(data:Forecast, l:string, period:"month"|"year"|"billing"
     found.push(key==="pending"?pending(l):messages[key]);
   }
   if(data.reason==="observed_exceeds_forecast")
-    found.push({cause:t("Prévision inférieure aux dépenses observées","Forecast is below observed spending"),
+    found.push({cause:t("Le profil estimé ne respecte pas les relevés ou les coûts établis",
+                       "The estimated profile is incompatible with readings or established costs"),
       action:t("Voir la couverture et les tarifs","Review coverage and rates"),href:readings});
   if(!found.length && data.actual && waiting(data.actual)) found.push(pending(l));
   return found;
@@ -145,7 +146,9 @@ function forecastIssues(data:Forecast, l:string, period:"month"|"year"|"billing"
 export function forecastHelp(data:Forecast, l:string, period:"month"|"year"|"billing", link?:HelpLink) {
   if(num(data.total)!=null) return nothing;
   const found=forecastIssues(data,l,period);
-  return issues(found.length?found:[unknown(l,`${history}?period=${period}`)],l,link);
+  const help=issues(found.length?found:[unknown(l,`${history}?period=${period}`)],l,link);
+  return (num(data.cost_minimum)??0)>0 ? html`<p class="quiet">${tr(l,"Dépenses d’au moins","Spending of at least")}
+    ${fmt(data.cost_minimum,"€",l,2,2)}</p>${help}` : help;
 }
 
 function cycleIssue(d:Dashboard, l:string):Issue|undefined {
@@ -165,8 +168,12 @@ export function cycleForecastHelp(d:Dashboard, l:string, link?:HelpLink) {
 
 export function financeHelp(d:Dashboard, l:string, link?:HelpLink) {
   const s=d.settlement;
-  if(num(s.settlement)!=null) return nothing;
   const t=(fr:string,en:string)=>tr(l,fr,en);
+  if(num(s.settlement)!=null) {
+    return (num(s.presumed_paid)??0)>0 || (num(s.future_planned)??0)>0 ?
+      html`<p class="quiet">${t("Sous réserve des versements présumés et programmés",
+                                 "Subject to presumed and scheduled payments")}</p>` : nothing;
+  }
   const cycle=d.billing?undefined:cycleIssue(d,l);
   const found=d.billing?forecastIssues(d.billing,l,"billing"):cycle?[cycle]:[];
   if(s.cycle_not_linked && (d.billing || d.cycle?.start && d.cycle.end)){
@@ -192,5 +199,12 @@ export function financeHelp(d:Dashboard, l:string, link?:HelpLink) {
       `Review payment: ${civilDate(s.unknown_future_payment,l)}`),
       action:t("Vérifier le montant du versement","Check the payment amount"),href:payments});
   }
-  return issues(found.length?found:[unknown(l)],l,link);
+  const help=issues(found.length?found:[unknown(l)],l,link);
+  if(s.balance_direction==="due" && s.balance_minimum!=null)
+    return html`<p class="quiet">${t("Au moins","At least")} ${fmt(s.balance_minimum,"€",l,2,2)}
+      ${t("à payer","to pay")}</p>${help}`;
+  if(s.balance_direction==="credit" && s.balance_maximum!=null)
+    return html`<p class="quiet">${t("Au moins","At least")} ${fmt(Math.abs(num(s.balance_maximum)??0),"€",l,2,2)}
+      ${t("à récupérer","to receive")}</p>${help}`;
+  return help;
 }

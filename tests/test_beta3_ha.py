@@ -164,6 +164,7 @@ async def _replay_fixture(setup_ha, *, days=1):
 async def test_two_recorder_paths_commit_in_read_order(setup_ha, monkeypatch):
     from custom_components.eleconomy import nucleus_recorder
     from custom_components.eleconomy.nucleus.imports import Imports
+    from custom_components.eleconomy.recorder_port import RecorderWindow
     from custom_components.eleconomy import runtime as runtime_module
 
     hass, entry, day, request = await _replay_fixture(setup_ha)
@@ -172,6 +173,11 @@ async def test_two_recorder_paths_commit_in_read_order(setup_ha, monkeypatch):
     def spans(value):
         return [Span(a, a+HOUR, Decimal(1 if i < value else 0), "recorder_unverified")
                 for i, a in enumerate(range(begin, stop, HOUR))]
+
+    def window(value):
+        result = RecorderWindow(statistics=spans(value))
+        result.signature = [1, "kWh"]
+        return result
 
     read, modern_ready = asyncio.Event(), asyncio.Event()
     class ObservedReplayLock(asyncio.Lock):
@@ -183,18 +189,19 @@ async def test_two_recorder_paths_commit_in_read_order(setup_ha, monkeypatch):
     lock = runtime.recorder_replay_lock = ObservedReplayLock()
     release = Event()
     events = []
-    apply = runtime.store.import_day
-    def legacy_read(*args):
+    apply = runtime.store.import_window
+    def legacy_read(*args, **kwargs):
         events.append("old read")
         hass.loop.call_soon_threadsafe(read.set)
         assert release.wait(5)
-        return {"statistics": spans(24)}
+        return window(24)
     def new_read(*args, **kwargs):
         events.append("corrected read")
-        return {"statistics": spans(23)}
+        return window(23)
     def ordered(*args, **kwargs):
-        events.append(f"{sum(s.value for s in args[3])} commit")
-        return apply(*args, **kwargs)
+        result = apply(*args, **kwargs)
+        events.append(f"{sum(s.value for s in args[2]['statistics'])} commit")
+        return result
     publish = Imports.publish
     def observed_commit(self, *args, **kwargs):
         result = publish(self, *args, **kwargs)
@@ -203,7 +210,7 @@ async def test_two_recorder_paths_commit_in_read_order(setup_ha, monkeypatch):
     monkeypatch.setattr(runtime_module, "fetch", legacy_read)
     monkeypatch.setattr(nucleus_recorder, "fetch", new_read)
     monkeypatch.setattr(Imports, "publish", observed_commit)
-    monkeypatch.setattr(runtime.store, "import_day", ordered)
+    monkeypatch.setattr(runtime.store, "import_window", ordered)
     source = next(iter(runtime.sources.values()))
     runtime.importer = entry.async_create_background_task(
         hass, runtime._recover_window(get_instance(hass), source, day, runtime.store.zone, False, False),
@@ -218,8 +225,10 @@ async def test_two_recorder_paths_commit_in_read_order(setup_ha, monkeypatch):
         release.set()
     await asyncio.wait_for(asyncio.shield(runtime.history_task), 10)
     assert events == ["old read", "24 commit", "corrected read", "23 commit"]
-    report = await hass.async_add_executor_job(runtime.store.day_report, day, "grid_import")
-    assert report["total"]["value"] == "23" and report["revision"] == 2
+    report = await hass.async_add_executor_job(runtime.store.day, day, "grid_import")
+    assert report["total"] is None
+    review = await hass.async_add_executor_job(runtime.store.statistical_reviews, "grid")
+    assert review["status"] == "contested"
 
 
 @pytest.mark.parametrize("committed", (False, True))
@@ -261,10 +270,13 @@ async def test_cancel_history_during_executor_write_retains_exact_cursor(setup_h
     await asyncio.wait_for(asyncio.shield(runtime.history_task), 10)
     job = await hass.async_add_executor_job(Imports(store).status, request["id"])
     assert job["cursor"] == int(committed) and job["published"] == int(committed)
-    assert job["status"] == "interrupted"
     row = await hass.async_add_executor_job(store.day, day, "grid_import")
-    assert bool(row) is committed
-    assert await hass.config_entries.async_reload(entry.entry_id)
+    if committed:
+        assert job["status"] == "interrupted" and row["total"]["value"] == "24"
+        assert await hass.config_entries.async_reload(entry.entry_id)
+    else:
+        assert job["status"] == "active" and runtime.history_status["status"] == "interrupted"
+        assert store.barrier.failed and row["pending"] and row["total"] is None
 
 
 @pytest.mark.parametrize("stage", ("initial_read", "finish"))

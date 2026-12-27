@@ -11,12 +11,14 @@ from homeassistant.components import websocket_api as ws
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.websocket_api import const
 from homeassistant.core import callback
+from homeassistant.helpers.dispatcher import async_dispatcher_connect
 
 from .api import _wire
 from .engine.equipment import analysis, roots, separate_branches
 from .engine.evidence import catalog_from
 from .engine.model import HOUR, day_at, stamp
 from .engine.tariffs import ONE_DAY, date_value, effective_at
+from .nucleus.store import Stale
 from .recorder_port import power_samples
 from .runtime import UPDATE_EVENT
 from .sources import DOMAIN, reading, recorder_identity_since, state_kind
@@ -75,11 +77,11 @@ def subscribe(hass, connection, msg):
         return
 
     @callback
-    def changed(event):
+    def changed(data):
         if connection.user.is_admin:
-            connection.send_event(msg["id"], event.data)
+            connection.send_event(msg["id"], data)
 
-    connection.subscriptions[msg["id"]] = hass.bus.async_listen(UPDATE_EVENT, changed)
+    connection.subscriptions[msg["id"]] = async_dispatcher_connect(hass, UPDATE_EVENT, changed)
     connection.send_result(msg["id"])
 
 
@@ -196,6 +198,7 @@ def _live_day(runtime, now, watts, period):
     vol.Optional("periods"): vol.All([vol.In(HOME_PERIOD)], vol.Length(min=1, max=4), vol.Unique()),
     vol.Optional("compare"): bool,
     vol.Optional("include_curve"): bool,
+    vol.Optional("include_statistics"): bool,
     vol.Optional("share_only"): bool,
     vol.Optional("forecasts"): vol.All([vol.In(("month", "year", "cycle"))], vol.Length(min=1, max=3), vol.Unique()),
 })
@@ -206,7 +209,8 @@ async def interface(hass, connection, msg):
         return
     view = msg["view"]
     optional = {"equipment_report":{"focus"}, "home_observed":{"compare"},
-                "calendar_detail":{"include_curve"}, "device":{"share_only"}}.get(view, set())
+                "calendar_detail":{"include_curve"}, "device":{"share_only"},
+                "timeline":{"include_statistics"}}.get(view, set())
     if msg.keys() - ({"type", "id", "view", "entry_id"} | optional) != PARAMETERS[view]:
         connection.send_error(msg["id"], const.ERR_INVALID_FORMAT, "Invalid UI parameters")
         return
@@ -227,6 +231,9 @@ async def interface(hass, connection, msg):
     graph = None
     recorder_fence = None
     generation = runtime.ui_generation
+    dependency = scope if view in ("home_observed", "home_forecast", "live", "instant", "provenance", "timeline",
+                                   "power", "dashboard", "annual_trial", "background", "compare_series") else None
+    admission = runtime.admission(dependency)
 
     def authorized():
         return (connection.user.is_admin and not runtime.stopping.is_set()
@@ -320,7 +327,8 @@ async def interface(hass, connection, msg):
         elif view == "dashboard":
             result = await execute(dashboard, runtime.finance, scope, today, runtime.finance_plan, now)
         elif view == "timeline":
-            result = await execute(timeline, runtime.finance, scope, start, end, msg["resolution"], now)
+            result = await execute(partial(timeline, runtime.finance, scope, start, end, msg["resolution"], now,
+                                           include_statistics=msg.get("include_statistics", False)))
         elif view == "equipment_report":
             graph = _equipment_graph(runtime)
             result = await execute(partial(equipment_report, runtime.finance, scope, start, end, *graph,
@@ -421,7 +429,7 @@ async def interface(hass, connection, msg):
     except ReadBusy:
         connection.send_error(msg["id"], "eleconomy_busy", "Eleconomy reads are busy")
         return
-    except ReadInvalidated:
+    except (ReadInvalidated, Stale):
         connection.send_error(msg["id"], "eleconomy_changed", "Eleconomy read invalidated")
         return
     except (ValueError, OverflowError):
@@ -433,11 +441,17 @@ async def interface(hass, connection, msg):
     if not authorized():
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
         return
-    if (view != "rate_edit" and generation != runtime.ui_generation
+    if (view not in ("context", "settings", "assets", "rate_edit") and not runtime.admitted(admission, dependency)
+            or view != "rate_edit" and generation != runtime.ui_generation
             or graph is not None and graph != _equipment_graph(runtime)):
         connection.send_error(msg["id"], "eleconomy_changed", "Eleconomy read invalidated")
         return
     if recorder_fence is not None and (not _safe_source(runtime, source)
                                       or recorder_identity_since(hass, source) != recorder_fence):
         result = {"samples": [], "status": "unavailable"}
-    connection.send_result(msg["id"], {"entry_id": entry.entry_id, **_wire(result)})
+    payload = {"entry_id": entry.entry_id, **_wire(result)}
+    with runtime.store.barrier.lock:
+        if view not in ("context", "settings", "assets", "rate_edit") and not runtime.admitted(admission, dependency):
+            connection.send_error(msg["id"], "eleconomy_changed", "Eleconomy read invalidated")
+            return
+        connection.send_result(msg["id"], payload)

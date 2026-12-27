@@ -37,14 +37,15 @@ try {
   await Promise.all([first,second].map(p=>p.locator("eleconomy-panel section[role=status]").filter({hasText:/Terminé|Finished/})
     .waitFor({timeout:14_000})));
   await first.locator("eleconomy-panel").screenshot({path:join(captures,"import-termine.png")});
-  const amount=page=>page.locator("eleconomy-panel .slot.yesterday .amount").filter({hasText:/4[,.]80/});
-  await Promise.all([first,second].map(p=>amount(p).waitFor({timeout:9000})));
-  // The import covers yesterday, which is outside the default week on Mondays.
-  await first.locator("eleconomy-panel .slot.yesterday a.open-card").click();
-  await first.locator("eleconomy-panel .history-totals .amount").filter({hasText:/4[,.]80/}).first().waitFor();
+  const amount=page=>page.locator("eleconomy-panel [data-reference=ha-statistics]").filter({hasText:/4[,.]80/});
+  await Promise.all([first,second].map(async page=>{
+    // The import covers yesterday, which is outside the default week on Mondays.
+    await page.locator("eleconomy-panel .slot.yesterday a.open-card").click();
+    await amount(page).waitFor({timeout:9000});
+    if(await page.locator("eleconomy-panel .history-totals .amount").filter({hasText:/4[,.]80/}).count())
+      throw new Error("The separate estimate was added to the observed history");
+  }));
   await first.locator("eleconomy-panel").screenshot({path:join(captures,"historique.png")});
-  await first.locator("eleconomy-panel a[href='/eleconomy/resume']").first().click();
-  await amount(first).waitFor();
   // The second window must miss the cut notification entirely.
   hold=true;
   const replacement=new Promise(resolve=>{reconnected=resolve;});
@@ -54,7 +55,7 @@ try {
   hold=false;
   await Promise.race([replacement,second.waitForTimeout(10_000).then(()=>{throw new Error("No replacement WebSocket");})]);
   await second.waitForFunction(()=>document.querySelector("home-assistant")?.hass?.connected===true,{},{timeout:10_000});
-  await second.locator("eleconomy-panel .slot.yesterday .amount").waitFor();
+  await second.locator("eleconomy-panel .history-totals").waitFor();
   if(await amount(second).count()) throw new Error("Old values resurfaced after reconnect");
   await first.locator("eleconomy-panel").screenshot({path:join(captures,"resume-apres-effacement.png")});
 } finally {

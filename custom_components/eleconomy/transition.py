@@ -6,6 +6,7 @@ from hashlib import sha256
 import hmac
 import json
 from os import SEEK_END
+from os.path import lexists
 from pathlib import Path
 import re
 from secrets import token_hex
@@ -63,31 +64,18 @@ def legacy_kind(path):
 
 def pending_factory_removal(path, entry_id):
     """Recognize only a committed removal for this entry, including in its WAL."""
-    from .nucleus_ha import HAStore
+    from .nucleus_ha import HAStore, TransitionRequired
 
     try:
-        if not _signature(path):
+        if not lexists(HAStore.database_path(path).parent):
             return False
-        with path.open("rb") as stream:
-            header = stream.read(100)
-        if header[:16] != b"SQLite format 3\0" or int.from_bytes(header[68:72]) != HAStore.application_id:
-            return False
-        for suffix in SIDECARS:
-            _signature(path.with_name(path.name + suffix))
-        uri = path.absolute().as_uri() + "?mode=ro"
-        # The owner is planted at initial file publication, before WAL mode.
-        # Do not touch the live sidecars of another entry's database.
-        with closing(sqlite3.connect(uri + "&immutable=1", uri=True)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            if HAStore._get(db, "owner") != entry_id:
-                return False
-        with closing(sqlite3.connect(uri, uri=True)) as db:
-            db.execute("PRAGMA trusted_schema=OFF")
-            db.execute("BEGIN")
+        with HAStore.checked_storage(path) as db:
             reset = HAStore._get(db, "ha_reset")
             return (HAStore._get(db, "owner") == entry_id and HAStore._get(db, "factory") is True
                     and isinstance(reset, dict) and reset.get("operation") == "factory"
                     and HAStore._get(db, "era") == reset.get("era"))
+    except TransitionRequired:
+        raise
     except (OSError, sqlite3.Error, ValueError):
         return False
 
@@ -288,27 +276,6 @@ def initialize(store, path, config, meter, request):
         # Recorder plan) before HA persisted the config entry marker.
         legacy = recover(path, config, meter, store.zone.key, latest_only=True)
         return saved == sha256(dump([config, legacy]).encode()).hexdigest()
-
-    # Store publishes a complete file by linking it before unlinking the
-    # staging name. A stopped process can leave both names to the same inode.
-    # Only release that private staging alias, never an old or foreign file.
-    new = store.pending_path
-    try:
-        info = new.lstat()
-    except FileNotFoundError:
-        pass
-    else:
-        if S_ISREG(info.st_mode) and info.st_nlink == 2:
-            for candidate in new.parent.glob(".nucleus-init-*"):
-                alias = candidate.lstat()
-                if (alias.st_dev, alias.st_ino) != (info.st_dev, info.st_ino):
-                    continue
-                with store._owner_connection() as db:
-                    saved = store._get(db, "v10_reconstruction") or {}
-                    if (db.execute("PRAGMA application_id").fetchone()[0] == store.application_id
-                            and store._get(db, "owner") == store.entry_id and matching_receipt(saved.get("receipt"))):
-                        candidate.unlink()
-                break
 
     def seed(db):
         for table, columns in CATALOG.items():

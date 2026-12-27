@@ -9,11 +9,14 @@ from io import StringIO
 
 from .engine.evidence import catalog_from
 from .engine.curves import decimal_energy
-from .engine.finance import days, known_spending, rounded, summarize
+from .engine.finance import combine_periods, days, known_spending, rounded
 from .engine.model import HALF, HOUR, bounds, day_at, instant
 from .engine.remote_sync import GATEWAYS
 from .engine.tariffs import ONE_DAY
-from .ui_data import _consumption_summary, _half_hours, _summary, _timeline_rows, all_remote, chart_row, consumption_status
+from .ui_data import (
+    _half_hours, _summary, _timeline_rows, all_remote, chart_row, consumption_status,
+    explain_statistical_reference,
+)
 
 TRUSTED_REMOTE = frozenset(GATEWAYS) | {f"{gateway}_curve" for gateway in GATEWAYS}
 
@@ -287,9 +290,10 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
                 pairs[key] = left, right
 
         def aggregate(keys):
-            series = [r for key in keys for r in assets[key]]
-            if series and all(r["kwh"] is None or r["epoch"] in bindings.get(r["scope"], ()) for r in series):
-                return summarize(series)
+            from .engine.equipment import period_attested
+            summaries = result["devices"]
+            if keys and all(period_attested(key, assets[key], summaries[key], bindings) for key in keys):
+                return combine_periods([summaries[key] for key in keys])
 
         def compare(keys):
             if keys and all(key in pairs for key in keys):
@@ -313,15 +317,9 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
                     continue
                 members = group["disjoint_members"]
                 key = f"{field}:{name}"
-                group["summary"].update(_consumption_summary([r for k in members for r in assets[k]]))
                 deltas[key] = compare(members)
                 if all(k in result["shares"] for k in members):
                     result["shares"][key] = sum(result["shares"][k] for k in members)
-                # The engine counts rows. A group can have several rows per civil day.
-                group["summary"]["expected_days"] = (end-start).days
-                group["summary"]["complete_days"] = sum(
-                    all(r["status"] in ("complete", "estimated") for r in day_rows)
-                    for day_rows in zip(*(assets[k] for k in members)))
         residuals = list((result["unidentified"] or {}).values())
         if residuals and all(r.get("kwh") is not None for r in residuals):
             result["untracked_kwh"] = sum(r["kwh"] for r in residuals)
@@ -329,6 +327,9 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
             rows = assets[detail]
             result["detail"] = _timeline_rows(rows, resolution,
                 lambda group: _summary(finance, db, catalog, detail, group))
+            estimate = finance.store.statistical_reference(db, catalog, detail, start, end, open_at=now,
+                                                           display_only=True)
+            result["detail"]["statistical_reference"] = explain_statistical_reference(estimate, rows)
             if resolution == "half":
                 result["detail"]["bars"] = _half_hours(finance.store, db, catalog, detail, start, now)
         elif detail:
@@ -341,8 +342,9 @@ def equipment_report(finance, scope, start, end, graph, bindings, now, lag, deta
                 for i, row in enumerate(assets[members[0]]):
                     bins.setdefault(row["day"][:7 if resolution == "month" else 10], []).append(i)
                 for label, indices in bins.items():
-                    rows = [assets[k][i] for k in members for i in indices]
-                    bars.append(chart_row({**summarize(rows), **_consumption_summary(rows)}, label))
+                    summaries = [finance.period_summary(db, catalog, k, [assets[k][i] for i in indices])
+                                 for k in members]
+                    bars.append(chart_row(combine_periods(summaries), label))
                 result["detail"] = {"summary": group["summary"], "bars": bars,
                                     "resolution": "month" if resolution == "month" else "day"}
         if "detail" in result:

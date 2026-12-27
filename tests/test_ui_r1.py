@@ -104,7 +104,7 @@ def test_observed_reads_one_snapshot_with_historical_correction(tmp_path, monkey
     assert (next_["today"]["total"],next_["month"]["total"]) == (Fraction("2.40"),Fraction("7.40"))
 
 
-def test_partial_summary_keeps_closed_power_estimate_and_simulation_basis(tmp_path):
+def test_closed_power_estimate_stays_separate_from_index_and_simulation_basis(tmp_path):
     store = store_at(tmp_path/"r1-estimate.sqlite", "UTC")
     store.initialize()
     closed, today = date(2026, 2, 1), date(2026, 2, 2)
@@ -130,10 +130,9 @@ def test_partial_summary_keeps_closed_power_estimate_and_simulation_basis(tmp_pa
         assert replace_day(store,epochs["power"],closed,"recorder",[Span(a,b,Decimal(kwh),"estimated_power")])
         data = dashboard(finance,scope,today,plan,b+HOUR)
         month = data["observed"]["month"]
-        assert month["total"] == Fraction(kwh,4)+2 and month["status"] == "partial"
-        assert month["energy"] == Fraction(kwh,4)
-        assert month["estimated"] and month["qualities"] == ["estimated_power"]
-        assert month["origins"] == ["recorder"]
+        assert month["total"] == 2 and month["status"] == "partial" and month["energy"] is None
+        alternative = store.day_report(closed, scope)["local"]
+        assert any(row["quality"] == "estimated_power" and Decimal(row["value"]) == kwh for row in alternative)
         trial = simulation(finance,scope,today,plan,"80")
         assert trial["simulation_basis"] == data["simulation_basis"]
         assert trial["trial"]["settlement"] is None

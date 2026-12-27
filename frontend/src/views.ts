@@ -6,6 +6,29 @@ import type { Result } from "./client.ts";
 import { civilDate, civilLabel, clock, coverageLabel, fmt, labelDate, labelOf, metricFor, metricStatus, num, powerText, rangeFor, safeIcon, safeColor, tabPath, tone, tr } from "./model.ts";
 import type { Context, Dashboard, Decimal, Equipment, Forecast, Hass, Labels, Live, Orientation, ReliabilityDay, Row, Sample, Source, Tab, Timeline, Unit } from "./model.ts";
 
+export function recorderEstimate(estimate: Timeline["statistical_reference"], l: string,
+                                 showEnergy = true, showCost = true) {
+  if (estimate?.nature !== "estimated" || !(showEnergy || showCost)) return nothing;
+  return html`<section class="tile" data-reference="ha-statistics">
+    <h3>${tr(l,"Estimation Home Assistant","Home Assistant estimate")}</h3>
+    <p>${estimate.shared_with_observed?
+      tr(l,"Le bilan utilise aussi des statistiques Home Assistant comme estimation.",
+           "The totals also use Home Assistant statistics as an estimate."):
+      tr(l,"Statistiques indépendantes du bilan constaté.","Statistics shown separately from observed totals.")}
+      ${estimate.coverage==="partial"?tr(l,"Couverture partielle.","Partial coverage."):""}</p>
+    ${estimate.start&&estimate.end_exclusive?
+      html`<p class="quiet">${civilLabel({start:estimate.start,end:estimate.end_exclusive},l)}</p>`:nothing}
+    <p>${showEnergy?precision(estimate.kwh,"kWh",l):nothing}
+      ${showCost?html`${showEnergy&&estimate.energy!=null?" · ":""}${precision(estimate.energy,"€",l)}`:nothing}</p>
+    ${estimate.days&&estimate.days.length>1?html`<details>
+      <summary>${tr(l,"Estimation par jour","Daily estimates")}</summary>
+      <ul>${estimate.days.map(row=>html`<li><time datetime=${row.day}>${row.day}</time>
+        ${showEnergy?html` · ${precision(row.kwh,"kWh",l)}`:nothing}
+        ${showCost&&row.energy!=null?html` · ${precision(row.energy,"€",l)}`:nothing}</li>`)}</ul>
+    </details>`:nothing}
+  </section>`;
+}
+
 export const common = css`
   :host{--econ-accent:#14b8a6;--econ-blue:#5288db;--econ-yellow:#facc15;--econ-forecast:#a78bfa;
     color:var(--primary-text-color,#20262c);font-family:var(--ha-font-family-body,system-ui,sans-serif);box-sizing:border-box}

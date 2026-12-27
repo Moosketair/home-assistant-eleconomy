@@ -43,11 +43,9 @@ def state_kind(state):
 
 
 def reading(state, source: Source, at: int) -> Reading:
-    if state is None or state.state in ("unavailable", "unknown"):
+    if state is None or state.state in ("unavailable", "unknown") or state.attributes.get("restored"):
         return Reading(at, None)
     if source.kind == "period":
-        if state.attributes.get("restored"):
-            return Reading(at, None)
         return Reading(at, json.loads(source.semantics).get(state.state))
     if state_kind(state) != source.kind:
         return Reading(at, None)

@@ -247,7 +247,9 @@ async def _export_and_seed(lab):
 async def _recover_after_crash(setup_ha, lab, expected):
     stage = await _stage_crash(lab)
     entry_id = expected["id"]
-    db_path = stage/".storage"/"eleconomy"/f"{entry_id}.nucleus.sqlite"
+    from custom_components.eleconomy.nucleus_ha import HAStore
+
+    db_path = HAStore.database_path(stage/".storage"/"eleconomy"/f"{entry_id}.nucleus.sqlite")
     request = json.loads((lab/"crash-request.json").read_text())
     with closing(sqlite3.connect(db_path.as_uri()+"?mode=ro", uri=True)) as db:
         before = db.execute("SELECT id,progress FROM jobs").fetchall()
@@ -327,6 +329,7 @@ async def test_beta4_exact_transition_and_rollback(setup_ha, tmp_path, monkeypat
 
     from custom_components.eleconomy import nucleus_recorder
     from custom_components.eleconomy.nucleus.imports import Imports
+    from custom_components.eleconomy.nucleus_ha import HAStore
 
     fetches, paused, release = 0, asyncio.Event(), Event()
     fetch = nucleus_recorder.fetch
@@ -410,11 +413,12 @@ async def test_beta4_exact_transition_and_rollback(setup_ha, tmp_path, monkeypat
     assert runtime.graph_epochs
     rebuilt = date.fromisoformat(expected["day"])
     row, = runtime.finance.history(runtime.scope, rebuilt, rebuilt+timedelta(days=1))["days"]
-    assert row["kwh"] == 6 and row["justified_energy"] is not None
+    assert row["kwh"] == 6 and row["justified_energy"] is None
+    assert row["estimated_energy"] == 1
     unpriced = date.fromisoformat(expected["unpriced"])
     row, = runtime.finance.history(runtime.scope, unpriced, unpriced+timedelta(days=1))["days"]
     assert row["kwh"] == 6 and row["energy"] is None
-    assert old.is_file() and sha256(old.read_bytes()).digest() == before and new.is_file()
+    assert old.is_file() and sha256(old.read_bytes()).digest() == before and HAStore.database_path(new).is_file()
     await _fixture_cards(hass, url, CARDS)
     await _captures(hass, url, "after")
     request = runtime.history_request
@@ -447,7 +451,9 @@ async def test_beta4_factory_crash_precedes_native_transition_marker(setup_ha, t
     saved = next(entry for entry in native if entry["entry_id"] == entry_id)
     assert not saved["data"].get("v10_transition") and saved["data"].get("nucleus") != 3
     root = stage/".storage"/"eleconomy"
-    path = root/f"{entry_id}.nucleus.sqlite"
+    from custom_components.eleconomy.nucleus_ha import HAStore
+
+    path = HAStore.database_path(root/f"{entry_id}.nucleus.sqlite")
     assert path.with_name(path.name+"-wal").exists()
     with closing(sqlite3.connect(path.as_uri()+"?mode=ro&immutable=1", uri=True)) as db:
         assert db.execute("SELECT payload FROM state WHERE key='factory'").fetchone() is None

@@ -16,7 +16,7 @@ import {design} from "./design.ts";
 import {rowStyles,settingRow} from "./options.ts";
 import type { Block, Preferences } from "./preferences.ts";
 import { budget, chip, common, comparisonTable, definitions, devices, financeRow, forecast, graph, icon, link,
-  manageLink, missing, observedBill, power, precision, sourceList, sourceName, splitBill, staleNote, tabsText, tariff, tariffEvidence, tile, wait } from "./views.ts";
+  manageLink, missing, observedBill, power, precision, recorderEstimate, sourceList, sourceName, splitBill, staleNote, tabsText, tariff, tariffEvidence, tile, wait } from "./views.ts";
 import type { Appearance } from "./views.ts";
 import { analysisStyles, backgroundView, calendarView, climateView, comparisonView, deviceRows } from "./analysis-view.ts";
 import type { Background, CalendarDetail, CalendarMonth, Comparison } from "./analysis-view.ts";
@@ -285,7 +285,8 @@ export class Panel extends LitElement {
     if (this.detailsKey && this.detailsKey !== entry_id) this.resetDetails();
     this.detailsKey = entry_id;
     const getTimeline = (key: string, range: Range, resolution: Timeline["resolution"]) =>
-      this.reads.load(key,ui("timeline",{entry_id,...range,resolution}),refresh);
+      this.reads.load(key,ui("timeline",{entry_id,...range,resolution,
+        ...(key==="history"?{include_statistics:true}:{})}),refresh);
     const compare=(key:string,range:Range,period:Period,choice=this.historyLag)=>{
       if(!this.prefs.compare){this.reads.drop(key);return;}
       const lag=choice==="previous"?(period==="billing"?"custom":period):choice;
@@ -646,13 +647,14 @@ export class Panel extends LitElement {
     const cmp=this.prefs.compare?this.reads.read<Comparison>("history-comparison").data:undefined;
     return html`<div class="section-stack">${this.periodTools(c)}
       ${good?wait(this.reads.read<Timeline>("history"),l,v => {
-        const gap=v.recovery_gap;
+         const gap=v.recovery_gap;
         return html`
         <div class="split history-totals">${metric(this.t("Dépenses","Spending"),"mdi:wallet-outline",v.summary,cmp,c,l,"€",false,false,undefined,false)}
           ${metric(this.t("Consommation","Consumption"),"mdi:flash-outline",v.summary,cmp,c,l,"kWh",false,false,undefined,false)}</div>
          ${gap?html`<div class="tools">${this.t("Relevés absents ou partiels","Missing or partial readings")}
            ${this.recoveryLink(gap.start,gap.last)}</div>`:nothing}
          ${rowFinanceHelp(v.summary,"total",l,c,undefined,!gap)}
+          ${recorderEstimate(v.statistical_reference,l)}
         <section class="tile"><div class="tools">${this.units()}${this.compareToggle()}
         ${this.prefs.compare?html`${this.select(this.t("Référence","Reference"),this.historyLag,[
           ["previous",this.t("Période précédente","Previous period")],["year",this.t("Même période N−1","Same period last year")],
@@ -897,7 +899,8 @@ export class Panel extends LitElement {
           [this.t("Coût moyen","Average cost"),precision(detail.summary.average,"€/kWh",l,4)],
           [this.t("Jours avec coût complet","Days with complete cost"),`${detail.summary.complete_days}/${detail.summary.expected_days}`],
         ])}
-        ${this.units()}${this.timeline(detail,undefined,true)}${this.breakdown(detail.summary)}`:
+         ${recorderEstimate(detail.statistical_reference,l)}
+         ${this.units()}${this.timeline(detail,undefined,true)}${this.breakdown(detail.summary)}`:
           html`<p>${body.state==="loading"?this.t("Chargement…","Loading…"):missing(l)}</p>`}</section>`:nothing}
       ${data&&(data.share!=null||data.tracked?.energy!=null||data.tracked?.kwh!=null)?html`<div class="split tracked">
         ${metric(this.t("Équipements suivis","Tracked devices"),"mdi:power-plug-outline",data.tracked??{},data.comparison,c,l,"€",true,true)}

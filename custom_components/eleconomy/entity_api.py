@@ -12,7 +12,7 @@ from homeassistant.components import websocket_api as ws
 from homeassistant.components.websocket_api import const
 from homeassistant.helpers.translation import async_get_translations
 
-from .entity_data import ASSET_METRICS, CATALOG, catalogue, read_values
+from .entity_data import ASSET_METRICS, CATALOG, catalogue, dependency, read_values
 from .sensor import INTERVALS
 from .sources import DOMAIN
 from .ui_equipment import assets
@@ -88,6 +88,8 @@ async def entities(hass, connection, msg):
             keys = set(msg["keys"])
             if keys - records.keys():
                 raise ValueError
+            scopes = {dependency(runtime, records[key]) for key in keys}
+            stamps = {scope: runtime.admission(scope) for scope in scopes}
             result = {}
             for lane in INTERVALS:
                 requests = {k: records[k] for k in keys if records[k][0].lane == lane}
@@ -110,5 +112,8 @@ async def entities(hass, connection, msg):
         return
     if not current() or runtime.history_reset is not reset:
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
+        return
+    if action == "preview" and any(not runtime.admitted(v, k) for k, v in stamps.items()):
+        connection.send_error(msg["id"], "eleconomy_changed", "Collection under review")
         return
     connection.send_result(msg["id"], result)

@@ -42,7 +42,8 @@ def main():
         assert icon[:16] == b"\x89PNG\r\n\x1a\n\x00\x00\x00\x0dIHDR"
         assert unpack(">II", icon[16:24]) == (size, size)
     assert re.fullmatch(r"(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)"
-                        r"(?:-(?:alpha|beta|rc)\.(?:0|[1-9]\d*))?", manifest["version"])
+                         r"(?:-(?:(?:alpha|rc)\.(?:0|[1-9]\d*)|beta\.(?:0|[1-9]\d*)"
+                         r"(?:-exp\.[1-9]\d*)?))?", manifest["version"])
     distribution = read_json(ROOT / "hacs.json")
     assert distribution["name"] == manifest["name"]
     assert distribution["homeassistant"] == "2026.11.1"

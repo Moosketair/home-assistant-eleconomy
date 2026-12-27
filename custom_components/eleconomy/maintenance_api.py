@@ -19,6 +19,7 @@ from .sources import DOMAIN
 DESTRUCTIVE = ("erase_now", "erase_rebuild", "factory")
 OPTIONS = {
     "status": set(), "verify": set(), "recalculate": {"range"}, "prepare": {"operation"},
+    "statistical_review": {"scope"}, "withdraw_statistics": {"scope", "receipt"},
     **{op: {"confirmation"} for op in DESTRUCTIVE},
 }
 
@@ -73,6 +74,8 @@ async def finish_factory_reset(hass, entry):
     vol.Optional("range"): vol.In(("today", "period", "all")),
     vol.Optional("start"): vol.All(str, vol.Match(r"^\d{4}-\d{2}-\d{2}$")),
     vol.Optional("last"): vol.All(str, vol.Match(r"^\d{4}-\d{2}-\d{2}$")),
+    vol.Optional("scope"): vol.All(str, vol.Length(min=1, max=320)),
+    vol.Optional("receipt"): vol.All(str, vol.Match(r"^[0-9a-f]{64}$")),
 })
 @ws.async_response
 async def maintenance(hass, connection, msg):
@@ -97,6 +100,15 @@ async def maintenance(hass, connection, msg):
             result = await execute(runtime.store.maintenance_status)
         elif action == "verify":
             result = await execute(runtime.store.diagnostic_integrity)
+        elif action == "statistical_review":
+            result = await execute(runtime.store.statistical_reviews, msg["scope"])
+        elif action == "withdraw_statistics":
+            async with entry.setup_lock, runtime.maintenance_lock:
+                if (not connection.user.is_admin or runtime.stopping.is_set()
+                        or getattr(entry, "runtime_data", None) is not runtime or runtime.history_reset is not reset):
+                    raise ValueError
+                result = await execute(runtime.store.withdraw_statistics, msg["scope"], msg["receipt"])
+                runtime.notify("proof")
         elif action == "recalculate":
             now = runtime.now()
             today = day_at(now, runtime.store.zone)

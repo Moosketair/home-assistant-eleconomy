@@ -17,6 +17,7 @@ from .engine.finance import rounded
 from .engine.forecast import overview
 from .engine.model import day_at
 from .engine.tariffs import ONE_DAY, date_value
+from .nucleus.store import Stale
 
 
 @ws.websocket_command({
@@ -41,6 +42,7 @@ async def history(hass, connection, msg):
         return
     reset = runtime.history_reset
     scope = msg.get("scope", runtime.scope)
+    stamp = runtime.admission(scope)
     try:
         if msg.get("assets"):
             if any(key in msg for key in ("day", "start", "end", "scope")):
@@ -69,6 +71,9 @@ async def history(hass, connection, msg):
         else:
             raise ValueError
         result = await hass.async_add_executor_job(read)
+    except Stale:
+        connection.send_error(msg["id"], "eleconomy_changed", "Collection under review")
+        return
     except ValueError:
         connection.send_error(msg["id"], const.ERR_INVALID_FORMAT, "Invalid date or range (max 366 days)")
         return
@@ -79,7 +84,12 @@ async def history(hass, connection, msg):
             or runtime.history_reset is not reset):
         connection.send_error(msg["id"], const.ERR_NOT_FOUND, "Eleconomy entry no longer loaded")
         return
-    connection.send_result(msg["id"], _wire(result))
+    payload = _wire(result)
+    with runtime.store.barrier.lock:
+        if not runtime.admitted(stamp, scope):
+            connection.send_error(msg["id"], "eleconomy_changed", "Collection under review")
+            return
+        connection.send_result(msg["id"], payload)
 
 
 def _wire(value, quantity=False):
@@ -91,8 +101,9 @@ def _wire(value, quantity=False):
         return [_wire(item, quantity) for item in value]
     if isinstance(value, dict):
         return {key: _wire(item, key != "percent" and (quantity or (
-                    isinstance(key, str) and (key == "kwh" or key.endswith("_kwh")))))
-                for key, item in value.items() if key not in ("_support", "_series", "_exact_energy")}
+                     isinstance(key, str) and (key == "kwh" or key.endswith("_kwh") or key.startswith("kwh_")))))
+                 for key, item in value.items()
+                 if key not in ("_support", "_series", "_energy_evidence", "_tariff_proofs")}
     return value
 
 
@@ -121,6 +132,8 @@ async def financial(hass, connection, msg):
     reset = runtime.history_reset
     view = msg["view"]
     scope = msg.get("scope", runtime.scope)
+    dependency = None if view == "equipment" else scope
+    stamp = runtime.admission(dependency)
     try:
         contract_cursor, color_cursor = msg.get("contract_cursor"), msg.get("color_cursor")
         if view != "contracts" and (contract_cursor or color_cursor):
@@ -162,6 +175,9 @@ async def financial(hass, connection, msg):
         else:
             raise ValueError
         result = await hass.async_add_executor_job(read)
+    except Stale:
+        connection.send_error(msg["id"], "eleconomy_changed", "Collection under review")
+        return
     except (ValueError, OverflowError):
         connection.send_error(msg["id"], const.ERR_INVALID_FORMAT, "Invalid financial query")
         return
@@ -175,4 +191,9 @@ async def financial(hass, connection, msg):
     if view == "equipment" and (graph, bindings) != runtime.active_equipment_graph():
         connection.send_error(msg["id"], const.ERR_UNKNOWN_ERROR, "Equipment sources changed during calculation")
         return
-    connection.send_result(msg["id"], {"money_unit": "EUR", "energy_unit": "kWh", **_wire(result)})
+    payload = {"money_unit": "EUR", "energy_unit": "kWh", **_wire(result)}
+    with runtime.store.barrier.lock:
+        if view != "contracts" and not runtime.admitted(stamp, dependency):
+            connection.send_error(msg["id"], "eleconomy_changed", "Collection under review")
+            return
+        connection.send_result(msg["id"], payload)

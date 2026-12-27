@@ -1,6 +1,5 @@
 """Normalised energy evidence and the sole source-selection path."""
 
-from bisect import bisect_right
 from collections import defaultdict
 from dataclasses import dataclass
 from fractions import Fraction
@@ -29,6 +28,7 @@ class Series:
     relay: str = ""  # explicit continuity between disjoint epochs and identities
     target: str = ""  # exact native proof to which an attested subset belongs
     authority: str = ""  # explicitly shared, normalised official revision domain
+    recorder_cut: str = ""  # day-specific evidence, outside the stable series key
 
     def __post_init__(self):
         if (not self.source or type(self.epoch) is not int or self.epoch < 0
@@ -38,6 +38,7 @@ class Series:
                 or (self.category and (self.role not in ("register", "partition") or self.category not in REGISTERS))
                 or bool(self.target) != (self.role == "partition")
                 or (self.authority and (not self.meter or self.origin not in ("official", "curve")))
+                or (self.recorder_cut and self.origin not in ("statistics", "recorder"))
                 or (self.origin in (*DAILY, *CURVES) and self.role != "energy")):
             raise ValueError("Invalid series")
 
@@ -178,6 +179,27 @@ class View:
         meters = {g.series.meter for g in self.native}
         return next(iter(meters)) if len(meters) == 1 else ""
 
+    def within(self, start, end):
+        """Retain whole proofs within a window; only a power model is divisible."""
+        native = []
+        for g in self.native:
+            cells = []
+            for c in g.cells:
+                if start <= c.start and c.end <= end:
+                    cells.append(c)
+                elif g.series.role == "power":
+                    support = tuple((max(a, start), min(b, end)) for a, b in c.support
+                                    if max(a, start) < min(b, end))
+                    if support:
+                        cells.append(Cell(support, c.kwh*duration(support)/duration(c.support), c.quality))
+            if cells:
+                native.append(Group(g.series, tuple(cells)))
+        native = tuple(native)
+        if native == self.native and all(start <= c.start and c.end <= end
+                                         for group in self.alternative for c in group.cells):
+            return self
+        return View(native)
+
 
 def coverage(groups):
     return union(s for g in groups for c in g.cells for s in c.support)
@@ -202,7 +224,7 @@ def group(series, cells):
 
 
 def local_views(groups, domain):
-    """Within a stream, direct + Recorder prefix + whole disjoint statistics."""
+    """Keep statistical imputation separate from the physical chain."""
     streams = defaultdict(dict)
     for g in groups:
         if g.series.origin in LOCAL:
@@ -219,19 +241,11 @@ def local_views(groups, domain):
             prefix = tuple(c for c in recorder.cells if c.end <= first)
             if prefix:
                 chosen.append(Group(recorder.series, prefix))
-        if stats:
-            used = coverage(chosen)
-            ends = tuple(b for _, b in used)
-            unique = tuple(c for c in stats.cells if _clear(c.support, used, ends))
-            if unique:
-                chosen.append(Group(stats.series, unique))
         if chosen:
             choices.append(tuple(chosen))
+        if stats:
+            choices.append((stats,))
     return choices
-
-
-def _clear(support, used, ends):
-    return all((i := bisect_right(ends, a)) == len(used) or used[i][0] >= b for a, b in support)
 
 
 def _local(choices, domain):
@@ -240,7 +254,7 @@ def _local(choices, domain):
     for parts in choices:
         if parts[0].series.relay and parts[0].series.meter:
             s = parts[0].series
-            by_relay[s.relay, s.meter, s.role].append(parts)
+            by_relay[s.relay, s.meter, s.role, s.category, s.origin == "statistics"].append(parts)
     for sets in by_relay.values():
         combined = tuple(sorted((g for parts in sets for g in parts), key=lambda g: g.series))
         if len(sets) > 1 and sum(duration(coverage(parts)) for parts in sets) == duration(coverage(combined)):
@@ -252,21 +266,25 @@ def _local(choices, domain):
     ), default=())
 
 
-def _registers(main, choices, domain):
+def _registers(main, choices, domain, *, statistical):
     if not main.meter or not main.native:
         return ()
     categories = defaultdict(list)
     for parts in choices:
         s = parts[0].series
-        if s.role == "register" and s.meter == main.meter and coverage(parts) == (domain,):
+        if (s.role == "register" and s.meter == main.meter and coverage(parts) == (domain,)
+                and (s.origin == "statistics") == statistical):
             categories[s.category].append(parts)
     names = set(categories)
     if (main.support != (domain,) or any(len(parts) != 1 for parts in categories.values())
             or names not in (set(REGIMES["hphc"].categories), set(REGIMES["tempo"].categories))):
         return ()
     parts = tuple(g for name in sorted(names) for g in categories[name][0])
-    statistical = all(g.series.origin == "statistics" for g in parts)
-    if not statistical and any(g.series.origin == "statistics" for g in (*main.native, *parts)):
+    # Quantities and metadata IDs alone cannot attest that linked Recorder
+    # lanes were observed together. This also applies to retained candidates.
+    cuts = {g.series.recorder_cut for g in (*main.native, *parts)
+            if g.series.origin in ("recorder", "statistics")}
+    if len(cuts) > 1 or "separate" in cuts:
         return ()
     kwh = main.kwh
     difference = kwh - sum(c.kwh for g in parts for c in g.cells)
@@ -301,9 +319,15 @@ def _with_attachment(view, groups):
 def select(groups, domain, mode, *, bridge=False):
     """Return chosen evidence and non-additive local comparator, with no price input."""
     choices = local_views(groups, domain)
-    local = View(_local([p for p in choices if p[0].series.role in ("energy", "power", "comparison")], domain))
+    references = [p for p in choices if p[0].series.role in ("energy", "power", "comparison")]
+    physical = [p for p in references if p[0].series.origin != "statistics"]
+    index = [p for p in physical if p[0].series.role in ("energy", "comparison")]
+    local = View(_local(index or physical or references, domain))
     attachments = tuple(g for g in groups if g.series.role == "partition")
-    local = _with_attachment(View(local.native, _registers(local, choices, domain)), attachments)
+    estimated = any(g.series.origin == "statistics" for g in local.native)
+    partitions = () if estimated else _registers(local, choices, domain, statistical=False)
+    local = _with_attachment(View(local.native, partitions or _registers(local, choices, domain, statistical=True)),
+                             attachments)
     if bridge:
         # A register alone can establish a trans-civil delta; do not combine
         # independent registers without a general reference on that domain.
@@ -367,8 +391,10 @@ def pack(groups, anchor):
                              [str(c.kwh), c.quality, c.step, c.index]])
         s = g.series
         series = [s.source, s.epoch, s.origin, s.role, s.category, s.meter, s.calendar, s.relay, s.target]
-        if s.authority:
+        if s.authority or s.recorder_cut:
             series.append(s.authority)
+        if s.recorder_cut:
+            series.append(s.recorder_cut)
         result.append([series, runs])
     return result
 

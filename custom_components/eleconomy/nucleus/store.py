@@ -15,7 +15,10 @@ from tempfile import NamedTemporaryFile
 from time import perf_counter
 from zoneinfo import ZoneInfo
 
-from ..engine.model import HALF, HOUR, REGIMES, SECOND, Reading, Source, advance, bounds, day_at, measure
+from ..engine.model import (
+    HALF, HOUR, REGIMES, SECOND, Counter, CounterCapacity, CounterWindow, Reading, Source, advance,
+    bounds, day_at, measure,
+)
 from ..engine.tariffs import Catalog, Contract
 from .proofs import (
     LOCAL, PACKED_AUTHORITY, Cell, Group, Series, View, cell, coverage, duration, gaps, group, overlaps, pack, select,
@@ -59,6 +62,11 @@ class Change:
     bridge: bool = False
     version: int = 0
     correction: tuple[int, int] | None = None
+    physical_cut: CounterWindow | bool = False
+    statistical_conflict: tuple | None = None
+    observed: tuple[Cell, ...] = ()
+    statistical_basis: tuple[tuple[Cell, str, str], ...] = ()
+    opposed_candidates: tuple[tuple[Cell, str, str], ...] = ()
 
     @property
     def key(self):
@@ -113,6 +121,8 @@ class Prepared:
     entry: str
     era: int
     report: Report
+    scope: str
+    generation: object
 
 
 class Store:
@@ -122,15 +132,16 @@ class Store:
     schema = SCHEMA
 
     def __init__(self, path, *, zone="Europe/Paris", mode="local", sample_timing=None, reconfigure_mode=False,
-                 owner=None):
+                 owner=None, create=True):
         self.path = Path(path)
+        self._write_uri = self.path.absolute().as_uri() + "?mode=rw"
         self.zone = ZoneInfo(zone)
-        if mode not in ("local", "enedis", "hybrid") or (mode != "local" and zone != "Europe/Paris"):
-            raise ValueError("Invalid mode or civil zone")
+        self._validate_mode(zone, mode)
         self.mode = mode
         self.sample_timing = sample_timing
-        if not self.path.exists():
-            self._create(zone, mode, owner)
+        if create and not self.path.exists():
+            self._create(self.path, zone, mode, owner)
+        self._check_storage()
         with self._connection() as db:
             if db.execute("PRAGMA application_id").fetchone()[0] != self.application_id:
                 raise ValueError("Not a laboratory nucleus database")
@@ -149,10 +160,18 @@ class Store:
                     raise Stale("Configuration changed concurrently")
                 self._set(db, "identity", [zone, mode, self._entry])
 
-    def _create(self, zone, mode, owner):
+    @staticmethod
+    def _validate_mode(zone, mode):
+        if mode not in ("local", "enedis", "hybrid") or (mode != "local" and zone != "Europe/Paris"):
+            raise ValueError("Invalid mode or civil zone")
+
+    def _check_storage(self):
+        """Check the winning file after creation, before opening it for writing."""
+
+    def _create(self, path, zone, mode, owner):
         # Publish only a complete file and never replace a file another
         # process has just created. The lab filesystem must support hard links.
-        with NamedTemporaryFile(prefix=".nucleus-init-", dir=self.path.parent, delete=False) as tmp:
+        with NamedTemporaryFile(prefix=".nucleus-init-", dir=path.parent, delete=False) as tmp:
             temporary = Path(tmp.name)
         try:
             db = sqlite3.connect(temporary)
@@ -166,7 +185,7 @@ class Store:
             finally:
                 db.close()
             try:
-                link(temporary, self.path)
+                link(temporary, path)
             except FileExistsError:
                 pass
         finally:
@@ -177,7 +196,7 @@ class Store:
 
     @contextmanager
     def _connection(self):
-        db = sqlite3.connect(self.path, isolation_level=None, timeout=10)
+        db = sqlite3.connect(self._write_uri, uri=True, isolation_level=None, timeout=10)
         try:
             db.execute("PRAGMA foreign_keys=ON")
             yield db
@@ -185,7 +204,7 @@ class Store:
             db.close()
 
     @contextmanager
-    def _tx(self, write=False, *, before_commit=None, commit_guard=None, wait=True):
+    def _tx(self, write=False, *, before_commit=None, commit_guard=None, wait=True, after_rollback=None):
         with self._connection() as db:
             if not wait:
                 db.execute("PRAGMA busy_timeout=0")
@@ -199,7 +218,10 @@ class Store:
                 with commit_guard() if commit_guard is not None else nullcontext():
                     db.commit()
             except BaseException:
+                was_active = db.in_transaction
                 db.rollback()
+                if after_rollback is not None and was_active and not db.in_transaction:
+                    after_rollback()
                 raise
             finally:
                 if write and self.sample_timing:
@@ -345,8 +367,61 @@ class Store:
         return floor
 
     def _published(self, db, key, anchor):
+        return self._reference(db, key[0], self._stored(db, key, anchor))
+
+    def _stored(self, db, key, anchor):
         row = db.execute("SELECT revision,payload FROM days WHERE (scope,day,bridge)=(?,?,?)", key).fetchone()
         return self._decode(row, anchor)
+
+    @staticmethod
+    def _reference_rank(groups):
+        return max((2 if g.series.origin in ("direct", "recorder") and g.series.role in (
+            "energy", "comparison") else int(g.series.origin != "statistics") for g in groups
+            if g.series.role in ("energy", "power", "comparison")), default=0)
+
+    def _scope_rank(self, db, scope):
+        registered = self._get(db, "cut:reference:" + scope)
+        if registered is not None:
+            return registered
+        # A c2 database can predate the scope choice. Look at its durable
+        # publications, including bridges and the local reference.
+        rank, = db.execute("""
+            SELECT MAX(CASE WHEN json_extract(g.value,'$[0][2]') IN ('direct','recorder')
+                        AND json_extract(g.value,'$[0][3]') IN ('energy','comparison') THEN 2
+                        WHEN json_extract(g.value,'$[0][2]') != 'statistics' THEN 1 ELSE 0 END)
+            FROM days AS d, json_each(d.payload) AS lane, json_each(lane.value) AS g
+            WHERE d.scope=? AND lane.key IN (0,2)
+              AND json_extract(g.value,'$[0][3]') IN ('energy','power','comparison')
+        """, (scope,)).fetchone()
+        return rank or 0
+
+    @staticmethod
+    def _statistical_lane(series):
+        return "register:" + series.category if series.role == "register" else "general"
+
+    def _statistical_reviews(self, db, scope):
+        return self._get(db, "cut:statistics-review:" + scope, {})
+
+    def _reference(self, db, scope, publication, *, retained=False):
+        revision, main, local, delta, curve = publication
+        if not any(g.series.origin == "statistics" or g.series.role == "power"
+                   for view in (main, local) for g in (*view.native, *view.alternative)):
+            return publication
+        rank = 0 if retained else self._scope_rank(db, scope)
+        contests = self._statistical_reviews(db, scope).get("lanes", {})
+
+        def contested(g):
+            return g.series.origin == "statistics" and self._statistical_lane(g.series) in contests
+
+        def physical(view):
+            groups = tuple(g for g in view.native if not (
+                contested(g) or g.series.origin == "statistics" and rank or g.series.role == "power" and rank == 2))
+            parts = view.alternative if groups == view.native else ()
+            if any(map(contested, parts)):
+                parts = ()
+            return view if (groups, parts) == (view.native, view.alternative) else View(groups, parts)
+
+        return revision, physical(main), physical(local), delta, curve
 
     @staticmethod
     def _decode(row, anchor):
@@ -359,7 +434,7 @@ class Store:
             view.alternative if raw[1] == raw[3] else unpack(raw[3], anchor))
         return row[0], view, local, Fraction(raw[4]) if raw[4] is not None else None, unpack(raw[5], anchor)
 
-    def _apply(self, db, changes):
+    def _apply(self, db, changes, *, changed_scopes=None):
         by_day = defaultdict(list)
         for p in changes:
             by_day[p.key].append((p, False))
@@ -378,7 +453,7 @@ class Store:
         cutoff = self._get(db, "cutoff")
         for key, patches in sorted(by_day.items()):
             a, b = self._domain(key)
-            rev, base, local, old_delta, old_curve = self._published(db, key, a)
+            rev, base, local, old_delta, old_curve = self._stored(db, key, a)
             retained = {g.series.key: g for g in (*base.native, *base.alternative,
                                                   *local.native, *local.alternative, *old_curve)}
             rows = {k: (v, raw) for k, v, raw in db.execute(
@@ -397,7 +472,13 @@ class Store:
                         or (p.series.role == "comparison" and not p.scope.startswith("comparison:"))
                         or (p.bridge and p.series.origin not in ("direct", "recorder"))):
                     raise ValueError("Invalid input domain")
-                if not p.cells and p.correction is None:
+                if not p.cells and p.correction is None and not p.observed:
+                    continue
+                if (p.observed and not p.cells and p.correction is None
+                        and any(view.alternative and any(g.series.key == p.series.key
+                                                        for g in (*view.native, *view.alternative))
+                                for view in (base, local))):
+                    # A narrower re-read must not undo an existing attestation.
                     continue
                 if p.correction is not None:
                     left, right = p.correction
@@ -416,7 +497,7 @@ class Store:
                 old = candidates.get(p.series.key, Group(p.series, ()))
                 if dependent and not any(overlaps(c.support, (p.correction,)) for c in old.cells):
                     continue
-                if p.series != old.series:
+                if p.series != old.series and replace(p.series, recorder_cut=old.series.recorder_cut) != old.series:
                     raise ValueError("Change identity in a new epoch")
                 if p.series.origin in ("official", "curve"):
                     self._bind_official(db, p)
@@ -467,6 +548,13 @@ class Store:
                             self._set(db, point_key, point)
                 if not p.series.authority:
                     fresh = group(p.series, (*kept, *p.cells))
+                    if (p.series.recorder_cut or old.series.recorder_cut) and kept:
+                        # Re-attest retained cells only on an exact re-observation
+                        # inside this cut. A partial extension cannot certify them.
+                        if not set(kept).issubset(p.observed):
+                            if not p.cells and p.correction is None:
+                                continue
+                            fresh = Group(replace(p.series, recorder_cut="separate"), fresh.cells)
                 if fresh == old and p.correction is None:
                     continue
                 rows[ident] = (max(version, p.version), None)
@@ -482,6 +570,12 @@ class Store:
             selection_domain = (a, max((c.end for g in candidates.values() for c in g.cells), default=b)) if key[2] else (a, b)
             ordered = tuple(sorted(candidates.values(), key=lambda g: g.series))
             selected, comparison = select(ordered, selection_domain, self.mode, bridge=bool(key[2]))
+            reference = "cut:reference:" + key[0]
+            prior_rank = self._get(db, reference)
+            rank = max(self._scope_rank(db, key[0]) if prior_rank is None else prior_rank,
+                       self._reference_rank((*selected.native, *comparison.native)))
+            if rank != prior_rank:
+                self._set(db, reference, rank)
             other_curve = next((g for g in ordered if g.series.origin == "curve"
                                 and coverage((g,)) == ((a, b),) and g.series.meter
                                 and g.series.meter == selected.meter), None)
@@ -511,6 +605,8 @@ class Store:
                             str(delta) if delta is not None else None, pack(curve_comparison, a)])
             if (selected, comparison, delta, curve_comparison) != (base, local, old_delta, old_curve):
                 db.execute("INSERT OR REPLACE INTO days VALUES (?,?,?,?,?)", (*key, rev+1, payload))
+                if changed_scopes is not None:
+                    changed_scopes.add(key[0])
                 changed += 1
         return changed
 
@@ -525,11 +621,12 @@ class Store:
         return "point:" + dump((scope, s.key))
 
     def collect(self, observations, *, era, session, continuous=False, max_index_gap=26*HOUR,
-                max_w_gap=300*SECOND, max_kw=100, before_commit=None):
+                max_w_gap=300*SECOND, max_kw=100, before_commit=None, _db=None, core_session=None,
+                core_booting=False):
         """Caller supplies a bounded batch of (scope, Series, Reading, unit[, restored])."""
         if not session or not 0 < max_index_gap <= 26*HOUR or max_w_gap <= 0 or max_kw <= 0:
             raise ValueError("Invalid acquisition policy")
-        with self._tx(True, before_commit=before_commit) as db:
+        with (self._tx(True, before_commit=before_commit) if _db is None else nullcontext(_db)) as db:
             self._authority(db, era)
             cutoff = self._get(db, "cutoff")
             pending = defaultdict(list)
@@ -545,9 +642,9 @@ class Store:
                     continue
                 key = self._point_key(scope, s)
                 saved = self._get(db, key)
-                if saved and observation.at <= saved[1]:
-                    continue
                 kind = s.role if s.role in ("period", "power") else "energy"
+                if saved and saved[4] == "marker_capacity":
+                    continue
                 raw = None if observation.invalidate else observation.value
                 if raw is not None:
                     if kind == "period":
@@ -556,17 +653,54 @@ class Store:
                     else:
                         raw = measure(raw, unit, kind)
                 reading = Reading(observation.at, raw, observation.reset)
+                if saved and observation.at <= saved[1]:
+                    if kind == "energy" and not observation.invalidate:
+                        self._review_late(db, scope, key, reading)
+                    continue
                 previous = None
-                if saved and (saved[0] == session or (continuous and kind == "energy")):
-                    previous = Reading(saved[1], Decimal(saved[2]) if saved[2] is not None and kind != "period"
-                                       else saved[2], saved[3])
-                point, span, reason = advance(Source(s.role, s.source, s.source, kind, scope),
-                                              previous, reading, max_w_gap if kind == "power" else max_index_gap, max_kw)
-                self._set(db, key, [session, point.at, str(point.value) if point.value is not None else None,
-                                    point.reset, reason])
+                discontinuous = saved is not None and saved[0] != session and not continuous
+                new_core = False
+                if saved and (saved[0] == session or kind == "energy"):
+                    prior = Decimal(saved[2]) if saved[2] is not None and kind != "period" else saved[2]
+                    guard = None
+                    rejected = ()
+                    if kind == "energy":
+                        if len(saved) != 8 or saved[5] != 3:
+                            raise Stale("Unqualified collection checkpoint")
+                        rejected = tuple(saved[7])
+                        if saved[6]:
+                            level, at, origin, reason = saved[6]
+                            guard = Counter(Decimal(level), at, origin, reason)
+                        if discontinuous:
+                            prior = None
+                            owner, tagged, _ = saved[0].partition(":")
+                            new_core = bool(core_session is not None and (
+                                owner != core_session if tagged else core_booting
+                            ))
+                    previous = Reading(saved[1], prior, saved[3], counter=guard, rejected_resets=rejected)
+                try:
+                    point, span, reason = advance(Source(s.role, s.source, s.source, kind, scope),
+                                                  previous, reading, max_w_gap if kind == "power" else max_index_gap,
+                                                  max_kw, new_session=new_core)
+                except CounterCapacity:
+                    # Preserve the last qualified frontier; only this
+                    # counter is no longer admissible within the batch.
+                    saved[4] = "marker_capacity"
+                    self._set(db, key, saved)
+                    self._review_counter(db, scope, "marker_capacity")
+                    continue
+                qualified = kind != "energy" or point.counter is not None and point.counter.at == point.at
+                owner = saved[0] if new_core and not qualified else session
+                checkpoint = [owner, point.at, str(point.value) if point.value is not None else None,
+                              point.reset, reason]
+                if kind == "energy":
+                    c = point.counter
+                    checkpoint.extend([3, [str(c.level), c.at, c.origin, c.broken] if c else None,
+                                       point.rejected_resets])
+                self._set(db, key, checkpoint)
                 db.execute("INSERT OR REPLACE INTO detail VALUES (?,?,?,?)",
                            (reading.at, key, "raw", dump([str(reading.value), reading.reset, reason])))
-                if span:
+                if span and span.admissible:
                     left, end = span.start, span.end
                     while left < end:
                         label = day_at(left, self.zone)
@@ -588,6 +722,12 @@ class Store:
                 if valid:
                     changes.append(Change(scope, label, s, valid, bridge, revision))
             return self._apply(db, changes)
+
+    def _review_late(self, db, scope, key, reading):
+        """The HA adapter admits late evidence into its durable review."""
+
+    def _review_counter(self, db, scope, reason):
+        """The HA adapter exposes durable counter limitations to its readers."""
 
     def checkpoint(self, scope, series):
         with self._tx() as db:
@@ -668,11 +808,14 @@ class Store:
         a, b = self._domain(key)
         revision, view, local, delta, _ = self._published(db, key, a) if published is None else published
         closed = key[1] < (self._get(db, "closed_before", "") if closed_before is None else closed_before)
+        if open_at is not None:
+            clipped = view.within(a, open_at)
+            local = clipped if local is view else local.within(a, open_at)
+            if clipped is not view:
+                view, delta = clipped, None
         provisional = (not closed and open_at is not None and a < open_at <= b
-                       and bool(view.support) and view.support == ((a, view.support[-1][1]),)
-                       and view.support[-1][1] <= open_at)
-        if open_at is not None and view.support and view.support[-1][1] > open_at:
-            view, local, delta = View(), View(), None
+                        and bool(view.support) and view.support == ((a, view.support[-1][1]),)
+                        and view.support[-1][1] <= open_at)
         cost = value(view, tariffs, day=day, general=scope in ("grid", "site_load"), valued=scope != "site_load",
                      complete=closed and view.support == ((a, b),), provisional=provisional)
         local_cost = None
@@ -689,13 +832,17 @@ class Store:
 
     def prepared_read(self, scope, day):
         with self._tx() as db:
+            generation = self._generation(scope)
             return Prepared(self._entry, self._get(db, "era", 0),
-                            self._report(db, scope, day, Tariffs(self._catalog(db))))
+                            self._report(db, scope, day, Tariffs(self._catalog(db))), scope, generation)
+
+    def _generation(self, scope):
+        return self._entry
 
     def deliver(self, prepared, send):
         """Nonblocking handoff to the caller's queue, ordered against erase."""
         with self._tx(True) as db:
-            if prepared.entry != self._entry:
+            if prepared.entry != self._entry or prepared.generation != self._generation(prepared.scope):
                 raise Stale("Response for a different entry")
             self._authority(db, prepared.era)
             send(prepared.report)
@@ -718,20 +865,8 @@ class Store:
             left = self._domain((scope, label, 0))[0]
             _, chosen, _, _, _ = self._published(db, (scope, label, 0), left)
             references[label] = chosen.support, {g.series for g in chosen.native}
-            native = []
-            for g in chosen.native:
-                cells = []
-                for c in g.cells:
-                    if start <= c.start and c.end <= end:
-                        cells.append(c)
-                    elif g.series.role == "power" and c.start < end and start < c.end:
-                        aa, bb = max(start, c.start), min(end, c.end)
-                        cells.append(cell(aa, bb, c.kwh*(bb-aa)/(c.end-c.start), quality=c.quality))
-                if cells:
-                    native.append(Group(g.series, tuple(cells)))
-            if native:
-                projected = tuple(native)
-                views.append(View(projected, chosen.alternative if projected == chosen.native else ()))
+            if (projected := chosen.within(start, end)).native:
+                views.append(projected)
         return views, tuple(self._crossings(db, scope, start, end, references))
 
     @staticmethod
@@ -739,44 +874,57 @@ class Store:
         if (left.role, left.category, left.meter) != (right.role, right.category, right.meter):
             return False
         if left.origin in LOCAL and right.origin in LOCAL:
+            if (left.origin == "statistics") != (right.origin == "statistics"):
+                return False
             return ((left.source, left.epoch) == (right.source, right.epoch)
                     or bool(left.meter and left.relay and left.relay == right.relay))
         # A gateway and a local epoch can only share the attested meter,
         # never the generic Local placeholder or two missing identities.
         return bool(left.meter and left.meter != "local")
 
-    def _crossings(self, db, scope, start, end, references, *, registers=True):
-        """Admit whole, disjoint cells against the references of the days they touch."""
+    def _crossings(self, db, scope, start, end, references, *, registers=True, contained=True):
+        """Check all touched days before projecting an indivisible bridge."""
         if start >= end:
             return
         a, b = (day_at(t, self.zone).isoformat() for t in (start, end-1))
         references = dict(references)
+        first = (date.fromisoformat(a) - timedelta(days=2)).isoformat()
+        last = (date.fromisoformat(b) + timedelta(days=2)).isoformat()
+        candidates, touched = [], defaultdict(set)
         for label, in db.execute("SELECT day FROM days WHERE scope=? AND day BETWEEN ? AND ? AND bridge=1 ORDER BY day",
-                                 (scope, a, b)):
+                                 (scope, first, last)):
             _, bridge, _, _, _ = self._published(db, (scope, label, 1), self._domain((scope, label, 1))[0])
-            parts = []
             for g in bridge.native:
                 if not registers and g.series.role == "register":
                     continue
-                cells = []
                 for c in g.cells:
-                    if not start <= c.start < c.end <= end:
-                        continue
                     labels = set()
                     for left, right in c.support:
                         first, last = day_at(left, self.zone), day_at(right-1, self.zone)
                         labels.update((first+timedelta(days=i)).isoformat() for i in range((last-first).days+1))
+                    for day in labels - references.keys():
+                        key = (scope, day, 0)
+                        _, view, _, _, _ = self._published(db, key, self._domain(key)[0])
+                        references[day] = view.support, {part.series for part in view.native}
                     if any(overlaps(c.support, used) or any(not self._same_counting(g.series, s) for s in series)
-                           for used, series in (references.get(day, ((), set())) for day in labels)):
+                           for used, series in (references[day] for day in labels)):
                         continue
-                    cells.append(c)
+                    ident = len(candidates)
+                    candidates.append((bridge, g, c, labels))
                     for day in labels:
-                        used, series = references.get(day, ((), set()))
-                        references[day] = union((*used, *c.support)), series | {g.series}
-                if cells:
-                    parts.append(Group(g.series, tuple(cells)))
-            if parts:
-                yield bridge if tuple(parts) == bridge.native else View(tuple(parts))
+                        touched[day].add(ident)
+        accepted = {}
+        for i, (bridge, g, c, labels) in enumerate(candidates):
+            if not (start <= c.start and c.end <= end if contained else overlaps(c.support, ((start, end),))):
+                continue
+            neighbors = set.union(*(touched[day] for day in labels))
+            if any(j != i and (overlaps(c.support, candidates[j][2].support) or
+                               not self._same_counting(g.series, candidates[j][1].series)) for j in neighbors):
+                continue
+            accepted.setdefault(bridge, {}).setdefault(g.series, []).append(c)
+        for bridge, groups in accepted.items():
+            native = tuple(Group(s, tuple(cells)) for s, cells in groups.items())
+            yield bridge if native == bridge.native else View(native)
 
     def add_half_detail(self, at, key, amount, *, era):
         """Optional already-derived detail only; not a financial input."""
@@ -797,7 +945,8 @@ class Store:
             # older withdrawal removes the journal. Keep only the admitted
             # current packet, not its versions or unbound temporary curves.
             packets = db.execute("SELECT scope,day,bridge,series,version FROM packets"
-                                 " WHERE day<? AND payload IS NOT NULL AND NOT (version>0 AND"
+                                 " WHERE day<? AND payload IS NOT NULL AND series NOT LIKE '[\"statistics\",%'"
+                                 " AND NOT (version>0 AND"
                                  " series LIKE '[\"curve\",%' AND"
                                  f" json_extract(payload,'$[0][0][{PACKED_AUTHORITY}]') IS NOT NULL)"
                                  " ORDER BY day LIMIT ?",

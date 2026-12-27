@@ -776,10 +776,30 @@ async def test_open_budget_matches_all_current_month_reads_after_core_restart(se
 
     await hass.async_add_executor_job(seed)
     expected, remaining = ("4.00","56.00") if switch_regime else ("5.00","55.00")
+
+    def assert_dashboard(data):
+        assert data["budget"]["actual"] == data["observed"]["month"]["total"] == expected
+        assert data["observed"]["month"]["closed_total"] == "3.00"
+        assert data["budget"]["remaining"] == remaining
+
     async with ClientSession() as session:
         for restart in (False, True):
             if restart:
                 hass, url = await setup_ha(restart_from=hass, recorder=True, history=True, zone=TEMPO_ZONE.key)
+                current = hass.config_entries.async_get_entry(result["result"].entry_id).runtime_data
+                first_read = await command(session, url, admin, {
+                    "type": "eleconomy/ui", "view": "dashboard", "entry_id": current.entry.entry_id,
+                })
+                if first_read["success"]:
+                    assert_dashboard(first_read["result"])
+                else:
+                    assert first_read["error"]["code"] == "eleconomy_changed", first_read
+                    assert "result" not in first_read
+                # The native worker drains startup signals after Core sets
+                # up the entry. Require it to reopen before comparing values.
+                async with asyncio.timeout(3):
+                    while current.admission(current.scope) is None:
+                        await asyncio.sleep(.01)
             for kind, view, params in (
                 ("ui","dashboard",{}), ("finance","overview",{}),
                 ("ui","timeline",{"start":str(first),"end":"2026-11-03","resolution":"day"}),
@@ -790,9 +810,7 @@ async def test_open_budget_matches_all_current_month_reads_after_core_restart(se
                 assert reply["success"], reply
                 data = reply["result"]
                 if view in ("dashboard","overview"):
-                    assert data["budget"]["actual"] == data["observed"]["month"]["total"] == expected
-                    assert data["observed"]["month"]["closed_total"] == "3.00"
-                    assert data["budget"]["remaining"] == remaining
+                    assert_dashboard(data)
                 else:
                     assert data["summary"]["total"] == expected
                     if view == "calendar":
@@ -1279,6 +1297,9 @@ async def test_v8_recreated_contract_ha_publication_keeps_three_euros_through_co
     entry_id = entry.entry_id
     restarted, _ = await setup_ha(restart_from=hass, recorder=True, zone="Europe/Paris")
     runtime = restarted.config_entries.async_get_entry(entry_id).runtime_data
+    async with asyncio.timeout(5):
+        while runtime.store.barrier.stamp(runtime.store.signal_scope(runtime.sources[entity])) is None:
+            await asyncio.sleep(.01)
     await check(restarted, runtime)
     state = restarted.states.get(rate_entity)
     assert runtime.automatic_rate and (state is None or "eleconomy_tariff" not in state.attributes)

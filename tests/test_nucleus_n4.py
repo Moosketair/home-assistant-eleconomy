@@ -63,12 +63,17 @@ def test_v10_only_publishes_verified_catalogue_and_recovers_after_interruption(t
     assert not new.exists() and old.read_bytes() == before
     request, *_ = initialize(store, old, config, None, REQUEST)
     assert request == REQUEST
-    stage_alias = new.with_name(".nucleus-init-interrupted")
-    link(new, stage_alias)
+    database = store.path
+    stage_alias = database.with_name(".nucleus-init-interrupted")
+    link(database, stage_alias)
     clone = store_at(new)
     clone.transitioned = True
+    with pytest.raises(TransitionRequired, match="Aliased"):
+        initialize(clone, old, config, None, REQUEST)
+    assert stage_alias.exists()
+    stage_alias.unlink()
     assert initialize(clone, old, config, None, {"id": "retry", "end": "2027-01-01"})[0] == REQUEST
-    assert not stage_alias.exists() and new.stat().st_nlink == 1
+    assert database.stat().st_nlink == 1
     with clone.transaction(write=False) as db:
         assert not db.execute("SELECT * FROM days").fetchall() and not db.execute("SELECT * FROM jobs").fetchall()
         assert db.execute("SELECT count(*) FROM finance_commands").fetchone() == (0,)

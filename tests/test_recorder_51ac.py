@@ -1,7 +1,7 @@
 """Recorder read consistency on real Core and disposable database volumes."""
 
 import asyncio
-from datetime import timedelta
+from datetime import UTC, datetime, time, timedelta
 from decimal import Decimal
 from fractions import Fraction
 import os
@@ -96,7 +96,51 @@ async def _snapshot(hass, runtime, day):
         with runtime.store.transaction(write=False) as db:
             return db.execute("SELECT count(*) FROM sqlite_schema WHERE type='table'").fetchone()
     assert await read(tables) == (9,)
-    return balance, history["days"][0]["justified_energy"]
+    row = history["days"][0]
+    assert row["justified_energy"] is None
+    return balance, row["estimated_energy"]
+
+
+async def test_real_recorder_revision_requires_exact_admin_withdrawal(setup_ha, monkeypatch):
+    hass, url = await setup_ha(recorder=True)
+    entity, day = await _source(hass, monkeypatch, "a2_review")
+    entry = await _install(hass, {"energy": entity})
+    await _repair_day(hass, entry, entity, day)
+    runtime = await _done(hass, entry)
+    assert (await hass.async_add_executor_job(runtime.store.read, "grid", day)).view.kwh == 24
+    admin = await token(hass, "A2 administrator", GROUP_ID_ADMIN)
+    viewer = await token(hass, "A2 reader", None)
+    start = datetime.combine(day-timedelta(days=1), time(), UTC)
+
+    async def revise(slope):
+        async_import_statistics(hass, {
+            "has_sum": True, "mean_type": StatisticMeanType.NONE, "name": None, "source": "recorder",
+            "statistic_id": entity, "unit_of_measurement": "kWh", "unit_class": "energy",
+        }, [{"start": start+timedelta(hours=h), "sum": h*slope, "state": 1000+h*slope}
+            for h in range(8*24)])
+        await _flush_recorder(hass)
+        await _repair_day(hass, entry, entity, day)
+        await _done(hass, entry)
+
+    async with ClientSession() as session:
+        message = {"type": "eleconomy/maintenance", "entry_id": entry.entry_id, "scope": "grid_import"}
+        await revise(2)
+        review = await command(session, url, admin, message | {"action": "statistical_review"})
+        first = review["result"]
+        assert first["status"] == "contested"
+        assert (await hass.async_add_executor_job(runtime.store.read, "grid", day)).view.kwh is None
+        withdraw = message | {"action": "withdraw_statistics", "receipt": first["id"]}
+        rejected = await command(session, url, viewer, withdraw)
+        assert not rejected["success"] and rejected["error"]["code"] == "unauthorized"
+        await revise(3)
+        assert not (await command(session, url, admin, withdraw))["success"]
+        newest = (await command(session, url, admin, message | {"action": "statistical_review"}))["result"]
+        withdraw["receipt"] = newest["id"]
+        assert (await command(session, url, admin, withdraw))["result"]["status"] == "withdrawn"
+        assert await hass.config_entries.async_reload(entry.entry_id)
+        await hass.async_block_till_done()
+        assert (await command(session, url, admin, withdraw))["result"]["status"] == "withdrawn"
+        assert (await hass.async_add_executor_job(entry.runtime_data.store.read, "grid", day)).view.kwh is None
 
 
 @pytest.mark.parametrize("route", ["control", "statistic_rename", "registry_rename"])
@@ -156,12 +200,12 @@ async def test_repair_rejects_a_transient_other_series(setup_ha, monkeypatch, re
     observed = []
     reader = recorder_port.hourly_statistics
 
-    def gate(core, entity, lower, upper):
+    def gate(core, entity, lower, upper, **options):
         if entity != a or (lower, upper) != (start-HOUR, end):
-            return reader(core, entity, lower, upper)
+            return reader(core, entity, lower, upper, **options)
         core.loop.call_soon_threadsafe(entered.set)
         assert release_read.wait(15)
-        result = reader(core, entity, lower, upper)
+        result = reader(core, entity, lower, upper, **options)
         observed.append(result)
         core.loop.call_soon_threadsafe(captured.set)
         assert release_result.wait(15)
@@ -267,11 +311,11 @@ async def test_incompatible_projection_interrupts_without_fallback(setup_ha, mon
     start, end = bounds(day, original.store.zone)
     reader = recorder_port.hourly_statistics
 
-    def incompatible(core, entity, lower, upper):
+    def incompatible(core, entity, lower, upper, **options):
         if (entity, lower, upper) == (a, start-HOUR, end):
             # A real failing projection from the actual backend, no schema writes.
             return recorder_statistics._query(core, lambda select, *_: select(column("missing_recorder_field")))
-        return reader(core, entity, lower, upper)
+        return reader(core, entity, lower, upper, **options)
 
     with monkeypatch.context() as adapter:
         adapter.setattr(recorder_port, "hourly_statistics", incompatible)
@@ -299,10 +343,10 @@ async def test_failure_after_a_committed_day(setup_ha, monkeypatch, recorder_url
     reader = recorder_port.hourly_statistics
     read = hass.async_add_executor_job
 
-    def fail(core, sensor, lower, upper):
+    def fail(core, sensor, lower, upper, **options):
         if (sensor, lower, upper) == (entity, lo-HOUR, hi):
             return recorder_statistics._query(core, lambda select, *_: select(column("missing_recorder_field")))
-        return reader(core, sensor, lower, upper)
+        return reader(core, sensor, lower, upper, **options)
 
     with monkeypatch.context() as adapter:
         adapter.setattr(recorder_port, "hourly_statistics", fail)

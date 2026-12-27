@@ -10,6 +10,7 @@ from .finance import days, rounded
 from .model import REGIMES, bounds, day_at
 from .tariffs import ONE_DAY, amount, date_value
 from ..nucleus.proofs import union
+from ..nucleus.valuation import Tariffs, scenario_cost, scenario_residual
 
 
 PLAN_METADATA = frozenset({"billing_link", "billing_binding"})
@@ -171,12 +172,13 @@ def plan_settings(raw):
     return result
 
 
-def settlement(total, plan, as_of, observed=None, *, diagnostics=False):
+def settlement(total, plan, as_of, observed=None, *, cost_range=(None, None), diagnostics=False):
     out = {"status": "insufficient_data", "settlement": None, "replacement": None,
            "rounding_balance": None, "paid": None, "planned": None, "remaining_installments": None,
            "balance_to_date": None, "balance_to_date_status": None}
     if diagnostics:
         out["payment_plan_configured"] = "payments" in plan
+    out.update(balance_minimum=None, balance_maximum=None, balance_direction=None, settlement_nature=None)
     if "payments" not in plan:
         return out
     confirmed, presumed, planned, kept = Fraction(), Fraction(), Fraction(), Fraction()
@@ -226,18 +228,32 @@ def settlement(total, plan, as_of, observed=None, *, diagnostics=False):
                payment_states=states, unresolved_past=not paid_known)
     if not linked:
         return {**out, "cycle_not_linked": True}
+    lower, upper = cost_range
+    minimum = lower - confirmed - presumed - planned if lower is not None and paid_known and plan_known else None
+    maximum = upper - confirmed if upper is not None else None
+    direction = (
+        "due" if minimum is not None and Fraction(rounded(minimum)) > 0 else
+        "credit" if maximum is not None and Fraction(rounded(maximum)) < 0 else
+        "balanced" if minimum is not None and maximum is not None and rounded(minimum) == rounded(maximum) == "0.00"
+        else None
+    )
+    out.update(balance_minimum=minimum, balance_maximum=maximum, balance_direction=direction)
     if not paid_known:
         return out
     paid = confirmed + presumed
     out.update(paid=paid, planned=planned if plan_known else None, remaining_installments=count)
     if observed and observed["total"] is not None:
-        out.update(balance_to_date=observed["total"] - paid, balance_to_date_status=observed["status"])
+        status = observed["status"]
+        if presumed and status in ("complete", "provisional"):
+            status = "estimated"
+        out.update(balance_to_date=observed["total"] - paid, balance_to_date_status=status)
     if total is None:
         return out
     if plan_known:
         difference = total - paid - planned
         sign = Fraction(rounded(difference))
-        out.update(settlement=difference, status="due" if sign > 0 else "credit" if sign < 0 else "balanced")
+        out.update(settlement=difference, status="due" if sign > 0 else "credit" if sign < 0 else "balanced",
+                   settlement_nature="exact" if minimum == maximum == difference else "estimated")
     if kept_known and count:
         replacement = max(Fraction(), total - paid - kept) / count
         out.update(replacement=replacement,
@@ -245,10 +261,26 @@ def settlement(total, plan, as_of, observed=None, *, diagnostics=False):
     return out
 
 
+def cycle_settlement(cycle, plan, today, *, diagnostics=False):
+    if cycle is None:
+        return settlement(None, plan, today, diagnostics=diagnostics)
+    return settlement(cycle["total"], plan, today, cycle.get("observed", cycle["actual"]),
+                      cost_range=(cycle["cost_minimum"], cycle["cost_maximum"]), diagnostics=diagnostics)
+
+
+def spending_minimum(summary):
+    if summary["status"] == "complete":
+        return summary["total"]
+    energy = [value for key in ("energy_minimum", "justified_energy") if (value := summary.get(key)) is not None]
+    fixed = summary.get("subscription")
+    return max(energy, default=Fraction()) + (fixed or 0) if energy or fixed is not None else None
+
+
 def budget_status(goal, actual, prediction):
     goal = Fraction(goal) if goal is not None else None
     total = actual["total"]
     return {"goal": goal, "actual": total, "actual_status": actual["status"],
+            "actual_minimum": spending_minimum(actual),
             "remaining": goal - total if goal is not None and total is not None else None,
             "projected_overrun": (max(Fraction(), prediction - goal)
                                   if goal is not None and prediction is not None else None)}
@@ -299,12 +331,6 @@ def _sample(rows, regime, workday):
     return (peers, "days") if len(peers) >= 7 else ([], None)
 
 
-def _scenario_cost(mix, contract):
-    if mix is None or any(contract.prices[cat] is None for cat, kwh in mix.items() if kwh):
-        return None
-    return sum((Fraction(kwh) * Fraction(contract.prices[cat]) for cat, kwh in mix.items() if kwh), Fraction())
-
-
 def _significant(quantity, reference, thresholds):
     return (quantity > Fraction(thresholds.absolute) and
             (reference < Fraction(thresholds.minimum) or 100*quantity > Fraction(thresholds.relative)*reference))
@@ -319,12 +345,13 @@ def _crossing_support(parts, zone):
             for day in days(day_at(a, zone), day_at(b-1, zone) + ONE_DAY):
                 start, end = bounds(day, zone)
                 touched[str(day)].append((max(a, start), min(b, end)))
-                if not part["_exact_energy"]:
+                if part["_energy_evidence"] != "complete":
                     uncertain.add(str(day))
     return touched, uncertain
 
 
-def _historical_gaps(closed, catalog, thresholds, crossings=(), adjustments=None, blockers=None):
+def _historical_gaps(closed, tariffs, thresholds, crossings=(), adjustments=None, blockers=None,
+                      boundaries=()):
     """Estimate *expenses only*. Affected months need the existing 80% seasonal coverage standard."""
     months = defaultdict(list)
     for row in closed:
@@ -332,22 +359,28 @@ def _historical_gaps(closed, catalog, thresholds, crossings=(), adjustments=None
     modeled, missing, complement = 0, 0, Fraction()
     methods = Counter()
     samples = {}
+    catalog = tariffs.catalog
     touched, uncertain = _crossing_support(crossings, catalog.zone) if crossings else ({}, set())
+    _, boundary_days = _crossing_support((p | {"_energy_evidence": "partial"} for p in boundaries), catalog.zone)
     for row in closed:
-        if row["status"] in ("complete", "estimated"):
-            continue
         label = row["day"]
         day = date.fromisoformat(label)
+        if label in boundary_days:
+            missing += 1
+            _note(blockers, "closed_coverage", day)
+            continue
         if label in touched:
             # A fully covered and priced crossing needs no estimate. An
             # uncertain crossing blocks only its own days, never an estimate
             # on a separate day. No part of its expense is assigned to a day.
             if (label in uncertain or not row["subscription_complete"] or row["pending"]
-                    or (row["kwh"] is not None and not row["_exact_energy"])
+                    or (row["kwh"] is not None and row["_energy_evidence"] != "complete")
                     or union((*row["_support"], *touched[label])) != (bounds(day, catalog.zone),)):
                 missing += 1
                 _note(blockers, "pending" if row["pending"] else "subscription"
-                      if not row["subscription_complete"] else "closed_coverage", day)
+                       if not row["subscription_complete"] else "closed_coverage", day)
+            continue
+        if row["status"] in ("complete", "estimated"):
             continue
         missing += 1
         if not row["subscription_complete"] or row["pending"] or row["quality"] == "estimated_power":
@@ -358,29 +391,30 @@ def _historical_gaps(closed, catalog, thresholds, crossings=(), adjustments=None
             if row["quality"] == "estimated_power":
                 _note(blockers, "power_only", day)
             continue
-        contract, reason = _tariff_scenario(catalog, day)
-        if contract is None:
-            _note(blockers, reason, day)
-            continue
         cost = row["energy"] or Fraction()
+        floor = max(cost, row.get("energy_minimum") or Fraction())
         excess = row["partition_excess_kwh"] or Fraction()
         quantity = row["kwh"] or Fraction()
-        if _significant(excess, quantity, thresholds):
+        if excess or row["tariff_conflict"] is not None:
             _note(blockers, "breakdown", day)
             continue
         # Only the selected reference's unknown cost is estimated. A small
         # unpriced quantity on a fully covered day has a tariff-bounded range.
         unpriced = row["unpriced_kwh"]
         full = row["_support"] == (bounds(day, catalog.zone),)
-        prices = set(contract.prices.values())
         if (full and unpriced is not None and unpriced >= 0 and (row["energy"] is not None or unpriced)
-                and not _significant(unpriced, quantity, thresholds) and None not in prices):
-            adjustment = unpriced * (Fraction(min(prices)) + Fraction(max(prices))) / 2
-            complement += adjustment
-            if adjustments is not None:
-                adjustments[label] = adjustment
-            modeled += 1
-            methods["bounded_price"] += 1
+                and not _significant(unpriced, quantity, thresholds)):
+            adjustment = scenario_residual(row)
+            if adjustment is not None and adjustment >= 0 and cost + adjustment >= floor:
+                complement += adjustment
+                if adjustments is not None:
+                    adjustments[label] = adjustment
+                modeled += 1
+                methods["bounded_price"] += 1
+                continue
+        contract, reason = _tariff_scenario(catalog, day)
+        if contract is None:
+            _note(blockers, reason, day)
             continue
         # Larger *unallocated* quantities on a measured full day must not be
         # redistributed into a made-up tariff mix.
@@ -399,11 +433,13 @@ def _historical_gaps(closed, catalog, thresholds, crossings=(), adjustments=None
             cohort = months[month]
             representative = 5 * len(_repertoire(cohort, contract.regime)) >= 4 * len(cohort)
             peers, _ = _sample(cohort, contract.regime, key[2]) if representative else ([], None)
-            samples[key] = ((_mean(peers), max(sum(p.values()) for p in peers)) if peers else (None, None))
-        mix, ceiling = samples[key]
-        expected = _scenario_cost(mix, contract)
-        if expected is None or quantity > ceiling or cost > expected:
-            _note(blockers, "missing_price" if mix is not None and expected is None else "closed_coverage", day)
+            samples[key] = _mean(peers) if peers else None
+        expected, reason = scenario_cost(samples[key], contract, day, tariffs, observed=row)
+        if expected is None:
+            _note(blockers, "closed_coverage" if reason == "comparable" else reason, day)
+            continue
+        if expected < floor:
+            _note(blockers, "observed_exceeds_forecast", day)
             continue
         complement += expected - cost
         if adjustments is not None:
@@ -415,8 +451,8 @@ def _historical_gaps(closed, catalog, thresholds, crossings=(), adjustments=None
 
 def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current=None, open_at=None,
             reference_cycle=None, sample_before=None, series_cache=None, trace=None, diagnostics=False):
-    # as_of is the current (open) civil day. Model it as a whole; exclude
-    # its potentially partial measured value so it cannot be counted twice.
+    # as_of is the open civil day. Its model includes the observed prefix
+    # once; the prefix remains separately available as evidence.
     closed_end = min(end, max(start, as_of))
     def series(first, last):
         key = first, last
@@ -428,6 +464,16 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current
 
     closed = series(start, closed_end) if closed_end > start else []
     actual = finance.period_summary(db, catalog, scope, closed)
+    if start <= as_of < end and current is None:
+        current = (series(as_of, as_of+ONE_DAY)[0] if open_at is None else
+                   finance.day_row(db, catalog, scope, as_of, open_at=open_at))
+    observed = finance.period_summary(db, catalog, scope, [*closed, current], now=open_at) if current else actual
+    open_start = bounds(as_of, catalog.zone)[0] if current is not None else None
+    opening_bridge = open_start is not None and any(
+        stop > open_start
+        for field in ("trans_civil", "boundary_bridges")
+        for part in observed.get(field, ()) for _, stop in part["support"]
+    )
     recent = series(as_of - ONE_DAY * 42, as_of) if reference_cycle is None and closed_end < end else []
     earlier = {}
     prior_month = defaultdict(list)
@@ -446,18 +492,33 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current
     by_method = Counter()
     future_energy, future_fixed = Fraction(), Fraction()
     fixed_days = 0
-    future_blockers = {} if diagnostics else None
+    future_blockers = {}
+    tariffs = Tariffs(catalog)
     for day in days(closed_end, end):
         fixed, fixed_ok = catalog.subscription(day)
         if fixed is not None:
             future_fixed += fixed
         fixed_days += fixed_ok
-        c, reason = _tariff_scenario(catalog, day)
         if not fixed_ok:
             _note(future_blockers, "subscription", day)
+        if scope == "site_load":
+            continue
+        today_row = current if day == as_of else None
+        if today_row is not None:
+            if opening_bridge:
+                _note(future_blockers, "closed_coverage", day)
+                continue
+            if (today_row["_support"] == (bounds(day, catalog.zone),)
+                    and today_row["_energy_evidence"] in ("complete", "estimated")
+                    and not today_row["pending"]):
+                future_energy += today_row["energy"]
+                by_method["observed_day"] += 1
+                if trace is not None:
+                    trace["future"].append((str(day), future_energy + future_fixed))
+                continue
+        c, reason = _tariff_scenario(catalog, day)
         if c is None:
             _note(future_blockers, reason, day)
-        if c is None or scope == "site_load":
             continue
         baseline = None
         method = None
@@ -495,9 +556,12 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current
                 peers, label = _sample(recent, *sample_key)
                 sample_cache[sample_key] = (_mean(peers), f"recent_{label}") if peers else (None, None)
             baseline, method = sample_cache[sample_key]
-        cost = _scenario_cost(baseline, c)
+        cost, reason = scenario_cost(baseline, c, day, tariffs, observed=today_row)
         if cost is None:
-            _note(future_blockers, "comparable" if baseline is None else "missing_price", day)
+            _note(future_blockers, reason, day)
+            continue
+        if today_row is not None and cost < max(today_row["energy"] or 0, today_row["energy_minimum"] or 0):
+            _note(future_blockers, "observed_exceeds_forecast", day)
             continue
         future_energy += cost
         if trace is not None:
@@ -505,14 +569,22 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current
         by_method[method] += 1
     future = (end - closed_end).days
     known_future = sum(by_method.values())
-    historical_blockers = {} if diagnostics else None
+    historical_blockers = {}
     modeled, missing, complement, historical_methods = _historical_gaps(
-        closed, catalog, finance.store.thresholds, actual.get("trans_civil", ()),
-        trace["adjustments"] if trace is not None else None, historical_blockers)
+        closed, tariffs, finance.store.thresholds, actual.get("trans_civil", ()),
+        trace["adjustments"] if trace is not None else None, historical_blockers,
+        actual.get("boundary_bridges", ()))
     if trace is not None:
         trace["closed"] = closed
-    past_total_known = actual["status"] in ("complete", "estimated") or modeled == missing
+    past_total_known = modeled == missing
     complete = known_future == fixed_days == future and past_total_known and start < end and scope != "site_load"
+    minimum = spending_minimum(observed) if scope != "site_load" else None
+    maximum = None
+    if not future and not actual.get("boundary_bridges") and not actual["pending_days"]:
+        if actual["status"] == "complete":
+            minimum = maximum = actual["total"]
+        elif actual["energy_maximum"] is not None and actual["subscription_complete_days"] == len(closed):
+            maximum = actual["energy_maximum"] + (actual["subscription"] or 0)
     result = {
         "start": start.isoformat(), "end_exclusive": end.isoformat(), "as_of": as_of.isoformat(),
         "actual": actual, "future_days": future, "modeled_energy_days": known_future,
@@ -520,23 +592,28 @@ def predict(db, finance, catalog, scope, start, end, as_of, *, seasonal, current
         "future_energy": future_energy if known_future else None,
         "future_subscription": future_fixed if fixed_days or future_fixed else None,
         "total": (actual["total"] or Fraction()) + complement + future_energy + future_fixed if complete else None,
+        "cost_minimum": minimum, "cost_maximum": maximum,
         "status": ("forecast" if future or modeled else actual["status"]) if complete else "insufficient_data",
         "historical_missing_days": missing, "historical_modeled_days": modeled,
         "historical_estimated_energy": complement if modeled else None, "historical_methods": dict(historical_methods),
         "assumptions": ["dated_ttc_then_last_active_terms", "open_day_modeled_whole",
-                        "same_regime_historical_category_mix", "tempo_future_colors_not_predicted",
+                         "same_regime_historical_category_mix", "tempo_known_target_colors_only",
                          "historical_expense_scenario_only", "leap_day_prior_february_28"],
     }
     if current is not None:
-        observed = finance.period_summary(db, catalog, scope, [*closed, current], now=open_at)
         observed["closed_total"] = actual["total"]
         result["observed"] = observed
-        if result["total"] is not None and observed["total"] is not None and result["total"] < observed["total"]:
-            result.update(total=None, status="insufficient_data", reason="observed_exceeds_forecast")
+    total = result["total"]
+    if total is not None and (total < max(minimum or 0, observed["total"] or 0)
+                              or (maximum is not None and total > maximum)):
+        result.update(total=None, status="insufficient_data", reason="observed_exceeds_forecast")
+    if "observed_exceeds_forecast" in historical_blockers or "observed_exceeds_forecast" in future_blockers:
+        result["reason"] = "observed_exceeds_forecast"
     if diagnostics and not complete:
         blockers = historical_blockers if not past_total_known else {}
         for reason, day in future_blockers.items():
             _note(blockers, reason, day)
+        blockers.pop("observed_exceeds_forecast", None)  # exposed as the dedicated reason
         if scope == "site_load":
             blockers = {"scope": str(start)}
         if blockers:
@@ -594,19 +671,18 @@ def overview(finance, scope, today, plan, *, live=None, open_at=None, cycle_trac
                       "cycle" in periods and reference.get("start", "9999") <= str(today) < reference.get("end", ""))
         current = ((finance.rows(db, catalog, scope, today, today+ONE_DAY)[0] if open_at is None else
                     finance.day_row(db, catalog, scope, today, open_at=open_at)) if need_today else None)
-        observed_day = current if open_at is not None else None
         series_cache = {}
         month = predict(db, finance, catalog, scope, first, next_month, today,
-                        seasonal=False, current=observed_day, open_at=open_at,
+                        seasonal=False, current=current, open_at=open_at,
                         series_cache=series_cache, diagnostics=diagnostics) if "month" in periods else None
         annual = predict(db, finance, catalog, scope, year, year.replace(year=year.year+1), today,
-                         seasonal=True, current=observed_day, open_at=open_at,
+                          seasonal=True, current=current, open_at=open_at,
                          series_cache=series_cache, diagnostics=diagnostics) if "year" in periods else None
         cycle = next_cycle = None
         if "cycle" in periods and "start" in reference:
             start, end = date.fromisoformat(reference["start"]), date.fromisoformat(reference["end"])
             cycle = predict(db, finance, catalog, scope, start, end, today, seasonal=True,
-                            current=observed_day if start <= today < end else None, open_at=open_at,
+                             current=current if start <= today < end else None, open_at=open_at,
                              series_cache=series_cache, trace=cycle_trace, diagnostics=diagnostics)
             if "year" in periods and (count := plan.get("next_count")):
                 next_cycle = {"count": count, "monthly": None}
@@ -614,16 +690,17 @@ def overview(finance, scope, today, plan, *, live=None, open_at=None, cycle_trac
                     next_end = _anniversary(end, end.year + 1)
                     if start <= today < next_end and _same_contract(catalog, start, next_end):
                         next_cycle.update(start=str(end), end=str(next_end))
-                        scenario = predict(db, finance, catalog, scope, end, next_end, end, seasonal=True,
-                                           reference_cycle=(start, end), sample_before=today, series_cache=series_cache)
+                        scenario = predict(db, finance, catalog, scope, end, next_end, today, seasonal=True,
+                                           current=current if end <= today < next_end else None, open_at=open_at,
+                                           reference_cycle=(start, end), series_cache=series_cache)
                         if scenario["total"] is not None:
                             next_cycle.update(monthly=scenario["total"] / count, total=scenario["total"],
-                                              basis="prior_year")
-        observed_cycle = cycle.get("observed", cycle["actual"]) if cycle else None
+                                              basis="observed_then_prior_year" if today > end or (
+                                                  today == end and current and current["kwh"] is not None
+                                              ) else "prior_year")
         result = {"today": current, "month": month, "year": annual, "billing": cycle,
-                  "cycle": reference, "next_cycle": next_cycle,
-                   "settlement": settlement(cycle["total"] if cycle else None, plan, today, observed_cycle,
-                                            diagnostics=diagnostics)}
+                   "cycle": reference, "next_cycle": next_cycle,
+                   "settlement": cycle_settlement(cycle, plan, today, diagnostics=diagnostics)}
         actual = month["actual"] if month else {}
         if open_at is not None:
             result["observed"] = {"today": current, **{

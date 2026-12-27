@@ -5,7 +5,7 @@ import type { HelpLink } from "./finance-ux.ts";
 import { civilDate, clock, labelOf, metricFor, num, powerText, tabPath, tone, tr } from "./model.ts";
 import type { Context, Dashboard, Decimal, Live, Metric, Row, Sample, Timeline, Unit } from "./model.ts";
 import type { Comparison } from "./analysis-view.ts";
-import { chip, common, definitions, graph, missing, precision, tariffEvidence } from "./views.ts";
+import { chip, common, definitions, graph, missing, precision, recorderEstimate, tariffEvidence } from "./views.ts";
 import { indicatorNames } from "./lovelace-config.ts";
 import type { CardOptions, Indicator } from "./lovelace-config.ts";
 
@@ -85,6 +85,7 @@ export function periodView(title: string | undefined, row: Row, c: Context, cfg:
       html`<p class="quiet">${tr(l,"Écart partiel","Partial change")} · ${precision(cmp.eur.difference,"€",l)}</p>` : nothing}
      ${shown(cfg,"chart") && timeline ? historyView(timeline,undefined,graphCfg,l,fixed,{quality:!cost&&!consumption,link}) : nothing}
     ${shown(cfg,"chart") && !timeline ? html`<p class="quiet">${tr(l,"Graphique indisponible","Chart unavailable")}</p>` : nothing}
+    ${recorderEstimate(timeline?.statistical_reference,l,consumption,cost)}
     ${shown(cfg,"breakdown") ? tariffBreakdown(row,l,cost||!consumption,consumption||!cost) : nothing}
     ${shown(cfg,"share") ? datum(label("share",l),num(share)===null?missing(l):precision(share,"%",l,1)) : nothing}
     ${shown(cfg,"reliability") ? html`<p class="quiet">${tr(l,"Provenance","Origin")} · ${
@@ -96,6 +97,8 @@ export function budgetView(d: Dashboard, cfg: CardOptions, l: string, link:HelpL
   const b = d.settlement;
   const estimate = tr(l,"Estimation","Estimate");
   const recommendationHelp=d.annual.recommended!=null?nothing:
+     d.annual.recommendation_blocked==="next_cycle"?
+       html`<small>${tr(l,"Conseil indisponible pour le prochain cycle","No recommendation available for the next cycle")}</small>`:
      d.annual.total==null&&d.year?forecastHelp(d.year,l,"year",link):
     d.annual.count==null?html`<small>${tr(l,"Nombre de versements à préciser","Number of instalments not set")}
        · ${helpAction(tr(l,"Vérifier l’échéancier","Check the payment schedule"),tabPath("configuration")+"?task=payments",link)}</small>`:

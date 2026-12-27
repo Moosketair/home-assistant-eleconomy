@@ -14,6 +14,7 @@ const types=["live","spending","history","equipment","budget"];
 const dashboard="/eleconomy-cartes";
 const telemetry={chromium:browser.version(), layouts:[]};
 const errors=[];
+const readErrors=[];
 let witness;
 const contextFor=async (token,width,height,language,scheme)=>{
   const c=await browser.newContext({viewport:{width,height},locale:language==="fr"?"fr-FR":"en-US",
@@ -26,12 +27,22 @@ const contextFor=async (token,width,height,language,scheme)=>{
   page.on("pageerror",error=>errors.push(error.message));
   page.on("websocket",socket=>{
     const subscriptions=new Set();
+    const reads=new Map();
     socket.on("framesent",({payload})=>{
       try {
         const {id,type,view,subscription}=JSON.parse(String(payload));
         if(type==="eleconomy/subscribe"){subscriptions.add(id);log.push("subscribe");}
         if(type==="unsubscribe_events" && subscriptions.delete(subscription))log.push("unsubscribe");
-        if(type==="eleconomy/ui")log.push(view);
+        if(type==="eleconomy/ui"){log.push(view);reads.set(id,view);}
+      } catch {}
+    });
+    socket.on("framereceived",({payload})=>{
+      try {
+        const {id,type,success,error}=JSON.parse(String(payload));
+        if(type==="result" && reads.has(id)){
+          if(!success)readErrors.push([reads.get(id),error?.code]);
+          reads.delete(id);
+        }
       } catch {}
     });
   });
@@ -273,7 +284,7 @@ try {
   if(witness) {
     const root=witness.locator("hui-root");
     const cards=witness.locator("eleconomy-live-card");
-    console.log("Diagnostic",witness.url(),await root.count(),await cards.count(),errors,
+    console.log("Diagnostic",witness.url(),await root.count(),await cards.count(),errors,readErrors,
       await cards.evaluateAll(els=>els.map(el=>({visible:el.visible,
         context:el.reads?.read("context")?.state,instant:el.reads?.read("instant")?.state,
         card:el.shadowRoot?.textContent?.trim().slice(0,350)}))));

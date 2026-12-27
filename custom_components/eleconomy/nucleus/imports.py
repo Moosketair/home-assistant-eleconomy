@@ -15,7 +15,7 @@ PHASES = ("verify", "recover", "validate", "publish", "costs", "final")
 
 def recorder_report(details, stats):
     row = {**details, **stats}
-    if stats.get("retained_first") and row["reason"] not in (
+    if (stats.get("retained_first") or stats.get("withdrawn_days")) and row["reason"] not in (
         "identity_changed", "identity_limit", "unsupported_statistics",
     ):
         row["reason"] = "partial" if stats["partial_days"] or stats["missing_days"] else "imported"
@@ -25,6 +25,7 @@ def recorder_report(details, stats):
 class Imports:
     def __init__(self, store):
         self.store = store
+        self.publication_changed = False
 
     @staticmethod
     def _load(db, request):
@@ -42,6 +43,17 @@ class Imports:
         return union((a-anchor, b-anchor) for g in (*chosen.native, *chosen.alternative,
                                                     *local.native, *local.alternative)
                      if g.series.source == source for c in g.cells for a, b in c.support)
+
+    def _publication(self, db, key, anchor, progress):
+        if progress["parameters"].get("kind") == "recorder":
+            # Retained history can be an independent estimated reference
+            # even after a physical reference takes precedence for totals.
+            return self.store._reference(db, key[0], self.store._stored(db, key, anchor), retained=True)
+        return self.store._published(db, key, anchor)
+
+    def _reference_stamp(self, db, scope):
+        return (self.store._get(db, "cut:reference:" + scope),
+                self.store._get(db, "cut:statistics-review:" + scope))
 
     def start(self, request, parameters, *, era, replaces=None, _db=None):
         """Idempotent handoff of the stable key and confirmed synthetic options."""
@@ -61,11 +73,18 @@ class Imports:
                     self._save(db, replaces, old)
             db.execute("INSERT INTO jobs VALUES (?,NULL,?)", (request, dump(initial)))
 
-    def plan(self, request, units, *, era, today=None, reports=None, newest=False, _db=None):
+    def plan(self, request, units, *, era, today=None, reports=None, newest=False, _db=None, statistics_before=None):
         """Plan tuples are (civil date, scope, source id); today's units first."""
-        rows = [[d.isoformat(), scope, source] for d, scope, source in
-                sorted(set(units), key=lambda x: (x[0] != today, -x[0].toordinal() if newest else x[0].toordinal(),
-                                                 x[1], x[2]))]
+        def order(unit):
+            day, scope, source = unit
+            ordinal = day.toordinal()
+            if statistics_before and day < statistics_before and day != today:
+                # Short runs per scope share a prefix within one snapshot.
+                # Keep linked lanes adjacent and rotate through all scopes.
+                return (True, ordinal//8*8, scope, ordinal, source)
+            return (day != today, -ordinal if newest else ordinal, scope, ordinal, source)
+
+        rows = [[d.isoformat(), scope, source] for d, scope, source in sorted(set(units), key=order)]
         with (self.store._tx(True) if _db is None else nullcontext(_db)) as db:
             self.store._authority(db, era)
             old, progress = self._load(db, request)
@@ -114,11 +133,14 @@ class Imports:
                     raise ValueError("Unexpected import unit")
                 changes.extend(proofs)
             self.store._check(db, ticket, changes)
-            self.store._apply(db, changes)
+            changed = self.store._apply(db, changes)
+            last_key = None
             for (day, scope, source), (proofs, outcome) in zip(plan[start:length], units):
                 key = (scope, day, 0)
-                anchor = self.store._domain(key)[0]
-                _, chosen, local, _, _ = self.store._published(db, key, anchor)
+                if key != last_key:
+                    anchor, end = self.store._domain(key)
+                    _, chosen, local, _, _ = self._publication(db, key, anchor, p)
+                    last_key = key
                 support = (() if p["parameters"].get("kind") == "file" and outcome in ("missing", "excluded")
                            else self._support(source, chosen, local, anchor))
                 available = bool(support)
@@ -130,7 +152,7 @@ class Imports:
                 p["outcomes"].append(support)
                 stats = p.setdefault("report_by_source", {}).setdefault(
                     source, {"complete_days": 0, "partial_days": 0, "missing_days": 0})
-                size = self.store._domain(key)[1]-anchor
+                size = end-anchor
                 metric = ("complete_days" if support == ((0, size),) else "partial_days"
                           if available else "missing_days")
                 stats[metric] += 1
@@ -146,7 +168,8 @@ class Imports:
             p["cursor"] = length
             p["phase"] = "costs" if length == len(plan) else "recover"
             self._save(db, request, p)
-            return True
+        self.publication_changed |= bool(changed)
+        return True
 
     def verify(self, request, *, era):
         """Re-read public energy and costs before a terminal state is possible."""
@@ -164,24 +187,30 @@ class Imports:
                 if support:
                     pairs.setdefault((day, scope), []).append((source, tuple(map(tuple, support))))
             checked = {}
+            references = {scope: self._reference_stamp(db, scope) for scope in {s for _, s in pairs}}
 
             def assess(db, day, scope):
-                report = self.store._report(db, scope, date.fromisoformat(day), tariffs)
+                key = (scope, day, 0)
+                published = self._publication(db, key, self.store._domain(key)[0], p)
+                report = self.store._report(db, scope, date.fromisoformat(day), tariffs, published=published)
                 expected_units = pairs[day, scope]
                 missing = reduced = 0
+                source_grades = {}
+                size = report.domain[1] - report.domain[0]
                 for source, expected in expected_units:
                     present = self._support(source, report.view, report.local, report.domain[0])
+                    source_grades[source] = 2 if present == ((0, size),) else int(bool(present))
                     if not present:
                         missing += 1
                     elif union((*expected, *present)) != present:
                         reduced += 1
                 if missing == len(expected_units):
-                    return report.revision, 0, False, False, missing, reduced
+                    return report.revision, 0, False, False, missing, reduced, source_grades
                 local = p["parameters"].get("kind") == "recorder" and report.local_cost is not None
                 view, cost = (report.local, report.local_cost) if local else (report.view, report.cost)
                 grade = 2 if not missing and view.support == (report.domain,) else 1
                 has_cost = cost.justified is not None or cost.estimated is not None
-                return report.revision, grade, has_cost, bool(cost.unpriced_kwh), missing, reduced
+                return report.revision, grade, has_cost, bool(cost.unpriced_kwh), missing, reduced, source_grades
 
             for day, scope in sorted(pairs):
                 checked[day, scope] = assess(db, day, scope)
@@ -190,8 +219,11 @@ class Imports:
             _, again = self._load(db, request)
             if again != p or catalog_token != self.store._catalog_stamp(db):
                 raise Stale("Import changed during verification")
+            changed_scopes = {scope for scope, stamp in references.items()
+                              if self._reference_stamp(db, scope) != stamp}
             changed = [(day, scope) for (day, scope), assessment in checked.items()
-                       if self.store._dependencies(db, (scope, day, 0)) != assessment[0]]
+                       if scope in changed_scopes or
+                       self.store._dependencies(db, (scope, day, 0)) != assessment[0]]
             # One normal collector can change every configured scope, with
             # two civil labels possible at midnight. Larger rewrites retry.
             if len(changed) > 2 * MAX_RECORDER_DAY_SCOPES:
@@ -200,13 +232,14 @@ class Imports:
                 checked[day, scope] = assess(db, day, scope)
             available = unknown = lost = reduced = days_published = 0
             civil = {day: 0 for day, _, _ in plan}
-            for (day, _scope), (_, grade, has_cost, unpriced, missing, shortened) in checked.items():
+            for (day, _scope), (_, grade, has_cost, unpriced, missing, shortened, _) in checked.items():
                 days_published += bool(grade)
                 available += has_cost
                 unknown += unpriced
                 lost += missing
                 reduced += shortened
                 civil[day] = max(civil[day], grade)
+            self._final_source_reports(p, plan, checked)
             p.update(phase="final", status="partial" if p["issues"] or lost or reduced else "success",
                      days_with_cost=available, days_with_unpriced=unknown, days_published=days_published,
                      complete_days=sum(v == 2 for v in civil.values()), partial_days=sum(v == 1 for v in civil.values()),
@@ -215,13 +248,35 @@ class Imports:
                      support_reduced_after_publication=reduced, outcomes=[])
             self._save(db, request, p)
 
+    @staticmethod
+    def _final_source_reports(progress, plan, checked):
+        stats = progress.get("report_by_source", {})
+        for row in stats.values():
+            row.update(complete_days=0, partial_days=0, missing_days=0, withdrawn_days=0)
+            row.pop("retained_first", None)
+            row.pop("retained_last", None)
+        for (day, scope, source), original in zip(plan, progress["outcomes"]):
+            assessment = checked.get((day, scope))
+            grade = assessment[6].get(source, 0) if assessment else 0
+            row = stats[source]
+            row[("missing_days", "partial_days", "complete_days")[grade]] += 1
+            if grade:
+                row["retained_first"] = min(day, row.get("retained_first", day))
+                row["retained_last"] = max(day, row.get("retained_last", day))
+            elif original:
+                row["withdrawn_days"] += 1
+
     def status(self, request):
         with self.store._tx() as db:
-            plan, p = self._load(db, request)
-            total = len(plan) if plan is not None else None
+            row = db.execute("SELECT json_array_length(plan),json_remove(progress,'$.outcomes')"
+                             " FROM jobs WHERE id=?", (request,)).fetchone()
+            if row is None:
+                raise Stale("Unknown import")
+            total, raw = row
+            p = json.loads(raw)
             percent = (100 if p["status"] in ("partial", "success") else
                        min(99, 100*p["cursor"]//total) if total else None)
-            return {k: v for k, v in p.items() if k != "outcomes"} | {"total": total, "percent": percent}
+            return p | {"total": total, "percent": percent}
 
     def pending(self, request):
         with self.store._tx() as db:

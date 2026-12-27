@@ -48,5 +48,5 @@ def test_partition_hr_repricing_intentional_divergence(tmp_path):
     lab.price(".20", day=J.replace(month=1, day=1), version=2)
     lab.price(".30", at="01:00")
     n2 = lab.read()
-    assert (n2.view.kwh, n2.cost.justified, n2.cost.unpriced_kwh) == (3, F(".80"), 0)
-    assert sum(v for (origin, _), v in n2.coverage.items() if origin == "statistics") // 60_000_000 == 120
+    assert (n2.view.kwh, n2.cost.justified, n2.cost.unpriced_kwh) == (1, F(".30"), 0)
+    assert {origin for origin, _ in n2.coverage} == {"direct"}

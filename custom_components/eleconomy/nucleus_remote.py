@@ -1,16 +1,18 @@
 """Reuse gateway transport/reservations; normalize only the admitted response."""
 
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import date, timedelta
 import hmac
 import json
 
 from .engine.gateways import ConsoAPI
-from .engine.model import HOUR, bounds, day_at
+from .engine.model import HOUR, Source, bounds, day_at
 from .engine.remote_sync import RemoteLedger, Window
 from .nucleus.imports import Imports
 from .nucleus.proofs import Series, cell, overlaps
-from .nucleus.store import Change
+from .nucleus.session import SESSION_KEY
+from .nucleus.store import Change, Stale
 
 
 def historical_cells(zone, day, sample, *, curve, declared=False):
@@ -43,7 +45,21 @@ class NucleusLedger(RemoteLedger):
         if not epochs:
             return
         store = self.store
-        with store.transaction() as db:
+        resolved = False
+
+        @contextmanager
+        def commit():
+            with store.barrier.lock:
+                if resolved and (store.barrier.review.get("grid") != "identity" or store.barrier.pending["grid"]):
+                    raise Stale("Meter review changed during attestation")
+                yield
+                store.epochs_by_id = {int(i): r for i, r in records.items()}
+                if resolved:
+                    store.barrier.invalidate(("grid",))
+                    del store.barrier.review["grid"]
+                    store.pending_meter_change = None
+
+        with store._tx(True, commit_guard=commit) as db:
             if not self._matches(db, meter):
                 raise ValueError("Different meter")
             fingerprint = self._digest(store._setting(db, "remote_salt"), meter)
@@ -60,7 +76,23 @@ class NucleusLedger(RemoteLedger):
                     record["meter"] = fingerprint
                     store._set(db, f"remote_epoch:{epoch}", fingerprint)
             store._set(db, "sources", records)
-            store.epochs_by_id = {int(i): r for i, r in records.items()}
+            if store.pending_meter_change and self._read(db).get("identity") == fingerprint:
+                old, new = store.pending_meter_change
+                prior, current = records[str(old)], records[str(new)]
+                active = store._get(db, "active_sources")
+                state = store._session_state(db)
+                grid = [row for row in (records[str(i)] for i in active.values())
+                        if row["source"]["kind"] in ("energy", "power")
+                        and store.signal_scope(Source(**row["source"])) == "grid"]
+                if (state["review"].get("grid") == "identity" and store._get(db, "remote_meter") is None
+                        and active.get("energy") == new and new in epochs
+                        and prior["meter"] != fingerprint and prior.get("closed") == current["opened"]
+                        and store._get(db, f"remote_epoch:{old}") == prior["meter"]
+                        and current in grid and all(r.get("meter") == fingerprint and "suspended" not in r
+                                                    and "closed" not in r for r in grid)):
+                    del state["review"]["grid"]
+                    store._set(db, SESSION_KEY, state)
+                    resolved = True
 
     def _request_id(self, window):
         return f"gateway:{self.gateway}:{window.serial}"

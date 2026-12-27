@@ -51,6 +51,8 @@ export interface Curve {
 export interface Timeline {
   summary: Row; bars: Row[]; definition?: Row; resolution: Resolution; curve?:Curve|null;
   recovery_gap?: {start:string; last:string};
+  statistical_reference?: (Row & {nature?: "estimated"; coverage?: "complete" | "partial"; days?: Row[];
+    start?: string; end_exclusive?: string; shared_with_observed?: boolean}) | null;
 }
 export interface Power { value: Decimal; unit: "W"; observed_at: number; valid_until?:number }
 export interface Sample { at: number; watts: string; break: boolean }
@@ -80,6 +82,7 @@ export interface Live {
 export interface Forecast {
   observed?:Row;
   total: Decimal; start: string; end_exclusive: string; as_of: string; status: string; actual: Row;
+  cost_minimum?: Decimal;
   historical_missing_days: number; future_days: number; modeled_energy_days: number;
   future_energy: Decimal; future_subscription: Decimal; methods: Record<string, number>;
   historical_modeled_days: number; historical_estimated_energy: Decimal;
@@ -92,6 +95,8 @@ export type ForecastBlocker = "pending"|"scope"|"closed_coverage"|"power_only"|"
   "missing_contract"|"incompatible_rates"|"missing_price"|"subscription"|"comparable";
 export interface Settlement {
   status: string; settlement: Decimal; paid: Decimal; planned: Decimal; replacement: Decimal;
+  balance_minimum?: Decimal; balance_maximum?: Decimal;
+  balance_direction?: "due"|"credit"|"balanced"|null;
   rounding_balance: Decimal; remaining_installments: number|null;
   balance_to_date?: Decimal; balance_to_date_status?: string|null;
   confirmed_paid?:Decimal; future_planned?:Decimal; unresolved_past?:boolean; cycle_not_linked?:boolean;
@@ -99,7 +104,7 @@ export interface Settlement {
   payment_plan_configured?:boolean; unknown_future_payment?:string;
 }
 export type Annual = Range & {total:Decimal; current:Decimal; recommended:Decimal; count:number|null; monthly:Decimal;
-  payments:Decimal; settlement:Decimal; difference:Decimal; basis:string};
+  payments:Decimal; settlement:Decimal; difference:Decimal; basis:string; recommendation_blocked?:"next_cycle"|null};
 export interface Dashboard {
   remaining?:Decimal;next_amount?:Decimal;
   annual:Annual;
