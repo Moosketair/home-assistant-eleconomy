@@ -1,27 +1,29 @@
-# Eleconomy
+# Eleconomy 0.2.0b1
 
-**Français** · [English](README.en.md)
+Préversion pour Home Assistant. Suivez les kWh du foyer, les dépenses TTC et les appareils d’Énergie depuis la page Eleconomy. L’interface est en français.
 
-![Logo Eleconomy](docs/design/logo.png)
+**Entrée neuve obligatoire.** Les entrées et les données des versions 0.1 ne sont pas compatibles. Cette préversion ne migre pas l’historique ni les réglages. Ne l’installez pas par-dessus une entrée existante. Pour conserver votre installation, utilisez une instance séparée. Sauvegardez vos données avant tout remplacement.
 
-Suivez votre consommation d’électricité, vos dépenses TTC et votre budget dans Home Assistant. Eleconomy propose six pages, des entités facultatives et des cartes Lovelace, en français et en anglais.
+## Installation avec HACS ou Marketplace
 
-> **`0.1.0-beta.8` est une préversion.** Utilisez Marketplace (le successeur de HACS sur ces versions de Home Assistant) et sauvegardez avant la mise à jour. Enedis et Hybride restent expérimentaux.
+1. Dans les dépôts personnalisés, ajoutez `https://github.com/Moosketair/home-assistant-eleconomy` en tant qu’intégration si le dépôt est absent.
+2. Ouvrez Eleconomy et affichez les préversions. Sélectionnez explicitement **0.2.0b1** dans les versions proposées. Téléchargez cette version, puis redémarrez Home Assistant si nécessaire.
+3. Dans **Paramètres → Appareils et services → Ajouter une intégration**, ajoutez une nouvelle entrée Eleconomy.
+4. Avec un compte administrateur, ouvrez **Eleconomy** dans le menu latéral. Confirmez le compteur, le contrat et les dates d’effet. Les réglages ultérieurs se trouvent dans **Paramètres** sur cette même page.
 
-- **Consommation** : historique et comparaisons, calendrier, analyse par équipement ou groupe et estimation de la consommation de fond.
-- **Dépenses** : Base, heures pleines/heures creuses et Tempo, avec la part fixe connue incluse dans les dépenses générales. Consultez le budget, la régularisation indicative et la mensualité conseillée. Eleconomy ne certifie pas les factures.
-- **Confidentialité** : pas de télémétrie ni de compte Eleconomy. Après installation, le mode Local fonctionne sans Internet et sans Enedis. Les nouvelles entités sont facultatives et leur exposition financière requiert une confirmation.
+Le dépôt utilise le dossier `custom_components/eleconomy` du tag. Pour une installation manuelle, copiez uniquement ce dossier depuis l’archive du tag dans le répertoire de configuration de Home Assistant.
 
-![Accueil Eleconomy beta.6 avec des données de démonstration](docs/design/captures-beta6/accueil.png)
+## Relevés et tarifs
 
-**Local** utilise les entités HA compatibles et constitue le parcours recommandé. **Enedis** utilise l’historique d’une passerelle consentie, sans mesure en direct. **Hybride** ajoute cet historique à une mesure locale sans additionner deux fois la même énergie. MyElectricalData et Conso API sont facultatifs, expérimentaux et sans garantie de disponibilité.
+- Home Assistant 2026.11.1 minimum déclaré, fuseau Europe/Paris. Utilisez un index d’énergie cumulé en kWh ou Wh avec des statistiques Recorder. La puissance en direct, facultative, peut venir d’un capteur distinct en W ou kW.
+- Les appareils configurés dans Énergie sont repris à la configuration. Leur consommation reste comprise dans celle du foyer.
+- Confirmez les prix TTC, l’abonnement mensuel, les dates et toutes les plages d’heures creuses du contrat. Les contrats Base et HP/HC sont pris en charge. Les kWh dont le tarif reste indéterminé sont conservés sans coût complet.
+- L’import se déroule en arrière-plan. **Voir les relevés** distingue couverture et progression. En cas de chevauchement, la série retenue privilégie la couverture, puis le pas le plus fin et enfin Home Assistant. Une correction de contrat recalcule les dépenses sans importer à nouveau les kWh.
 
-**Compatibilité** : Home Assistant **2026.11.1** minimum. Voir la [matrice et ses limites](docs/HA-COMPATIBILITY.md).
+## Enedis facultatif
 
-## Installation
+L’accès aux courbes de soutirage passe par MyElectricalData V2 après autorisation. Vérifiez le compteur et saisissez les identifiants uniquement dans votre interface Home Assistant sécurisée. Le stockage privé local et ses sauvegardes sont sensibles. La déconnexion locale ne révoque pas l’autorisation chez le fournisseur.
 
-Dans **Paramètres → Marketplace → Ajouter depuis un lien**, ajoutez `https://github.com/Moosketair/home-assistant-eleconomy` comme intégration. Si le dépôt est déjà présent, ouvrez sa fiche. Activez les préversions, sélectionnez **`0.1.0-beta.8`**, puis redémarrez Home Assistant après l’installation. Sur une installation neuve, ajoutez **Eleconomy** dans **Appareils et services** et choisissez **Local**. En mise à jour, conservez l’entrée existante.
+Les essais de cette préversion utilisent des réponses simulées. La connexion à un compte réel reste expérimentale. Le rattrapage de 365 jours, par lots de sept jours au plus, peut prendre plusieurs semaines. Les relevés disponibles varient selon le compteur et les autorisations.
 
-[Guide utilisateur](docs/UTILISATION.md) · [Entités et cartes Lovelace](docs/ENTITES-ET-CARTES.md) · [Sauvegarde et restauration](docs/SAUVEGARDE.md) · [Notes beta.8](docs/releases/0.1.0-beta.8.md)
-
-[Développement](docs/DEVELOPMENT.md) · [Licence MIT](LICENSE) · [Visuels élaborés à partir de références générées avec ChatGPT et notices tierces](THIRD-PARTY-NOTICES.md)
+[Licence MIT](LICENSE) · [Mentions du panneau](custom_components/eleconomy/ui/THIRD-PARTY-NOTICES.txt)

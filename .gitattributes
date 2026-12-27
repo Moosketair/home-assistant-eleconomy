@@ -1,2 +1,0 @@
-# The generated Lit bundle contains intentional whitespace in template literals.
-/custom_components/eleconomy/ui/eleconomy.js whitespace=-blank-at-eol

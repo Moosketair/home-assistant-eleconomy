@@ -128,11 +128,23 @@ class Source:
 
 
 @dataclass(frozen=True)
+class Counter:
+    """A support break does not erase the last qualified physical level."""
+
+    level: Decimal
+    at: int
+    origin: int | None = None
+    broken: str | None = None
+
+
+@dataclass(frozen=True)
 class Reading:
     at: int
     value: Decimal | str | None
     reset: str | None = None  # canonical Home Assistant last_reset marker, when present
     invalidate: bool = False
+    counter: Counter | None = None
+    rejected_resets: tuple[int, ...] = ()  # future-dated origins still eligible by time alone
 
 
 @dataclass(frozen=True)
@@ -142,12 +154,125 @@ class Span:
     value: Decimal
     quality: str = "measured"
 
+    @property
+    def admissible(self):
+        return self.quality != "unconfirmed_reset"
+
+
+class CounterCapacity(ValueError):
+    """A counter needs review before another origin can be considered."""
+
+
+@dataclass(frozen=True)
+class CounterBoundary:
+    day: date
+    point: Reading
+    pending: tuple[tuple[int, Decimal], ...] = ()  # point vetoes in one unfinished hour
+    qualified: tuple[Decimal, ...] = ()  # qualified levels in that same hour
+
+
+@dataclass(frozen=True)
+class CounterWindow:
+    predecessor: CounterBoundary | None
+    closing: CounterBoundary
+    opposed: tuple[tuple[int, Decimal], ...] = ()
+
+
+def reset_time(marker):
+    if marker is not None:
+        try:
+            return stamp(datetime.fromisoformat(marker))
+        except (ValueError, TypeError, OverflowError):
+            return None
+
+
+def attested_reset(previous_at, at, marker, rejected):
+    """A dated origin must fall after the preceding observation and never have been announced early."""
+    return marker is not None and previous_at < marker <= at and marker not in rejected
+
+
+def _counter(previous, current, max_gap, max_kw, allow_reset, new_session):
+    at, value = current.at, current.value
+    base = previous.counter if previous else None
+    if base is None and previous and previous.value is not None:
+        base = Counter(previous.value, previous.at)
+
+    marker = reset_time(current.reset)
+    last = reset_time(previous.reset) if previous else None
+    rejected = set(previous.rejected_resets if previous else ())
+    rejected.update(current.rejected_resets)
+    if marker is not None and marker > at:
+        rejected.add(marker)
+    outstanding = tuple(sorted(t for t in rejected if t > at))
+    if len(outstanding) > 256:
+        raise CounterCapacity("Too many unresolved future reset markers")
+
+    def point(guard):
+        return Reading(at, value, current.reset, counter=guard, rejected_resets=outstanding)
+
+    def retain(reason, scenario=None):
+        guard = Counter(base.level, base.at, base.origin, reason) if base else None
+        return point(guard), scenario, reason
+
+    if value is None:
+        # An empty startup observation is not a new qualified baseline.
+        return (point(base), None, "unavailable") if new_session else retain("unavailable")
+    assert isinstance(value, Decimal)
+    if not base:
+        return point(Counter(value, at)), None, None
+
+    changed = marker != last or (marker is None and current.reset != previous.reset)
+    # A reset is a dated origin, not an increment. Neither a stale/future
+    # marker nor a lone zero licenses subtraction from a depressed level.
+    if allow_reset and changed and attested_reset(previous.at, at, marker, rejected):
+        return point(Counter(value, at, marker)), None, "reset"
+    delta = value - base.level
+    if delta < -TOLERANCE:
+        if value == 0:
+            return retain("unconfirmed_reset")
+        if base.broken == "unconfirmed_reset" and not changed and previous.value is not None:
+            rise = value - previous.value
+            duration = at - previous.at
+            if duration <= max_gap and 0 <= rise * HOUR <= max_kw * duration:
+                # Conditional on an unproved reset. Not an admissible cell,
+                # even if several subsequent rises are physically plausible.
+                return retain("unconfirmed_reset", Span(previous.at, at, rise, "unconfirmed_reset"))
+        return retain("reversal")
+    if delta < 0:
+        return retain("jitter" if base.broken in (None, "jitter") else base.broken)
+    if new_session and base.broken in (None, "unavailable"):
+        # A fresh baseline for the same counter proves no interval across a
+        # shutdown. Keep the lower-level veto and reset checks above.
+        return point(Counter(value, at, base.origin)), None, "rebase"
+    # A missing report breaks support, but cannot make an impossible
+    # rise from the last qualified level a new physical origin.
+    if delta * HOUR > max_kw * (at - base.at):
+        return retain("outlier")
+    next_point = point(Counter(value, at, base.origin))
+    if previous.value is None:
+        return next_point, None, "rebase"
+    duration = at - previous.at
+    if duration > max_gap:
+        return next_point, None, "gap"
+    if changed or base.broken not in (None, "jitter"):
+        return next_point, None, "rebase"
+    if delta * HOUR > max_kw * duration:
+        return retain("outlier")
+    return next_point, Span(previous.at, at, delta), None
+
 
 def advance(source: Source, previous: Reading | None, current: Reading,
-            max_gap: int, max_kw: Decimal) -> tuple[Reading, Span | None, str | None]:
+            max_gap: int, max_kw: Decimal, *, allow_reset=True,
+            new_session=False) -> tuple[Reading, Span | None, str | None]:
     """Return the next checkpoint, optionally a supported interval, and a reason."""
     if previous is not None and current.at <= previous.at:
-        return previous, None, None
+        if current.at == previous.at:
+            if (current.value, current.reset) != (previous.value, previous.reset):
+                return previous, None, "conflict"
+            return previous, None, None
+        return previous, None, "late"
+    if source.kind == "energy":
+        return _counter(previous, current, max_gap, max_kw, allow_reset, new_session)
     if current.value is None:
         return current, None, "unavailable"
     if source.kind == "period":
@@ -163,18 +288,6 @@ def advance(source: Source, previous: Reading | None, current: Reading,
         return current, None, "gap"
     old = previous.value
     assert isinstance(old, Decimal)
-    if source.kind == "energy":
-        if previous.reset != current.reset:
-            return current, None, "reset"
-        delta = value - old
-        if delta < -TOLERANCE:
-            return current, None, "reset"
-        if delta < 0:
-            # Keep the high-water mark, but advance time. A rebound is not new energy.
-            return Reading(current.at, old, current.reset), None, "jitter"
-        if delta * HOUR > max_kw * duration:
-            return Reading(current.at, None), None, "outlier"
-        return current, Span(previous.at, current.at, delta), None
     if source.kind == "power":
         return current, Span(previous.at, current.at, old * duration / HOUR, "estimated_power"), None
     return current, Span(previous.at, current.at, old, "estimated_temperature"), None

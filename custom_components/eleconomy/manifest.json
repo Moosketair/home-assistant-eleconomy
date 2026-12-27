@@ -4,10 +4,10 @@
   "after_dependencies": ["energy", "recorder"],
   "codeowners": ["@Moosketair"],
   "config_flow": true,
-  "dependencies": ["frontend", "http", "panel_custom", "repairs", "websocket_api"],
+  "dependencies": ["frontend", "http", "panel_custom"],
   "documentation": "https://github.com/Moosketair/home-assistant-eleconomy",
   "integration_type": "service",
-  "iot_class": "local_push",
+  "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/Moosketair/home-assistant-eleconomy/issues",
-  "version": "0.1.0-beta.8"
+  "version": "0.2.0b1"
 }
