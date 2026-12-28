@@ -1,4 +1,11 @@
 {
+  "entity": {
+    "sensor": {
+      "energy_today": {"name": "Eleconomy consumption today"},
+      "spending_today": {"name": "Eleconomy spending today"},
+      "month_estimate": {"name": "Eleconomy estimated spending at month end"}
+    }
+  },
   "config": {
     "step": {
       "user": {

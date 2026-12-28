@@ -56,6 +56,7 @@ def consent(form, previous, today):
     job = dict(previous) if previous.get("anchor") else dict(
         anchor=str(today), done=0, total=HORIZON, covered=0, partial=0, empty=0, energy=0, next=0)
     job.update(enabled=True, state="waiting")
+    job.pop("reason", None)  # A previous refusal does not describe the new consent.
     return credentials, binding, job
 
 
@@ -99,7 +100,9 @@ def normalize(by_day, first, end):
 
 
 def advance(job, batches, now, historical):
-    result = dict(job, state="waiting" if historical else "done", last=now)
+    received = sorted(str(day) for day, (points, _, _) in batches.items() if points)
+    result = dict(job, state="waiting" if historical else "done", last=now, received=received,
+                  reason=("backfill" if job["done"] < job["total"] else "routine") if received else "empty")
     if historical:
         for day, (points, _, _) in batches.items():
             first, end = bounds(day)
@@ -122,17 +125,23 @@ async def sync(ledger, job, site, credentials, transport, today, now):
             or now < job["next"]):
         return
     first, end, historical = window(job, today)
-    job = dict(job, state="reading", next=now+(IMPORT_WAIT if job["done"] < job["total"] else ROUTINE_WAIT))
+    job = dict(job, state="reading", reason="reading",
+               next=now+(IMPORT_WAIT if job["done"] < job["total"] else ROUTINE_WAIT))
     await asyncio.to_thread(ledger.remote_state, job)
+    unavailable = False
     try:
         batches = await fetch(transport, credentials, first, end, historical)
     except GatewayError as error:
         if error.code == "unavailable":
+            unavailable = True
             batches = normalize({}, first, end)
         else:
-            job.update(state=error.code, next=max(job["next"], now+(error.retry_after or 0)))
+            job.update(state=error.code, reason=error.code, next=max(job["next"], now+(error.retry_after or 0)))
             await asyncio.to_thread(ledger.remote_state, job)
             return
     next_job = advance(job, batches, now, historical)
+    if unavailable:
+        # A 404 advances the existing plan but isn't a successful reading.
+        next_job.update(last=job.get("last"), received=job.get("received"), reason="unavailable")
     binding = sha256(credentials.meter.encode("ascii")).hexdigest()
     await asyncio.to_thread(ledger.ingest, site, "enedis", batches, None, next_job, binding)

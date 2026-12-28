@@ -5,6 +5,8 @@ from collections import defaultdict
 
 from .tariff import bounds
 
+FILE_SOURCES = ("csv", "xlsx")
+
 
 def checked(day, points, source):
     start, end = bounds(day)
@@ -13,7 +15,7 @@ def checked(day, points, source):
     for left, right, value in sorted(set(map(tuple, points))):
         if (not all(type(v) is int for v in (left, right, value))
                 or not cursor <= left < right <= end or right-left > 3600
-                or not 0 <= value <= 10**12 or source not in ("local", "enedis")):
+                or not 0 <= value <= 10**12 or source not in ("local", "enedis", *FILE_SOURCES)):
             raise ValueError("interval")
         out.append((left, right, value, source))
         cursor = right
@@ -21,20 +23,24 @@ def checked(day, points, source):
 
 
 def _choose(candidates):
-    """Maximise measured seconds, then precision, then local coverage.
+    """Prefer Enedis coverage, then finer Enedis data, then an explicit file.
 
-    Weighted interval scheduling prevents a coarse hour and one or both of its
-    half hours being counted together. No splitting or proportional estimates.
+    Use whole local intervals only in remaining gaps, maximising their coverage
+    and resolution. A conflicting local hour cannot fill half an hour.
     """
     rows = sorted(candidates, key=lambda x: (x[1], x[0], x[3]))
     ends = [row[1] for row in rows]
-    best = [(0, 0, 0)]
+    best = [(0, 0, 0, 0, 0)]
     previous = []
     for i, (left, right, _, source) in enumerate(rows):
         index = bisect_right(ends, left, 0, i)
-        seconds, precision, local = best[index]
+        remote, fine, file, seconds, precision = best[index]
         width = right - left
-        score = (seconds + width, precision - width*width, local + (width if source == "local" else 0))
+        if source != "local":
+            remote += width
+            fine -= width * width
+        score = (remote, fine, file + (width if source in FILE_SOURCES else 0),
+                 seconds + width, precision - width*width)
         take = score > best[-1]
         previous.append(index if take else None)
         best.append(score if take else best[-1])
@@ -55,11 +61,12 @@ def merge(day, existing, points, source, earlier):
     old = [tuple(row[:4]) for row in existing]
     if not new:
         return old, earlier
-    candidates = {(a, b, s): (a, b, v, s) for a, b, v, s in old}
-    candidates.update({(a, b, s): (a, b, v, s) for a, b, v, s in new})
+    candidates = {(a, b, "file" if s in FILE_SOURCES else s): (a, b, v, s)
+                  for a, b, v, s in (*old, *new)}
     chosen = _choose(candidates.values())
     # One explanatory note per overlapping hour, not a second consumption series.
     notes = {note[0]: note for note in earlier}
+    old_set = set(old)
     groups = defaultdict(list)
     for row in candidates.values():
         groups[row[0] // 3600 * 3600].append(row)
@@ -68,8 +75,13 @@ def merge(day, existing, points, source, earlier):
         winners[a // 3600 * 3600].add(s)
     for hour, rows in groups.items():
         local = _choose(x for x in rows if x[3] == "local")
-        remote = _choose(x for x in rows if x[3] == "enedis")
+        remote = _choose(x for x in rows if x[3] != "local")
         if not any(a < d and c < b for a, b, *_ in local for c, d, *_ in remote):
+            # A correction from another Enedis feed can change the winner
+            # after the old local detail was discarded. Never reuse its delta.
+            if hour in notes and (sorted(winners[hour]) != notes[hour][1] or
+                                   any(row not in old_set for row in rows)):
+                notes[hour] = [hour, sorted(winners[hour]), None]
             continue
         def spans(items):
             result = []

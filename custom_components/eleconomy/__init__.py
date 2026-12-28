@@ -1,4 +1,4 @@
-"""Eleconomy 03, isolated installations only."""
+"""Eleconomy 0.2. Preserve the reference and storage of existing b1 entries."""
 
 from pathlib import Path
 import re
@@ -15,10 +15,11 @@ CONFIG_SCHEMA = _config_schema
 
 async def async_setup(hass, config):
     from .frontend import Assets
-    from .refonte.http import PanelView
+    from .refonte.http import PanelView, UploadView
 
     hass.http.register_view(Assets(hass))
     hass.http.register_view(PanelView(hass))
+    hass.http.register_view(UploadView(hass))
     return True
 
 
@@ -29,7 +30,7 @@ async def async_setup_entry(hass, entry):
         raise ConfigEntryError("Eleconomy 03 requires a fresh test entry. No migration is implemented.")
     if hass.config.time_zone != "Europe/Paris":
         raise ConfigEntryError("Eleconomy 03 requires Europe/Paris on the test instance.")
-    from .frontend import register
+    from .frontend import register, unregister
     from .refonte.ledger import Ledger
     from .refonte.service import HomeAssistantPorts, Service
 
@@ -40,7 +41,9 @@ async def async_setup_entry(hass, entry):
     entry.runtime_data = runtime
     try:
         await register(hass)
+        await hass.config_entries.async_forward_entry_setups(entry, ["sensor"])
     except BaseException:
+        unregister(hass)
         await runtime.stop()
         del entry.runtime_data
         raise
@@ -49,6 +52,9 @@ async def async_setup_entry(hass, entry):
 
 async def async_unload_entry(hass, entry):
     from .frontend import unregister
+    if not await hass.config_entries.async_unload_platforms(entry, ["sensor"]):
+        return False
+    entry.runtime_data.on_projection = None
     await entry.runtime_data.stop()
     del entry.runtime_data
     unregister(hass)

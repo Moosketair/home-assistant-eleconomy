@@ -1,14 +1,17 @@
 """SQLite projection. One writer transaction per fetched batch, short snapshot reads."""
 
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 import json
 from pathlib import Path
 import sqlite3
+import time
 import zlib
 
 from .merge import checked, gaps, merge
-from .tariff import Contract, ONE, active, bounds, civil, price_day
+from .projection import (EMPTY_DEVICE, add_device, correct_device, device_day,
+                         empty_projection, month_projection)
+from .tariff import Contract, ONE, PARIS, active, bounds, civil, price_day
 
 
 def encode(data):
@@ -55,18 +58,28 @@ def cached(db, site, day):
 
 
 def publish(db, site, day, detail, rates):
-    raw = (p[:4] for p in detail["graph"])
-    totals, detail["graph"] = price_day(day, raw, active(rates, day))
-    totals["overlaps"] = len(detail["overlaps"])
+    # Keep one detailed series. A daily file value is a single scalar fallback
+    # until Enedis curves cover the full civil day. Never invent hourly kWh.
+    raw = [p[:4] for p in detail["graph"]]
+    left, right = bounds(day)
+    if "daily" in detail and sum(b-a for a, b, _, s in raw if s != "local") < right-left:
+        value, source = detail["daily"]
+        detail["graph"] = raw
+        totals, _ = price_day(day, [(left, right, value, source)], active(rates, day))
+        totals.update(sources=[source], overlaps=int(bool(raw)))
+    else:
+        totals, detail["graph"] = price_day(day, raw, active(rates, day))
+        totals.update(sources=sorted({p[3] for p in raw}), overlaps=len(detail["overlaps"]))
     devices = detail.pop("devices")
     db.execute("INSERT OR REPLACE INTO days VALUES (?,?,?,?,?)",
                (site, str(day), pack(totals), pack(detail), pack(devices)))
 
 
-def status(db):
+def status(db, config):
     job = get(db, "local", {})
     remote = get(db, "remote", {})
-    return dict(local=job, remote=remote, revision=get(db, "revision", 0))
+    return dict(local=job, remote=remote, revision=get(db, "revision", 0),
+                csv=get(db, "file:" + config["site"]) if config else None)
 
 
 def touch(db):
@@ -74,8 +87,9 @@ def touch(db):
 
 
 class Ledger:
-    def __init__(self, path):
+    def __init__(self, path, *, clock=time.time):
         self.path = Path(path)
+        self.clock = clock
 
     @contextmanager
     def connection(self, write=False):
@@ -101,10 +115,36 @@ class Ledger:
                 ) WITHOUT ROWID;
             """)
         db.close()
+        # Backward compatible with b1. Its config and cursor records stay intact.
+        with self.connection(True) as db:
+            if config := get(db, "config"):
+                self._project(db, config, contracts(config))
+
+    def _project(self, db, config, rates, changed=None):
+        today = datetime.fromtimestamp(self.clock(), PARIS).date()
+        first = today.replace(day=1)
+        if (changed is not None and not any(first <= day <= today for day in changed)
+                and get(db, "projection", {}).get("day") == str(today)):
+            return
+        summaries = db.execute("SELECT day,summary FROM days WHERE site=? AND day BETWEEN ? AND ?",
+                               (config["site"], str(first), str(today)))
+        put(db, "projection", month_projection(today, rates, ((k, unpack(v)) for k, v in summaries)))
+
+    def projection(self):
+        with self.connection() as db:
+            current = get(db, "projection")
+        today = datetime.fromtimestamp(self.clock(), PARIS).date()
+        return current if current and current["day"] == str(today) else empty_projection(today)
 
     def context(self):
         with self.connection() as db:
-            return dict(config=get(db, "config"), **status(db))
+            config = get(db, "config")
+            return dict(config=config, **status(db, config))
+
+    def check_binding(self, site, binding):
+        with self.connection() as db:
+            if binding and get(db, "binding:" + site, binding) != binding:
+                raise ValueError("meter_mismatch")
 
     def configure(self, config, today):
         """Keep old meters isolated. Reprice existing rows without acquiring them."""
@@ -118,16 +158,24 @@ class Ledger:
             if changed and get(db, "remote", {}).get("enabled"):
                 raise ValueError("disconnect")
             if changed or old["contracts"] != config["contracts"]:
+                old_rates = contracts(old) if not changed else [
+                    Contract.parse(c) for c in get(db, "rates:" + site, [])]
                 existing = {civil(key) for key, in db.execute(
                     "SELECT day FROM days WHERE site=?", (site,))}
                 for day in sorted(set(existing).union(dates(history_start(today), today))):
                     item = cached(db, site, day) if day in existing else blank()
+                    if item["devices"]:
+                        previous, current = active(old_rates, day), active(rates, day)
+                        item["devices"] = {k: correct_device(v, previous, current)
+                                           for k, v in item["devices"].items()}
                     publish(db, site, day, item, rates)
+                put(db, "rates:" + site, config["contracts"])
             put(db, "config", config)
             if changed:
                 put(db, "remote", {})
             if changed or old["devices"] != config["devices"]:
                 self._plan(db, today)
+            self._project(db, config, rates)
             touch(db)
 
     @staticmethod
@@ -155,12 +203,15 @@ class Ledger:
         with self.connection(True) as db:
             job = get(db, channel, {})
             job["state"] = message
+            if channel == "remote":
+                job["reason"] = message
             put(db, channel, job)
             touch(db)
 
-    def ingest(self, site, channel, batches, checkpoint=None, remote_after=None, binding=None, refreshed=None):
+    def ingest(self, site, channel, batches, checkpoint=None, remote_after=None, binding=None,
+               refreshed=None, file_info=None):
         """Atomically publish measurements, coverage, provenance and durable cursor."""
-        if channel not in ("local", "enedis"):
+        if channel not in ("local", "enedis", "csv", "xlsx"):
             raise ValueError("channel")
         with self.connection(True) as db:
             config = get(db, "config")
@@ -179,15 +230,24 @@ class Ledger:
             rates = contracts(config)
             for day, (points, issues, devices) in batches.items():
                 detail = cached(db, site, day)
-                detail["graph"], detail["overlaps"] = merge(
-                    day, detail["graph"], points, channel, detail["overlaps"])
-                detail["issues"][channel] = issues
+                if file_info and file_info["daily"]:
+                    start, end = bounds(day)
+                    if (len(points) != 1 or tuple(points[0][:2]) != (start, end)
+                            or type(points[0][2]) is not int or not 0 <= points[0][2] <= 10**12):
+                        raise ValueError("interval")
+                    detail["daily"] = [points[0][2], "daily" if channel == "csv" else "xlsx_daily"]
+                else:
+                    detail["graph"], detail["overlaps"] = merge(
+                        day, detail["graph"], points, channel, detail["overlaps"])
+                if issues or channel in detail["issues"]:
+                    detail["issues"][channel] = issues
                 if devices:
+                    rate = active(rates, day)
                     for key, (samples, _) in devices.items():
                         measured = checked(day, samples, "local")
                         seconds = sum(b-a for a, b, *_ in measured)
                         if seconds and seconds >= detail["devices"].get(key, [0, 0])[1]:
-                            detail["devices"][key] = [sum(x[2] for x in measured), seconds]
+                            detail["devices"][key] = device_day(day, measured, rate)
                 publish(db, site, day, detail, rates)
                 if checkpoint is not None:
                     job["done"] += 1
@@ -200,9 +260,16 @@ class Ledger:
                     put(db, "local", job)
             if remote_after is not None:
                 put(db, "remote", remote_after)
+            if file_info is not None:
+                put(db, "file:" + site, file_info)
+            if channel == "local":
+                job["last"] = int(self.clock())
+                job["received"] = sorted(str(day) for day, (points, _, _) in batches.items() if points)
+                put(db, "local", job)
             if refreshed:
                 job["refreshed"] = str(refreshed)
                 put(db, "local", job)
+            self._project(db, config, rates, batches)
             touch(db)
 
     def remote_state(self, remote, binding=None):
@@ -220,12 +287,17 @@ class Ledger:
     def report(self, first, last):
         if not 0 <= (last-first).days <= 365:
             raise ValueError("range")
+        now = int(self.clock())
+        today = datetime.fromtimestamp(now, PARIS).date()
         with self.connection() as db:
             config = get(db, "config")
-            result = dict(config=config, **status(db))
+            result = dict(config=config, **status(db, config))
             if config is None:
                 return result
             site = config["site"]
+            snapshot = get(db, "projection", {})
+            result["estimate"] = (snapshot if snapshot.get("day") == str(today)
+                                  else empty_projection(today))["estimate"]
             records = db.execute("SELECT day,summary,devices FROM days WHERE site=? AND day BETWEEN ? AND ? ORDER BY day",
                                  (site, str(first), str(last))).fetchall()
             detail = cached(db, site, first) if first == last else None
@@ -233,31 +305,50 @@ class Ledger:
         # Only cached projections are read here. Neither a tariff nor Recorder is consulted.
         totals = dict(energy=0, priced=0, cost=0, seconds=0, local=0, enedis=0,
                       hp=0, hc=0, base=0, hp_cost=0, hc_cost=0, base_cost=0,
-                      duration=0, subscription=0, unpriced=0, overlaps=0)
-        rows, devices = [], {item["id"]: [0, 0] for item in config["devices"]}
+                      duration=0, subscription=0, unpriced=0, overlaps=0, elapsed=0)
+        rows, devices = [], {item["id"]: list(EMPTY_DEVICE) for item in config["devices"]}
         unknown = full = partial = empty = 0
         for day in dates(first, last):
             key = str(day)
+            start, end = bounds(day)
+            elapsed = max(0, min(end, now // 300 * 300) - start)
             if key in by_day:
                 summary, items = by_day[key]
             else:
-                start, end = bounds(day)
                 summary, items = dict(subscription=None, duration=end-start, seconds=0), {}
             for field in totals:
                 totals[field] += summary.get(field) or 0
+            totals["elapsed"] += elapsed
             unknown += summary["subscription"] is None
             seconds = summary["seconds"]
-            full += seconds == summary["duration"]
-            partial += 0 < seconds < summary["duration"]
-            empty += not seconds
-            for ident, (energy, duration) in items.items():
+            full += 0 < elapsed <= seconds
+            partial += 0 < seconds < elapsed
+            empty += elapsed > 0 and not seconds
+            for ident, values in items.items():
                 if ident in devices:
-                    devices[ident][0] += energy
-                    devices[ident][1] += duration
+                    add_device(devices[ident], values)
+            sources = summary.get("sources")
+            if sources is None:
+                # b1 recorded the two amounts, not a list of source labels.
+                sources = ([s for s in ("local", "enedis") if summary.get(s)]
+                           if detail is None else sorted({p[3] for p in detail["graph"]}))
+            bands = {name: summary.get(name, 0) for name in
+                     ("hp", "hc", "base", "hp_cost", "hc_cost", "base_cost")}
+            bands.update(sources=sources, start=start, elapsed=elapsed)
             rows.append([key, summary.get("energy") if seconds else None, summary.get("cost") if
                          seconds > summary.get("unpriced", 0) else None, summary["subscription"],
-                         seconds, summary["duration"], summary.get("unpriced", 0)])
+                         seconds, summary["duration"], summary.get("unpriced", 0), bands])
         if detail is not None:
+            if sources in (["daily"], ["xlsx_daily"]):
+                # Display a single, unallocated daily amount. Don't expose a
+                # discarded local curve as if it described the retained kWh.
+                local = [p for p in detail["graph"] if p[3] == "local"]
+                diff = (sum(x[2] for x in local) - summary["energy"]
+                        if sum(x[1]-x[0] for x in local) == end-start else None)
+                detail["overlaps"] = [[start, sources, diff]] if local else []
+                detail["graph"] = [[start, end, summary["energy"], sources[0],
+                                    None if summary["unpriced"] else "base", rows[0][2]]]
+            detail.pop("daily", None)
             detail["gaps"] = gaps(first, detail["graph"])
             detail.pop("devices", None)
         totals.update(unknown=unknown, full=full, partial=partial, empty=empty,

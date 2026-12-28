@@ -124,7 +124,8 @@ def price_day(day, rows, contract):
     graph = []
     for left, right, value, source in rows:
         kind, cost = None, None
-        if contract and not any(left < t < right for t in transitions):
+        if (contract and not (source in ("daily", "xlsx_daily") and contract.hc is not None)
+                and not any(left < t < right for t in transitions)):
             kind = contract.category(left)
         if kind:
             running += value * (contract.hc if kind == "hc" else contract.hp)
@@ -137,7 +138,7 @@ def price_day(day, rows, contract):
             totals["unpriced"] += right-left
         totals["seconds"] += right-left
         totals["energy"] += value
-        totals[source] += value
+        totals["local" if source == "local" else "enedis"] += value
         totals["observed"] = right
         graph.append([left, right, value, source, kind, cost])
     return totals, graph

@@ -3,11 +3,13 @@
 import asyncio
 from contextlib import nullcontext
 from datetime import datetime
+from hashlib import sha256
 import time
 
 from ..engine.gateways import Credentials
 from .discovery import validated
 from .enedis import consent, sync
+from .file_import import prepare
 from .ledger import dates, history_start
 from .tariff import ONE, PARIS, civil
 
@@ -25,6 +27,9 @@ class Service:
         self.remote_wake = asyncio.Event()
         self.closed = False
         self.tasks = []
+        self.pending = None
+        self.expiry = None
+        self.on_projection = None
 
     async def start(self, spawn):
         await asyncio.to_thread(self.ledger.initialize)
@@ -33,11 +38,31 @@ class Service:
 
     async def stop(self):
         self.closed = True
+        self.forget_preview()
         self.wake.set()
         self.remote_wake.set()
         await asyncio.gather(*self.tasks, return_exceptions=True)
 
-    async def request(self, data):
+    def forget_preview(self):
+        self.pending = None
+        if self.expiry:
+            self.expiry.cancel()
+            self.expiry = None
+
+    def notify(self):
+        if self.on_projection and not self.closed:
+            self.on_projection()
+
+    async def check_meter(self, preview, remote):
+        if not preview.binding:
+            return
+        await asyncio.to_thread(self.ledger.check_binding, preview.site, preview.binding)
+        if remote.get("enabled"):
+            creds = await self.ports.load()
+            if creds and sha256(creds.meter.encode("ascii")).hexdigest() != preview.binding:
+                raise ValueError("meter_mismatch")
+
+    async def request(self, data, *, user_id=None):
         if self.closed or not isinstance(data, dict):
             raise ValueError("unavailable")
         action = data.get("action")
@@ -62,12 +87,39 @@ class Service:
             if action == "save":
                 config = validated(data.get("form"), await self.ports.catalog(), current)
                 await asyncio.to_thread(self.ledger.configure, config, now)
+                self.forget_preview()
+                self.notify()
                 self.wake.set()
             elif not current:
                 raise ValueError("config")
             elif action == "restart":
                 await asyncio.to_thread(self.ledger.restart, now)
                 self.wake.set()
+            elif action == "file_preview":
+                preview = await asyncio.to_thread(prepare, data, current["site"], user_id, int(time.time()))
+                await self.check_meter(preview, context["remote"])
+                if self.closed:
+                    raise ValueError("unavailable")
+                self.forget_preview()
+                self.pending = preview
+                self.expiry = asyncio.get_running_loop().call_later(600, self.forget_preview)
+                return preview.public()
+            elif action in ("file_apply", "file_cancel"):
+                preview = self.pending
+                if (not preview or preview.user_id != user_id or preview.site != current["site"]
+                        or preview.token != data.get("preview")):
+                    raise ValueError("expired")
+                if action == "file_apply":
+                    if data.get("confirmed") is not True:
+                        raise ValueError("confirmation")
+                    await self.check_meter(preview, context["remote"])
+                    info = dict(preview.summary, at=int(time.time()))
+                    await asyncio.to_thread(self.ledger.ingest, preview.site, info["format"], preview.batches,
+                                            file_info=info, binding=preview.binding)
+                    self.notify()
+                self.forget_preview()
+                if action == "file_apply":
+                    return info
             elif action == "connect":
                 creds, binding, job = consent(data, context["remote"], now)
                 # Disable while credentials change. No new request before both stores agree.
@@ -91,6 +143,8 @@ class Service:
             if not self.closed:
                 await asyncio.to_thread(self.ledger.ingest, config["site"], "local",
                                         {day: (points, issues, values)}, checkpoint, refreshed=refreshed)
+                if day >= today().replace(day=1):
+                    self.notify()
 
     async def local_loop(self):
         refresh_at = 0
@@ -143,6 +197,7 @@ class Service:
                             else:
                                 await sync(self.ledger, job, context["config"]["site"], creds,
                                            self.ports.transport, today(), now)
+                                self.notify()
                         elif job["state"] == "reading":
                             await asyncio.to_thread(self.ledger.fault, "remote", "interrupted")
             except Exception:
