@@ -49,7 +49,8 @@ class PanelView(HomeAssistantView):
         except ValueError as exc:
             code = str(exc)
             allowed = {"meter", "slots", "time", "overlap", "contracts", "price", "date",
-                       "meter_mismatch", "disconnect", "switch", "confirmation", "range", "consent", "expired"}
+                       "meter_mismatch", "disconnect", "switch", "confirmation", "range", "consent", "expired",
+                       "cycle_day"}
             return answer({"error": code if code in allowed else "invalid"}, 400)
         except Exception:
             return answer({"error": "unavailable"}, 503)

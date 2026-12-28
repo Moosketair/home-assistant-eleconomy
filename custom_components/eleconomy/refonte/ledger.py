@@ -9,8 +9,9 @@ import time
 import zlib
 
 from .merge import checked, gaps, merge
-from .projection import (EMPTY_DEVICE, add_device, correct_device, device_day,
-                         empty_projection, month_projection)
+from .projection import (EMPTY_DEVICE, add_device, billing_cycle, correct_device, covered_through,
+                         device_day, difference, empty_projection, month_projection,
+                         priced_window, same_stage)
 from .tariff import Contract, ONE, PARIS, active, bounds, civil, price_day
 
 
@@ -46,6 +47,17 @@ def history_start(today):
 
 def contracts(config):
     return [Contract.parse(c) for c in config["contracts"]]
+
+
+def daily_summaries(db, site, first, last):
+    rows = db.execute("SELECT day,summary FROM days WHERE site=? AND day BETWEEN ? AND ?",
+                      (site, str(first), str(last)))
+    return {civil(key): unpack(data) for key, data in rows}
+
+
+def stored_graph(db, site, day):
+    row = db.execute("SELECT detail FROM days WHERE site=? AND day=?", (site, str(day))).fetchone()
+    return unpack(row[0])["graph"] if row else ()
 
 
 def blank():
@@ -115,26 +127,74 @@ class Ledger:
                 ) WITHOUT ROWID;
             """)
         db.close()
-        # Backward compatible with b1. Its config and cursor records stay intact.
+        # Refresh the cached projections without rewriting existing readings or settings.
         with self.connection(True) as db:
             if config := get(db, "config"):
                 self._project(db, config, contracts(config))
 
     def _project(self, db, config, rates, changed=None):
-        today = datetime.fromtimestamp(self.clock(), PARIS).date()
-        first = today.replace(day=1)
-        if (changed is not None and not any(first <= day <= today for day in changed)
+        now = int(self.clock()) // 300 * 300
+        today = datetime.fromtimestamp(now, PARIS).date()
+        start_day = config.get("cycle_day", 1)
+        first, _ = billing_cycle(today, start_day)
+        previous, _ = billing_cycle(first - ONE, start_day)
+        if (changed is not None and not any(previous <= day <= today for day in changed)
                 and get(db, "projection", {}).get("day") == str(today)):
-            return
-        summaries = db.execute("SELECT day,summary FROM days WHERE site=? AND day BETWEEN ? AND ?",
-                               (config["site"], str(first), str(today)))
-        put(db, "projection", month_projection(today, rates, ((k, unpack(v)) for k, v in summaries)))
+            return False
+        site = config["site"]
+        summaries = daily_summaries(db, site, previous, today)
+        graphs = {}
+
+        def graph(day):
+            if day not in graphs:
+                graphs[day] = stored_graph(db, site, day)
+            return graphs[day]
+
+        put(db, "projection", month_projection(today, rates, summaries, start_day=start_day,
+                                               now=now, graph=graph))
+        return True
 
     def projection(self):
         with self.connection() as db:
             current = get(db, "projection")
+            config = get(db, "config", {})
         today = datetime.fromtimestamp(self.clock(), PARIS).date()
-        return current if current and current["day"] == str(today) else empty_projection(today)
+        return current if current and current["day"] == str(today) else empty_projection(
+            today, config.get("cycle_day", 1))
+
+    def period_comparison(self, period, anchor):
+        """Calculate week/year comparison on explicit request, without Recorder."""
+        now = int(self.clock()) // 300 * 300
+        today = datetime.fromtimestamp(now, PARIS).date()
+        if period == "Semaine":
+            first = anchor - timedelta(days=anchor.weekday())
+            last = first + timedelta(days=6)
+            previous = first - timedelta(days=7)
+        elif period == "Année":
+            first, last = date(anchor.year, 1, 1), date(anchor.year, 12, 31)
+            previous = date(anchor.year-1, 1, 1)
+        else:
+            raise ValueError("range")
+        if anchor > today or previous < history_start(today):
+            return None
+        through = min(today, last)
+        with self.connection() as db:
+            config = get(db, "config")
+            if not config:
+                return None
+            site = config["site"]
+            summaries = daily_summaries(db, site, previous, through)
+
+            def graph(day):
+                return stored_graph(db, site, day)
+
+            if last >= today:
+                cutoff = covered_through(today, summaries.get(today), now)
+                return (same_stage(first - ONE, first, previous, today, cutoff, summaries, graph)
+                        if cutoff else None)
+            this_cost = priced_window(first, last, summaries, graph)
+            previous_cost = priced_window(previous, first - ONE, summaries, graph)
+            return difference(this_cost, previous_cost, previous, first - ONE)
 
     def context(self):
         with self.connection() as db:
@@ -269,8 +329,9 @@ class Ledger:
             if refreshed:
                 job["refreshed"] = str(refreshed)
                 put(db, "local", job)
-            self._project(db, config, rates, batches)
+            projected = self._project(db, config, rates, batches)
             touch(db)
+            return projected
 
     def remote_state(self, remote, binding=None):
         with self.connection(True) as db:
@@ -296,8 +357,9 @@ class Ledger:
                 return result
             site = config["site"]
             snapshot = get(db, "projection", {})
-            result["estimate"] = (snapshot if snapshot.get("day") == str(today)
-                                  else empty_projection(today))["estimate"]
+            if snapshot.get("day") != str(today) or "overview" not in snapshot:
+                snapshot = empty_projection(today, config.get("cycle_day", 1))
+            result.update(estimate=snapshot["estimate"], overview=snapshot["overview"])
             records = db.execute("SELECT day,summary,devices FROM days WHERE site=? AND day BETWEEN ? AND ? ORDER BY day",
                                  (site, str(first), str(last))).fetchall()
             detail = cached(db, site, first) if first == last else None

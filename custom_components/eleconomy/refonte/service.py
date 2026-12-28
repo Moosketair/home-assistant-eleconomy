@@ -78,6 +78,10 @@ class Service:
             return report
         if action == "settings":
             return dict(catalog=await self.ports.catalog(), **await asyncio.to_thread(self.ledger.context))
+        if action == "comparison":
+            anchor = civil(data.get("anchor"))
+            comparison = await asyncio.to_thread(self.ledger.period_comparison, data.get("period"), anchor)
+            return {"comparison": comparison}
         auth_lock = self.remote_lock if action in ("connect", "disconnect") else nullcontext()
         async with auth_lock, self.change:
             if self.closed:
@@ -141,9 +145,9 @@ class Service:
         points, issues = values.pop(config["energy"])
         async with self.change:
             if not self.closed:
-                await asyncio.to_thread(self.ledger.ingest, config["site"], "local",
-                                        {day: (points, issues, values)}, checkpoint, refreshed=refreshed)
-                if day >= today().replace(day=1):
+                projected = await asyncio.to_thread(self.ledger.ingest, config["site"], "local",
+                                                    {day: (points, issues, values)}, checkpoint, refreshed=refreshed)
+                if projected:
                     self.notify()
 
     async def local_loop(self):

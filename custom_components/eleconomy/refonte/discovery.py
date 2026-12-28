@@ -95,10 +95,10 @@ def discover(states, preferences, identity):
 def validated(form, catalog, current):
     if not isinstance(form, dict) or form.get("confirmed") is not True:
         raise ValueError("confirmation")
-    energy = next((e for e in catalog["energy"] if e["id"] == form.get("energy")), None)
-    power = form.get("power")
-    if not energy or (power and power not in {p["id"] for p in catalog["power"]}):
-        raise ValueError("meter")
+    previous_day = (current or {}).get("cycle_day", 1)
+    cycle_day = form.get("cycle_day", previous_day)
+    if type(cycle_day) is not int or not 1 <= cycle_day <= 31:
+        raise ValueError("cycle_day")
     if not isinstance(form.get("contracts"), list) or not 1 <= len(form["contracts"]) <= 64:
         raise ValueError("contracts")
     rates = []
@@ -106,12 +106,24 @@ def validated(form, catalog, current):
         Contract.parse(raw)
         rates.append({k: raw[k] for k in ("effective", "hp", "hc", "monthly", "confirmed", "mode", "slots")
                       if k in raw and not (k == "hc" and raw["mode"] == "base")})
+    rates.sort(key=lambda rate: rate["effective"])
+    power = form.get("power") or ""
+    # A billing-day edit must not adopt a transient device catalog or restart
+    # local history, even if a configured sensor is momentarily unavailable.
+    if (current and cycle_day != previous_day and form.get("switch_confirmed") is not True
+            and form.get("energy") == current["energy"]
+            and power == current["power"]
+            and list(map(Contract.parse, rates)) == list(map(Contract.parse, current["contracts"]))):
+        return dict(current, cycle_day=cycle_day)
+    energy = next((e for e in catalog["energy"] if e["id"] == form.get("energy")), None)
+    if not energy or (power and power not in {p["id"] for p in catalog["power"]}):
+        raise ValueError("meter")
     site = energy["identity"]
     if current and current["site"] != site and not form.get("switch_confirmed") is True:
         raise ValueError("switch")
-    return dict(energy=energy["id"], unit=energy["unit"], name=energy["name"], site=site, power=power or "",
+    return dict(energy=energy["id"], unit=energy["unit"], name=energy["name"], site=site, power=power,
                 devices=[d for d in catalog["devices"] if d["id"] != energy["id"]],
-                contracts=sorted(rates, key=lambda x: x["effective"]))
+                contracts=rates, cycle_day=cycle_day)
 
 
 async def catalog_from_ha(hass):
