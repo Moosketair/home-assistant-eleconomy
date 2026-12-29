@@ -1,21 +1,17 @@
-# Eleconomy 0.2.0b4 · Préversion
+# Eleconomy pour Home Assistant
 
-Eleconomy affiche la consommation et les dépenses d’électricité dans Home Assistant. Cette préversion requiert Home Assistant 2026.11.1 ou ultérieur et le fuseau Europe/Paris.
+Eleconomy suit les dépenses du foyer, les consommations et les relevés Enedis. La **préversion 0.2.0b5** permet de vérifier la mise à jour depuis 0.2.0b4. Elle requiert Home Assistant Core 2026.11.1 ou ultérieur.
 
-## Mettre à jour depuis 0.2.0b3
+## Mettre à jour depuis b4
 
-1. **Gardez l’entrée Eleconomy 0.2.0b3 et son stockage `.storage`**, avec les réglages et l’historique existants. Ne supprimez ni ne recréez l’intégration.
-2. Dans HACS, ouvrez Eleconomy, affichez les préversions et sélectionnez explicitement **0.2.0b4**. Utilisez **Retélécharger** si nécessaire pour choisir la version. Le dépôt personnalisé est [Moosketair/home-assistant-eleconomy](https://github.com/Moosketair/home-assistant-eleconomy), de type **Intégration**.
-3. Redémarrez Home Assistant.
+1. Dans HACS, ouvrez Eleconomy et sélectionnez explicitement **0.2.0b5** dans les préversions.
+2. Téléchargez puis redémarrez Home Assistant.
+3. **Conservez l’entrée Eleconomy et le dossier `.storage`.** La mise à jour reprend les compteurs, les tarifs, le cycle, les identifiants MyElectricalData et l’historique existants.
 
-## Compléter MyElectricalData
+## Relevés Enedis et dépenses
 
-1. Dans **Eleconomy → Paramètres → Historique**, choisissez **Compléter la connexion MyElectricalData**. Prenez le **Client ID** dans les paramètres API du portail MyElectricalData V2 et saisissez-le dans Home Assistant.
-2. Eleconomy réutilise le PRM et le secret enregistrés s’ils sont disponibles et valides. Si MyElectricalData refuse les identifiants, vérifiez le Client ID et saisissez le secret actuel dans **Secret client de remplacement**. Saisissez les identifiants sur votre page Home Assistant.
-3. Si le consentement Enedis doit être renouvelé, renouvelez-le sur le portail, puis choisissez **Reprendre après consentement** dans Eleconomy. Les identifiants enregistrés sont réutilisés.
+- Dans **Eleconomy → Paramètres → Historique**, cliquez sur **Récupérer les relevés Enedis maintenant**. Eleconomy utilise la connexion enregistrée pour lire la veille. Si la passerelle reporte la demande, le prochain essai possible s’affiche. Les états de renouvellement du consentement conservent leur action de reprise.
+- L’accueil affiche quatre cartes fixes en euros, dont **Dépenses de l’année**. Les flèches utilisent les périodes ou les jours comparables disponibles. Les détails indiquent l’étendue de la comparaison ou la raison de son absence.
+- Dans les entités Eleconomy, **Dépenses du mois en cours** suit le cycle de facturation et **Dépenses de l’année en cours** suit l’année civile en Europe/Paris. Ces montants connus incluent l’abonnement.
 
-Le compte MyElectricalData réel reste à vérifier par l’utilisateur. Le statut de la lecture et le prochain créneau figurent dans **Historique**.
-
-## Lecture de la veille
-
-La veille est prioritaire au créneau du compteur, entre 6 h et 8 h 30 en heure de Paris. Si elle reste partielle ou indisponible le matin, l’essai reprend à midi ou à l’heure annoncée par la passerelle. L’historique ancien reprend ensuite avec son curseur et sa cadence.
+La mise à jour et la lecture Enedis ont été testées sur un banc séparé avec une passerelle simulée. La réception des relevés dépend de votre connexion MyElectricalData et des délais du fournisseur.

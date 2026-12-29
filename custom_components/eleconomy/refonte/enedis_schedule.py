@@ -108,6 +108,30 @@ def plan(job, meter, today, now):
     return dict(result, next=when, reason=reason, state=state), attempt if when <= now else None
 
 
+def manual_plan(job, meter, today, now):
+    """Spend the same recent attempt budget, with an optional early first read."""
+    state, _ = plan(job, meter, today, now)
+    if not state.get("enabled"):
+        return state, None, "not_connected", None
+    if state["state"] in BLOCKED:
+        return state, None, "identity" if state["state"] == "reauth" else state["state"], None
+    if state.get("coverage") == "complete":
+        return state, None, "already_complete", None
+
+    phase = state["recent_phase"]
+    retry = state.get("retry_at", 0) if phase == "retry" else 0
+    if phase == "done":
+        retry = morning_at(meter, today + ONE)
+    hold = state.get("not_before", 0)
+    if hold > now:
+        reason = state.get("hold_reason", "limited")
+        return state, None, reason, max(hold, retry)
+    if phase == "done" or retry > now:
+        return state, None, "wait", retry
+    kind = "retry" if phase == "retry" else "morning"
+    return state, Attempt(kind, today - ONE, today), None, None
+
+
 def start_attempt(job, attempt, meter, today, now):
     """Reserve timing before I/O, so a process restart can't repeat a slot."""
     result = dict(job)

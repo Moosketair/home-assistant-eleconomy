@@ -9,9 +9,9 @@ import time
 import zlib
 
 from .merge import checked, gaps, merge
-from .projection import (EMPTY_DEVICE, add_device, billing_cycle, correct_device, covered_through,
-                         device_day, difference, empty_projection, month_projection,
-                         priced_window, same_stage)
+from .projection import (EMPTY_DEVICE, add_device, billing_cycle, complete, correct_device,
+                         covered_through, device_day, difference, month_projection,
+                         priced_window, projection_for_day, same_stage, year_card)
 from .tariff import Contract, ONE, PARIS, active, bounds, civil, price_day
 
 
@@ -55,6 +55,11 @@ def daily_summaries(db, site, first, last):
     return {civil(key): unpack(data) for key, data in rows}
 
 
+def day_spending_fields(summary):
+    cost = summary["cost"] if summary["seconds"] > summary.get("unpriced", 0) else None
+    return cost, summary["subscription"], complete(summary)
+
+
 def stored_graph(db, site, day):
     row = db.execute("SELECT detail FROM days WHERE site=? AND day=?", (site, str(day))).fetchone()
     return unpack(row[0])["graph"] if row else ()
@@ -85,6 +90,12 @@ def publish(db, site, day, detail, rates):
     devices = detail.pop("devices")
     db.execute("INSERT OR REPLACE INTO days VALUES (?,?,?,?,?)",
                (site, str(day), pack(totals), pack(detail), pack(devices)))
+    cost, fee, finished = day_spending_fields(totals)
+    if cost is None and fee is None:
+        db.execute("DELETE FROM day_spending WHERE site=? AND day=?", (site, str(day)))
+    else:
+        db.execute("INSERT OR REPLACE INTO day_spending VALUES (?,?,?,?,?)",
+                   (site, str(day), cost, fee, finished))
 
 
 def status(db, config):
@@ -125,11 +136,26 @@ class Ledger:
                     site TEXT, day TEXT, summary BLOB NOT NULL, detail BLOB NOT NULL,
                     devices BLOB NOT NULL, PRIMARY KEY(site,day)
                 ) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS day_spending(
+                    site TEXT NOT NULL, day TEXT NOT NULL, cost INTEGER,
+                    subscription INTEGER, complete INTEGER NOT NULL,
+                    PRIMARY KEY(site,day)
+                ) WITHOUT ROWID;
             """)
         db.close()
         # Refresh the cached projections without rewriting existing readings or settings.
         with self.connection(True) as db:
             if config := get(db, "config"):
+                # Backfill both compared years from b4 summaries. The bounded rebuild
+                # also reconciles writes made by an older version after rollback.
+                site = config["site"]
+                today = datetime.fromtimestamp(self.clock(), PARIS).date()
+                summaries = daily_summaries(db, site, history_start(today), date(today.year, 12, 31))
+                db.execute("DELETE FROM day_spending WHERE site=?", (site,))
+                for day, summary in summaries.items():
+                    cost, fee, finished = day_spending_fields(summary)
+                    if cost is not None or fee is not None:
+                        db.execute("INSERT INTO day_spending VALUES (?,?,?,?,?)", (site, str(day), cost, fee, finished))
                 self._project(db, config, contracts(config))
 
     def _project(self, db, config, rates, changed=None):
@@ -138,29 +164,45 @@ class Ledger:
         start_day = config.get("cycle_day", 1)
         first, _ = billing_cycle(today, start_day)
         previous, _ = billing_cycle(first - ONE, start_day)
-        if (changed is not None and not any(previous <= day <= today for day in changed)
-                and get(db, "projection", {}).get("day") == str(today)):
+        year_first = date(today.year, 1, 1)
+        current = get(db, "projection", {})
+        year = current.get("overview", {}).get("year")
+        refresh = changed is None or current.get("day") != str(today) or year is None
+        cycle_changed = refresh or any(previous <= day <= today for day in changed)
+        year_changed = refresh or any(
+            year_first <= day <= today or
+            (day.year == today.year - 1 and (day.month, day.day) < (today.month, today.day))
+            for day in changed)
+        if not (cycle_changed or year_changed):
             return False
         site = config["site"]
-        summaries = daily_summaries(db, site, previous, today)
-        graphs = {}
+        if cycle_changed:
+            summaries = daily_summaries(db, site, previous, today)
+            graphs = {}
 
-        def graph(day):
-            if day not in graphs:
-                graphs[day] = stored_graph(db, site, day)
-            return graphs[day]
+            def graph(day):
+                if day not in graphs:
+                    graphs[day] = stored_graph(db, site, day)
+                return graphs[day]
 
-        put(db, "projection", month_projection(today, rates, summaries, start_day=start_day,
-                                               now=now, graph=graph))
+            current = month_projection(today, rates, summaries, start_day=start_day, now=now, graph=graph)
+        if year_changed:
+            # One compact row per day. No usage series or compressed summary is needed here.
+            rows = db.execute("SELECT day,cost,subscription,complete FROM day_spending "
+                              "WHERE site=? AND day BETWEEN ? AND ?", (site, str(history_start(today)), str(today)))
+            summary = {date.fromisoformat(day): (cost, fee, finished) for day, cost, fee, finished in rows}
+            year = year_card(today, summary, today_incomplete=current["overview"]["day"]["incomplete"])
+        current["overview"]["year"] = year
+        current["spending_year"] = year["amount"]
+        put(db, "projection", current)
         return True
 
     def projection(self):
         with self.connection() as db:
-            current = get(db, "projection")
+            current = get(db, "projection", {})
             config = get(db, "config", {})
         today = datetime.fromtimestamp(self.clock(), PARIS).date()
-        return current if current and current["day"] == str(today) else empty_projection(
-            today, config.get("cycle_day", 1))
+        return projection_for_day(current, today, config.get("cycle_day", 1))
 
     def period_comparison(self, period, anchor):
         """Calculate week/year comparison on explicit request, without Recorder."""
@@ -365,9 +407,7 @@ class Ledger:
             if config is None:
                 return result
             site = config["site"]
-            snapshot = get(db, "projection", {})
-            if snapshot.get("day") != str(today) or "overview" not in snapshot:
-                snapshot = empty_projection(today, config.get("cycle_day", 1))
+            snapshot = projection_for_day(get(db, "projection", {}), today, config.get("cycle_day", 1))
             result.update(estimate=snapshot["estimate"], overview=snapshot["overview"])
             records = db.execute("SELECT day,summary,devices FROM days WHERE site=? AND day BETWEEN ? AND ? ORDER BY day",
                                  (site, str(first), str(last))).fetchall()

@@ -1,4 +1,4 @@
-"""One shared cached snapshot for the three Eleconomy sensors."""
+"""One shared cached snapshot for the Eleconomy sensors."""
 
 from datetime import timedelta
 from decimal import Decimal
@@ -33,11 +33,11 @@ async def async_setup_entry(hass, entry, async_add_entities):
 
     service.on_projection = schedule
     async_add_entities(Projection(coordinator, entry.entry_id, key) for key in
-                       ("energy_today", "spending_today", "month_estimate"))
+                       ("energy_today", "spending_today", "month_estimate", "spending_cycle", "spending_year"))
 
 
 class Projection(CoordinatorEntity, SensorEntity):
-    """Daily amounts are revisable snapshots, never a meter input for Energy."""
+    """Amounts are revisable snapshots, never a meter input for Energy."""
 
     _attr_has_entity_name = True
 
@@ -64,6 +64,8 @@ class Projection(CoordinatorEntity, SensorEntity):
                 value = data["energy"]
             case "spending_today":
                 value = data["spending"]
-            case _:
+            case "month_estimate":
                 value = data["estimate"]["amount"]
+            case _:
+                value = data[self._attr_translation_key]
         return None if value is None else Decimal(value) / UNIT

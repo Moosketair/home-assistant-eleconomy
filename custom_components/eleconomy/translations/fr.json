@@ -3,7 +3,9 @@
     "sensor": {
       "energy_today": {"name": "Eleconomy consommation du jour"},
       "spending_today": {"name": "Eleconomy dépenses du jour"},
-      "month_estimate": {"name": "Eleconomy dépenses estimées à la clôture du cycle"}
+      "month_estimate": {"name": "Eleconomy dépenses estimées à la clôture du cycle"},
+      "spending_cycle": {"name": "Eleconomy dépenses du mois en cours"},
+      "spending_year": {"name": "Eleconomy dépenses de l’année en cours"}
     }
   },
   "config": {

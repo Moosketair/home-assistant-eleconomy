@@ -9,5 +9,5 @@
   "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/Moosketair/home-assistant-eleconomy/issues",
-  "version": "0.2.0b4"
+  "version": "0.2.0b5"
 }

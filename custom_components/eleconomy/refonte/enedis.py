@@ -119,8 +119,13 @@ async def sync(ledger, job, site, account, session, today, now):
         if updated != job:
             await asyncio.to_thread(ledger.remote_state, updated, account.binding)
         return False
+    _, batches, _ = await read_attempt(ledger, updated, attempt, site, account, session, today, now)
+    return batches
 
-    started = start_attempt(updated, attempt, account.meter, today, now)
+
+async def read_attempt(ledger, job, attempt, site, account, session, today, now):
+    """Shared claim and commit for scheduled and user-requested reads."""
+    started = start_attempt(job, attempt, account.meter, today, now)
     await asyncio.to_thread(ledger.remote_state, started, account.binding)
     batches, code, wait = None, None, None
     try:
@@ -134,4 +139,4 @@ async def sync(ledger, job, site, account, session, today, now):
         await asyncio.to_thread(ledger.ingest, site, "enedis", batches, None, final, account.binding)
     else:
         await asyncio.to_thread(ledger.remote_state, final, account.binding)
-    return bool(batches)
+    return final, bool(batches), code

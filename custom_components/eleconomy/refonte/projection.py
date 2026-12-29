@@ -78,9 +78,29 @@ def card(first, last, cost=None, subscription=None, incomplete=False):
 
 def empty_projection(today, start_day=1):
     first, last = billing_cycle(today, start_day)
-    return dict(day=str(today), energy=None, spending=None,
+    year = card(today.replace(month=1, day=1), today)
+    year["comparison_status"] = "insufficient_current"
+    return dict(day=str(today), energy=None, spending=None, spending_cycle=None, spending_year=None,
                 estimate=dict(month=today.strftime("%Y-%m"), amount=None, days=0),
-                overview=dict(day=card(today, today), cycle=card(first, last), estimate=card(first, last)))
+                overview=dict(day=card(today, today), cycle=card(first, last), estimate=card(first, last), year=year))
+
+
+def projection_for_day(snapshot, today, start_day):
+    if snapshot.get("day") == str(today) and "overview" in snapshot:
+        return snapshot
+    current = empty_projection(today, start_day)
+    # Keep known amounts for the same period pending the first write of the day.
+    if snapshot.get("day", str(today)) < str(today) and "overview" in snapshot:
+        previous_cycle = snapshot["overview"]["cycle"]
+        if previous_cycle["first"] == current["overview"]["cycle"]["first"]:
+            current["spending_cycle"] = previous_cycle["amount"]
+            current["overview"]["cycle"] = dict(previous_cycle, comparison=None, incomplete=True)
+        if snapshot["day"][:4] == current["day"][:4]:
+            current["spending_year"] = snapshot.get("spending_year")
+            if previous_year := snapshot["overview"].get("year"):
+                current["overview"]["year"] = dict(previous_year, last=str(today), incomplete=True,
+                                                    comparison=None, comparison_status="insufficient_current")
+    return current
 
 
 def known_card(first, through, last, summaries, now):
@@ -103,6 +123,46 @@ def known_card(first, through, last, summaries, now):
 def complete(row):
     return bool(row and row["seconds"] == row["duration"] and row["unpriced"] == 0
                 and row["subscription"] is not None)
+
+
+def year_card(today, summaries, *, today_incomplete):
+    """Use stored daily amounts, aligning finished days by Paris month and day."""
+    first = today.replace(month=1, day=1)
+    elapsed = (today - first).days
+    current = {day: row for day, row in summaries.items() if first <= day <= today}
+    costs = [cost for cost, _, _ in current.values() if cost is not None]
+    fees = [fee for _, fee, _ in current.values() if fee is not None]
+    complete_days = sum(full for day, (_, _, full) in current.items() if day < today)
+    result = card(first, today, sum(costs) if costs else None, sum(fees) if fees else None,
+                  today_incomplete or complete_days < elapsed)
+
+    pairs = []
+    current_count = reference_count = aligned = 0
+    for day in days_between(first, today - ONE):
+        # A leap day has no same-date pair when the other year lacks that date.
+        if (day.month, day.day) == (2, 29):
+            continue
+        previous = day.replace(year=day.year - 1)
+        aligned += 1
+        now_cost, now_fee, now_full = current.get(day, (None, None, False))
+        old_cost, old_fee, old_full = summaries.get(previous, (None, None, False))
+        current_count += now_full
+        reference_count += old_full
+        if now_full and old_full:
+            pairs.append((previous, now_cost + now_fee - old_cost - old_fee))
+
+    enough = max(2, aligned // 2 + 1)
+    if current_count < enough:
+        result["comparison_status"] = "insufficient_current"
+    elif reference_count < enough:
+        result["comparison_status"] = "insufficient_reference"
+    elif len(pairs) < enough:
+        result["comparison_status"] = "insufficient_common"
+    else:
+        comparison = difference(sum(delta for _, delta in pairs), 0, pairs[0][0], pairs[-1][0])
+        comparison["comparable_days"] = len(pairs)
+        result["comparison"] = comparison
+    return result
 
 
 def covered_through(day, row, now):
@@ -177,6 +237,44 @@ def same_stage(previous_last, first, previous, last, cutoff, summaries, graph):
     return difference(this_cost, other_cost, previous, target, at)
 
 
+def usable_comparison_sample(covered, elapsed):
+    return covered >= 2 and covered * 2 > elapsed
+
+
+def compare_cycle(first, today, previous, previous_last, cutoff, summaries, graph):
+    if cutoff is not None:
+        aligned = same_stage(previous_last, first, previous, today, cutoff, summaries, graph)
+        if aligned is not None:
+            return aligned, None
+    # When a gap prevents the continuous comparison, pair whole days at the
+    # same position in both cycles. Dropping a day always drops it on both sides.
+    elapsed = (today - first).days
+    until = min(previous_last, previous + timedelta(days=elapsed - 1))
+    current_count = reference_count = count = current_cost = reference_cost = 0
+    first_match = last_match = None
+    for then in days_between(previous, until):
+        current = summaries.get(first + (then - previous))
+        reference = summaries.get(then)
+        current_ok, reference_ok = complete(current), complete(reference)
+        current_count += current_ok
+        reference_count += reference_ok
+        if current_ok and reference_ok:
+            first_match = first_match or then
+            last_match = then
+            count += 1
+            current_cost += current["cost"] + current["subscription"]
+            reference_cost += reference["cost"] + reference["subscription"]
+    if usable_comparison_sample(count, elapsed):
+        comparison = difference(current_cost, reference_cost, first_match, last_match)
+        comparison["comparable_days"] = count
+        return comparison, None
+    if not usable_comparison_sample(reference_count, elapsed):
+        return None, "insufficient_reference"
+    if not usable_comparison_sample(current_count, elapsed):
+        return None, "insufficient_current"
+    return None, "insufficient_common"
+
+
 def month_projection(today, rates, summaries, *, start_day, now, graph):
     """Project the current cycle at write time using only stored measurements."""
     first, last = billing_cycle(today, start_day)
@@ -185,17 +283,23 @@ def month_projection(today, rates, summaries, *, start_day, now, graph):
     overview = current["overview"]
     overview["day"] = known_card(today, today, today, summaries, now)
     overview["cycle"] = known_card(first, today, last, summaries, now)
+    current["spending_cycle"] = overview["cycle"]["amount"]
     row = summaries.get(today)
     if row and row["seconds"]:
         current["energy"] = row["energy"]
         if row["subscription"] is not None and not row["unpriced"]:
             current["spending"] = row["cost"] + row["subscription"]
-    if cutoff := covered_through(today, row, now):
+    cutoff = covered_through(today, row, now)
+    if cutoff is not None:
         yesterday = today - ONE
         overview["day"]["comparison"] = same_stage(
             yesterday, today, yesterday, today, cutoff, summaries, graph)
-        overview["cycle"]["comparison"] = same_stage(
-            before_last, first, before_first, today, cutoff, summaries, graph)
+    if overview["day"]["comparison"] is None:
+        overview["day"]["comparison_status"] = "insufficient_reference" if cutoff else "insufficient_current"
+    comparison, reason = compare_cycle(first, today, before_first, before_last, cutoff, summaries, graph)
+    overview["cycle"]["comparison"] = comparison
+    if reason:
+        overview["cycle"]["comparison_status"] = reason
     measured = [summaries[day]["cost"] for day in days_between(first, today - ONE)
                 if complete(summaries.get(day))]
     estimate = current["estimate"]
@@ -215,7 +319,11 @@ def month_projection(today, rates, summaries, *, start_day, now, graph):
     cost = max(forecast, overview["cycle"]["cost"] or 0)
     overview["estimate"] = card(first, last, cost, fees)
     estimate["amount"] = overview["estimate"]["amount"]
-    if len(measured) == (today-first).days:
-        previous = priced_window(before_first, before_last, summaries, graph)
-        overview["estimate"]["comparison"] = difference(estimate["amount"], previous, before_first, before_last)
+    if not usable_comparison_sample(len(measured), (today-first).days):
+        overview["estimate"]["comparison_status"] = "insufficient_current"
+        return current
+    previous = priced_window(before_first, before_last, summaries, graph)
+    overview["estimate"]["comparison"] = difference(estimate["amount"], previous, before_first, before_last)
+    if previous is None:
+        overview["estimate"]["comparison_status"] = "insufficient_reference"
     return current

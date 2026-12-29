@@ -7,8 +7,8 @@ import time
 
 from ..engine.gateways import GatewayError
 from .discovery import validated
-from .enedis import sync
-from .enedis_schedule import new_job, restart_after_consent
+from .enedis import read_attempt, sync
+from .enedis_schedule import BLOCKED, manual_plan, new_job, restart_after_consent
 from .file_import import prepare
 from .ledger import dates, history_start
 from .med_auth import Account, Session, configured_account
@@ -17,6 +17,18 @@ from .tariff import ONE, PARIS, civil
 
 def today():
     return datetime.now(PARIS).date()
+
+
+def paused_for_client(job):
+    # Preserve a b3 provider deferral before replacing its state.
+    prior = job.get("next", 0)
+    return dict(job, state="client_required", reason="client_required", next=0,
+                history_next=job.get("history_next", prior),
+                not_before=job.get("not_before", prior if job.get("state") == "limited" else 0))
+
+
+def manual_result(remote, outcome, next_at=None):
+    return dict(remote=remote, outcome=outcome, next=next_at)
 
 
 class Service:
@@ -44,7 +56,8 @@ class Service:
         self.wake.set()
         self.remote_wake.set()
         await asyncio.gather(*self.tasks, return_exceptions=True)
-        self.med.clear()
+        async with self.remote_lock:
+            self.med.clear()
 
     def forget_preview(self):
         self.pending = None
@@ -107,6 +120,39 @@ class Service:
                 self.remote_wake.set()
         return {"ok": True}
 
+    async def enedis_now(self):
+        if self.remote_lock.locked():
+            return manual_result((await asyncio.to_thread(self.ledger.context))["remote"], "reading")
+        async with self.remote_lock:
+            context = await asyncio.to_thread(self.ledger.context)
+            job, config = context["remote"], context["config"]
+            if self.closed or not job.get("enabled") or not config:
+                return manual_result(job, "not_connected")
+            state = job.get("state")
+            if state in BLOCKED and state != "reauth":
+                return manual_result(job, state)
+            account = await self.ports.load()
+            if not account or not account.client_id:
+                job = paused_for_client(job)
+                await asyncio.to_thread(self.ledger.remote_state, job)
+                return manual_result(job, "client_required")
+            day, now = today(), int(time.time())
+            current, attempt, reason, next_at = manual_plan(job, account.meter, day, now)
+            if attempt is None:
+                return manual_result(current, reason, next_at)
+            final, updated, code = await read_attempt(
+                self.ledger, current, attempt, config["site"], account, self.med, day, now)
+            if updated:
+                self.notify()
+            outcome = code or {"complete": "complete", "partial": "partial", "empty": "unavailable"}[
+                final.get("coverage", "empty")]
+            if final.get("coverage") == "complete" and code == "partial":
+                outcome = "complete"
+            _, _, _, next_at = manual_plan(final, account.meter, today(), int(time.time()))
+            if outcome == "limited":
+                next_at = next_at or final.get("not_before")
+            return manual_result(final, outcome, next_at)
+
     async def request(self, data, *, user_id=None):
         if self.closed or not isinstance(data, dict):
             raise ValueError("unavailable")
@@ -129,6 +175,8 @@ class Service:
                         secret_saved=bool(creds and creds.client_secret))
         if action == "connect":
             return await self.connect(data, now)
+        if action == "enedis_now":
+            return await self.enedis_now()
         if action == "comparison":
             anchor = civil(data.get("anchor"))
             comparison = await asyncio.to_thread(self.ledger.period_comparison, data.get("period"), anchor)
@@ -239,12 +287,7 @@ class Service:
                 return
             account = await self.ports.load()
             if not account or not account.client_id:
-                # Preserve a b3 provider deferral before replacing its state.
-                prior = job.get("next", 0)
-                paused = dict(job, state="client_required", reason="client_required", next=0,
-                              history_next=job.get("history_next", prior),
-                              not_before=job.get("not_before", prior if state == "limited" else 0))
-                await asyncio.to_thread(self.ledger.remote_state, paused)
+                await asyncio.to_thread(self.ledger.remote_state, paused_for_client(job))
             elif state not in ("identity", "enedis_consent", "forbidden"):
                 if await sync(self.ledger, job, config["site"], account, self.med, today(), int(time.time())):
                     self.notify()
