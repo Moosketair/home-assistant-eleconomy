@@ -206,6 +206,15 @@ class Ledger:
             if binding and get(db, "binding:" + site, binding) != binding:
                 raise ValueError("meter_mismatch")
 
+    def med_validation_hold(self):
+        with self.connection() as db:
+            return get(db, "med_validation_hold", {})
+
+    def set_med_validation_hold(self, until, reason):
+        # A manual OAuth/ownership check must not change the active import.
+        with self.connection(True) as db:
+            put(db, "med_validation_hold", dict(until=until, reason=reason))
+
     def configure(self, config, today):
         """Keep old meters isolated. Reprice existing rows without acquiring them."""
         rates = contracts(config)

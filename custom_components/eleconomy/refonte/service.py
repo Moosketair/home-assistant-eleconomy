@@ -3,14 +3,15 @@
 import asyncio
 from contextlib import nullcontext
 from datetime import datetime
-from hashlib import sha256
 import time
 
-from ..engine.gateways import Credentials
+from ..engine.gateways import GatewayError
 from .discovery import validated
-from .enedis import consent, sync
+from .enedis import sync
+from .enedis_schedule import new_job, restart_after_consent
 from .file_import import prepare
 from .ledger import dates, history_start
+from .med_auth import Account, Session, configured_account
 from .tariff import ONE, PARIS, civil
 
 
@@ -30,6 +31,7 @@ class Service:
         self.pending = None
         self.expiry = None
         self.on_projection = None
+        self.med = Session(ports.transport)
 
     async def start(self, spawn):
         await asyncio.to_thread(self.ledger.initialize)
@@ -42,6 +44,7 @@ class Service:
         self.wake.set()
         self.remote_wake.set()
         await asyncio.gather(*self.tasks, return_exceptions=True)
+        self.med.clear()
 
     def forget_preview(self):
         self.pending = None
@@ -59,8 +62,50 @@ class Service:
         await asyncio.to_thread(self.ledger.check_binding, preview.site, preview.binding)
         if remote.get("enabled"):
             creds = await self.ports.load()
-            if creds and sha256(creds.meter.encode("ascii")).hexdigest() != preview.binding:
+            if creds and creds.binding != preview.binding:
                 raise ValueError("meter_mismatch")
+
+    async def connect(self, data, day):
+        async with self.remote_lock:
+            context = await asyncio.to_thread(self.ledger.context)
+            if self.closed or not context["config"]:
+                raise ValueError("config")
+            site = context["config"]["site"]
+            previous = await self.ports.load()
+            candidate = configured_account(data, previous)
+            await asyncio.to_thread(self.ledger.check_binding, site, candidate.binding)
+            start = int(time.time())
+            hold = await asyncio.to_thread(self.ledger.med_validation_hold)
+            if hold.get("until", 0) > start:
+                raise GatewayError(hold["reason"], hold["until"] - start)
+            # Validate changes in a separate session. A rejected secret or an
+            # unrelated account cannot evict the stored credentials or token.
+            if candidate != previous or context["remote"].get("state") == "identity":
+                trial = Session(self.ports.transport)
+                try:
+                    await trial.verify_meter(candidate)
+                except GatewayError as error:
+                    if error.code == "limited" or error.retry_after:
+                        wait = error.retry_after or 300
+                        await asyncio.to_thread(self.ledger.set_med_validation_hold, int(time.time()) + wait, error.code)
+                        raise GatewayError(error.code, wait) from None
+                    raise
+            else:
+                trial = self.med
+
+            async with self.change:
+                live = await asyncio.to_thread(self.ledger.context)
+                if self.closed or not live["config"] or live["config"]["site"] != site:
+                    raise ValueError("meter_changed")
+                await asyncio.to_thread(self.ledger.check_binding, site, candidate.binding)
+                job = live["remote"] or new_job(day)
+                job = restart_after_consent(job, candidate.meter, day, int(time.time()))
+                if candidate != previous:
+                    await self.ports.save(candidate)
+                await asyncio.to_thread(self.ledger.remote_state, job, candidate.binding)
+                self.med = trial
+                self.remote_wake.set()
+        return {"ok": True}
 
     async def request(self, data, *, user_id=None):
         if self.closed or not isinstance(data, dict):
@@ -78,11 +123,17 @@ class Service:
             return report
         if action == "settings":
             return dict(catalog=await self.ports.catalog(), **await asyncio.to_thread(self.ledger.context))
+        if action == "gateway_settings":
+            creds = await self.ports.load()
+            return dict(meter_saved=bool(creds), client_saved=bool(creds and creds.client_id),
+                        secret_saved=bool(creds and creds.client_secret))
+        if action == "connect":
+            return await self.connect(data, now)
         if action == "comparison":
             anchor = civil(data.get("anchor"))
             comparison = await asyncio.to_thread(self.ledger.period_comparison, data.get("period"), anchor)
             return {"comparison": comparison}
-        auth_lock = self.remote_lock if action in ("connect", "disconnect") else nullcontext()
+        auth_lock = self.remote_lock if action == "disconnect" else nullcontext()
         async with auth_lock, self.change:
             if self.closed:
                 raise ValueError("unavailable")
@@ -124,16 +175,10 @@ class Service:
                 self.forget_preview()
                 if action == "file_apply":
                     return info
-            elif action == "connect":
-                creds, binding, job = consent(data, context["remote"], now)
-                # Disable while credentials change. No new request before both stores agree.
-                await asyncio.to_thread(self.ledger.remote_state, dict(job, enabled=False), binding)
-                await self.ports.save(creds)
-                await asyncio.to_thread(self.ledger.remote_state, job)
-                self.remote_wake.set()
             elif action == "disconnect":
                 await asyncio.to_thread(self.ledger.remote_state, dict(context["remote"], enabled=False, state="off"))
                 await self.ports.remove()
+                self.med.clear()
             else:
                 raise ValueError("action")
         return {"ok": True}
@@ -185,25 +230,30 @@ class Service:
             if not self.closed:
                 await pause(self.wake, delay)
 
+    async def remote_once(self):
+        async with self.remote_lock:
+            context = await asyncio.to_thread(self.ledger.context)
+            job, config = context["remote"], context["config"]
+            state = job.get("state")
+            if self.closed or not job.get("enabled") or not config or state == "client_required":
+                return
+            account = await self.ports.load()
+            if not account or not account.client_id:
+                # Preserve a b3 provider deferral before replacing its state.
+                prior = job.get("next", 0)
+                paused = dict(job, state="client_required", reason="client_required", next=0,
+                              history_next=job.get("history_next", prior),
+                              not_before=job.get("not_before", prior if state == "limited" else 0))
+                await asyncio.to_thread(self.ledger.remote_state, paused)
+            elif state not in ("identity", "enedis_consent", "forbidden"):
+                if await sync(self.ledger, job, config["site"], account, self.med, today(), int(time.time())):
+                    self.notify()
+
     async def remote_loop(self):
         while not self.closed:
             self.remote_wake.clear()
             try:
-                async with self.remote_lock:
-                    context = await asyncio.to_thread(self.ledger.context)
-                    job = context["remote"]
-                    if job.get("enabled") and job["state"] not in ("reauth", "forbidden"):
-                        now = int(time.time())
-                        if now >= job["next"]:
-                            creds = await self.ports.load()
-                            if creds is None:
-                                await asyncio.to_thread(self.ledger.fault, "remote", "reauth")
-                            else:
-                                await sync(self.ledger, job, context["config"]["site"], creds,
-                                           self.ports.transport, today(), now)
-                                self.notify()
-                        elif job["state"] == "reading":
-                            await asyncio.to_thread(self.ledger.fault, "remote", "interrupted")
+                await self.remote_once()
             except Exception:
                 await asyncio.to_thread(self.ledger.fault, "remote", "error")
             if not self.closed:
@@ -243,12 +293,12 @@ class HomeAssistantPorts:
 
     async def save(self, creds):
         from ..gateway_secrets import store_gateway
-        await store_gateway(self.hass, self.reference, creds.meter, creds.bearer)
+        await store_gateway(self.hass, self.reference, creds.meter, creds.client_secret, client_id=creds.client_id)
 
     async def load(self):
         from ..gateway_secrets import load_gateway
         raw = await load_gateway(self.hass, self.reference)
-        return Credentials(**raw) if raw else None
+        return Account.restore(raw)
 
     async def remove(self):
         from ..gateway_secrets import remove_gateway

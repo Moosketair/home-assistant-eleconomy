@@ -11,8 +11,10 @@ def _store(hass, reference):
     return Store(hass, 1, f"eleconomy.gateway.{reference}", private=True, atomic_writes=True)
 
 
-async def store_gateway(hass, reference, meter, bearer):
-    await _store(hass, reference).async_save({"meter": meter, "bearer": bearer})
+async def store_gateway(hass, reference, meter, bearer, *, client_id=None):
+    data = {"meter": meter, "bearer": bearer} if client_id is None else {
+        "meter": meter, "client_id": client_id, "client_secret": bearer}
+    await _store(hass, reference).async_save(data)
 
 
 async def load_gateway(hass, reference):

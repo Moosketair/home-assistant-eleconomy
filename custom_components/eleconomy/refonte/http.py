@@ -6,6 +6,7 @@ import json
 from aiohttp import web
 from homeassistant.components.http import HomeAssistantView, KEY_HASS_USER
 
+from ..engine.gateways import GatewayError
 from .file_import import FileProblem, MAX_BODY
 
 
@@ -46,11 +47,18 @@ class PanelView(HomeAssistantView):
             return answer(await service.request(data, user_id=request[KEY_HASS_USER].id))
         except FileProblem as exc:
             return answer({"error": "file", "message": str(exc)}, 400)
+        except GatewayError as exc:
+            allowed = {"identity", "enedis_consent", "forbidden", "limited", "temporary", "invalid_payload"}
+            code = exc.code if exc.code in allowed else "unavailable"
+            body = {"error": code}
+            if isinstance(exc.retry_after, int) and exc.retry_after > 0:
+                body["retry_after"] = exc.retry_after
+            return answer(body, 429 if code == "limited" else 503 if code == "temporary" else 400)
         except ValueError as exc:
             code = str(exc)
             allowed = {"meter", "slots", "time", "overlap", "contracts", "price", "date",
                        "meter_mismatch", "disconnect", "switch", "confirmation", "range", "consent", "expired",
-                       "cycle_day"}
+                       "cycle_day", "client_required", "secret_required", "identity", "meter_changed"}
             return answer({"error": code if code in allowed else "invalid"}, 400)
         except Exception:
             return answer({"error": "unavailable"}, 503)

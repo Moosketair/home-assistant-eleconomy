@@ -1,20 +1,24 @@
-"""Consent-based Enedis curves via the existing MyElectricalData V2 wire adapter."""
+"""Read qualified curves through the MyElectricalData V2 public API."""
 
 import asyncio
-from datetime import datetime, timedelta, timezone
 from decimal import Decimal
-from email.utils import parsedate_to_datetime
-from hashlib import sha256
 import json
+import time
 
+from ..engine.curves import parse_v2_curve
 from ..engine.gateways import Credentials, GatewayError, MyElectricalData
+from .enedis_schedule import finish_attempt, plan, start_attempt
 from .ledger import dates
-from .tariff import ONE, UNIT, bounds, civil
+from .med_auth import retry_at, retry_delay
+from .tariff import ONE, UNIT
 
-PAGE = 7
-HORIZON = 365
-IMPORT_WAIT = 12 * 3600
-ROUTINE_WAIT = 24 * 3600
+USER_AGENT = "Eleconomy (github.com/Moosketair/home-assistant-eleconomy)"
+ERRORS = {
+    "RATE_LIMIT_EXCEEDED": "limited", "ENEDIS_RATE_LIMITED": "limited",
+    "ENEDIS_ACCESS_DENIED": "enedis_consent", "ACCESS_DENIED": "forbidden",
+    "ENEDIS_ERROR": "temporary", "ENEDIS_UNAVAILABLE": "temporary",
+    "NO_DATA": "unavailable", "DATE_TOO_OLD": "unavailable", "ADAM-ERR0123": "unavailable",
+}
 
 
 class Https:
@@ -22,64 +26,73 @@ class Https:
         self.hass = hass
 
     async def get_json(self, url, *, headers, params):
+        return await self._request("GET", url, headers=headers, params=params)
+
+    async def post_token(self, url, fields):
+        return await self._request("POST", url, data=fields)
+
+    async def _request(self, method, url, *, headers=None, **options):
         from aiohttp import ClientTimeout
         from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
         client = async_get_clientsession(self.hass, verify_ssl=True)
-        async with client.get(url, headers=headers, params=params, allow_redirects=False,
-                              timeout=ClientTimeout(total=25)) as response:
-            if response.status != 200:
-                retry = response.headers.get("Retry-After", "")
-                try:
-                    wait = int(retry) if retry.isdigit() else int((
-                        parsedate_to_datetime(retry) - datetime.now(timezone.utc)).total_seconds())
-                except (TypeError, ValueError, OverflowError):
-                    wait = 0
-                return response.status, max(0, min(30*86400, wait)), None
-            body = bytearray()
+        headers = {"Accept": "application/json", "User-Agent": USER_AGENT, **(headers or {})}
+        async with client.request(method, url, headers=headers, allow_redirects=False,
+                                  timeout=ClientTimeout(total=25), **options) as response:
+            wait = retry_delay(response.headers.get("Retry-After"), time.time())
+            data = bytearray()
             async for chunk in response.content.iter_chunked(8192):
-                body.extend(chunk)
-                if len(body) > 512*1024:
-                    raise GatewayError("invalid_payload")
+                data.extend(chunk)
+                if len(data) > 512*1024:
+                    if response.status != 200:
+                        return response.status, wait, None
+                    raise GatewayError("invalid_payload", wait)
             try:
-                payload = await asyncio.to_thread(json.loads, body, parse_float=Decimal)
+                payload = await asyncio.to_thread(json.loads, data, parse_float=Decimal)
             except (ValueError, RecursionError):
-                raise GatewayError("invalid_payload") from None
-            return 200, None, payload
+                if response.status == 200:
+                    raise GatewayError("invalid_payload", wait) from None
+                payload = None
+            return response.status, wait, payload
 
 
-def consent(form, previous, today):
-    if form.get("consent") is not True:
-        raise ValueError("consent")
-    credentials = Credentials(form.get("meter"), form.get("token"))
-    binding = sha256(credentials.meter.encode("ascii")).hexdigest()
-    job = dict(previous) if previous.get("anchor") else dict(
-        anchor=str(today), done=0, total=HORIZON, covered=0, partial=0, empty=0, energy=0, next=0)
-    job.update(enabled=True, state="waiting")
-    job.pop("reason", None)  # A previous refusal does not describe the new consent.
-    return credentials, binding, job
+async def fetch(session, account, first, end, historical):
+    # Reuse the qualified curve endpoint and wire options. Authentication uses
+    # the OAuth token, never the saved client secret as a Bearer value.
+    token = await session.authorization(account)
+    api = MyElectricalData(session.transport, Credentials(account.meter, token))
+    url, params, headers = api.request(str(first), str(end), "curve", historical)
+    status, wait, payload = await session.get(account, url, params=params, headers=headers)
+    return await asyncio.to_thread(curves, account.meter, first, end, status, wait, payload, session.clock())
 
 
-def window(job, today):
-    historical = job["done"] < job["total"]
-    through = civil(job.get("through", job["anchor"])) - 2*ONE
-    # Do not lose weeks while walking backwards or after prolonged downtime.
-    # Revisit the most recent dates as well, since publication can lag.
-    if (today-through).days >= PAGE:
-        return through, through + timedelta(days=PAGE), False
-    if historical:
-        end = civil(job["anchor"]) - timedelta(days=job["done"])
-        days = min(PAGE, job["total"]-job["done"])
-    else:
-        end, days = today, PAGE
-    return end - timedelta(days=days), end, historical
-
-
-async def fetch(transport, credentials, first, end, historical):
-    gateway = MyElectricalData(transport, credentials)
-    rows = await gateway.read("curve", first, end, historical=historical)
-    by_day = {row.day: row.intervals for row in rows}
-    return normalize(by_day, first, end)
+def curves(meter, first, end, status, wait, payload, now):
+    response = payload if isinstance(payload, dict) else {}
+    error = response.get("error")
+    error = error if isinstance(error, dict) else {}
+    code = error.get("code")
+    code = code if isinstance(code, str) else None
+    deferred = retry_at(error, now)
+    if deferred is not None:
+        wait = max(wait or 0, deferred)
+    if status == 200 and response.get("success") is True and (not response.get("error") or code == "PARTIAL_DATA"):
+        try:
+            rows = parse_v2_curve(response["data"], meter, first, end, med=True)
+        except (AttributeError, ArithmeticError, KeyError, TypeError, ValueError):
+            raise GatewayError("invalid_payload", wait) from None
+        batches = normalize({row.day: row.intervals for row in rows}, first, end)
+        return batches, ("limited" if wait is not None else "partial") if code == "PARTIAL_DATA" else None, wait
+    if status == 429:
+        raise GatewayError("limited", wait)
+    if code in ("NO_DATA", "DATE_TOO_OLD", "ADAM-ERR0123"):
+        return normalize({}, first, end), "unavailable", wait
+    if code in ERRORS:
+        raise GatewayError(ERRORS[code], wait)
+    if status == 403:
+        raise GatewayError("forbidden", wait)
+    if status == 404:
+        raise GatewayError("unavailable", wait)
+    raise GatewayError("temporary" if 500 <= status < 600 else "invalid_payload", wait)
 
 
 def normalize(by_day, first, end):
@@ -99,49 +112,26 @@ def normalize(by_day, first, end):
     return batches
 
 
-def advance(job, batches, now, historical):
-    received = sorted(str(day) for day, (points, _, _) in batches.items() if points)
-    result = dict(job, state="waiting" if historical else "done", last=now, received=received,
-                  reason=("backfill" if job["done"] < job["total"] else "routine") if received else "empty")
-    if historical:
-        for day, (points, _, _) in batches.items():
-            first, end = bounds(day)
-            span = sum(b-a for a, b, _ in points)
-            result["covered" if span == end-first else "partial" if span else "empty"] += 1
-            result["done"] += 1
-            result["energy"] += sum(value for _, _, value in points)
-        if result["done"] == result["total"]:
-            result["state"] = "done"
-    else:
-        result["through"] = str(max(batches) + ONE)
-        if result["done"] < result["total"]:
-            result["state"] = "waiting"
-    return result
+async def sync(ledger, job, site, account, session, today, now):
+    """Persist the chosen slot before I/O, and commit its data and state together."""
+    updated, attempt = plan(job, account.meter, today, now)
+    if attempt is None:
+        if updated != job:
+            await asyncio.to_thread(ledger.remote_state, updated, account.binding)
+        return False
 
-
-async def sync(ledger, job, site, credentials, transport, today, now):
-    """Charge the interval before I/O, even across cancellation or process death."""
-    if (not job.get("enabled") or job["state"] in ("reauth", "forbidden")
-            or now < job["next"]):
-        return
-    first, end, historical = window(job, today)
-    job = dict(job, state="reading", reason="reading",
-               next=now+(IMPORT_WAIT if job["done"] < job["total"] else ROUTINE_WAIT))
-    await asyncio.to_thread(ledger.remote_state, job)
-    unavailable = False
+    started = start_attempt(updated, attempt, account.meter, today, now)
+    await asyncio.to_thread(ledger.remote_state, started, account.binding)
+    batches, code, wait = None, None, None
     try:
-        batches = await fetch(transport, credentials, first, end, historical)
+        batches, code, wait = await fetch(session, account, attempt.first, attempt.end, attempt.historical)
     except GatewayError as error:
-        if error.code == "unavailable":
-            unavailable = True
-            batches = normalize({}, first, end)
-        else:
-            job.update(state=error.code, reason=error.code, next=max(job["next"], now+(error.retry_after or 0)))
-            await asyncio.to_thread(ledger.remote_state, job)
-            return
-    next_job = advance(job, batches, now, historical)
-    if unavailable:
-        # A 404 advances the existing plan but isn't a successful reading.
-        next_job.update(last=job.get("last"), received=job.get("received"), reason="unavailable")
-    binding = sha256(credentials.meter.encode("ascii")).hexdigest()
-    await asyncio.to_thread(ledger.ingest, site, "enedis", batches, None, next_job, binding)
+        code, wait = error.code, error.retry_after
+    finished_at = max(now, int(session.clock()))
+    final = finish_attempt(started, attempt, account.meter, today, finished_at, batches=batches,
+                           code=code, retry_after=wait)
+    if batches:
+        await asyncio.to_thread(ledger.ingest, site, "enedis", batches, None, final, account.binding)
+    else:
+        await asyncio.to_thread(ledger.remote_state, final, account.binding)
+    return bool(batches)

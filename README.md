@@ -1,23 +1,21 @@
-# Eleconomy 0.2.0b3 · Préversion
+# Eleconomy 0.2.0b4 · Préversion
 
 Eleconomy affiche la consommation et les dépenses d’électricité dans Home Assistant. Cette préversion requiert Home Assistant 2026.11.1 ou ultérieur et le fuseau Europe/Paris.
 
-## Mettre à jour depuis 0.2.0b2
+## Mettre à jour depuis 0.2.0b3
 
-1. **Gardez l’entrée Eleconomy 0.2.0b2 et son stockage `.storage`**, avec les réglages et l’historique existants. Ne supprimez ni ne recréez l’intégration.
-2. Dans HACS, ouvrez Eleconomy, affichez les préversions et sélectionnez explicitement **0.2.0b3**. Si nécessaire, utilisez **Retélécharger** pour choisir la version. Le dépôt personnalisé est [Moosketair/home-assistant-eleconomy](https://github.com/Moosketair/home-assistant-eleconomy), de type **Intégration**.
-3. Redémarrez Home Assistant et ouvrez Eleconomy. Dans **Paramètres**, ajustez au besoin le **jour de début du cycle** et enregistrez.
+1. **Gardez l’entrée Eleconomy 0.2.0b3 et son stockage `.storage`**, avec les réglages et l’historique existants. Ne supprimez ni ne recréez l’intégration.
+2. Dans HACS, ouvrez Eleconomy, affichez les préversions et sélectionnez explicitement **0.2.0b4**. Utilisez **Retélécharger** si nécessaire pour choisir la version. Le dépôt personnalisé est [Moosketair/home-assistant-eleconomy](https://github.com/Moosketair/home-assistant-eleconomy), de type **Intégration**.
+3. Redémarrez Home Assistant.
 
-Une entrée des versions 0.1 est incompatible avec cette préversion.
+## Compléter MyElectricalData
 
-## Accueil et cycle
+1. Dans **Eleconomy → Paramètres → Historique**, choisissez **Compléter la connexion MyElectricalData**. Prenez le **Client ID** dans les paramètres API du portail MyElectricalData V2 et saisissez-le dans Home Assistant.
+2. Eleconomy réutilise le PRM et le secret enregistrés s’ils sont disponibles et valides. Si MyElectricalData refuse les identifiants, vérifiez le Client ID et saisissez le secret actuel dans **Secret client de remplacement**. Saisissez les identifiants sur votre page Home Assistant.
+3. Si le consentement Enedis doit être renouvelé, renouvelez-le sur le portail, puis choisissez **Reprendre après consentement** dans Eleconomy. Les identifiants enregistrés sont réutilisés.
 
-Les cartes **Aujourd’hui**, **Cycle en cours** et **Estimation à la clôture** restent en euros. L’historique en dessous permet de consulter les dépenses ou la consommation. La vue **Mois** suit le cycle de facturation.
+Le compte MyElectricalData réel reste à vérifier par l’utilisateur. Le statut de la lecture et le prochain créneau figurent dans **Historique**.
 
-Le cycle commence le 1er par défaut. Si le mois ne possède pas le jour choisi, il commence le dernier jour de ce mois. La clôture est le dernier jour inclus.
+## Lecture de la veille
 
-Les flèches sur les cartes indiquent un écart lorsque les relevés couvrent suffisamment la période de comparaison. Le détail donne sa référence et la répartition des montants entre énergie et abonnement. Pour **Semaine** et **Année**, la comparaison est accessible à la demande dans le détail du cycle.
-
-## Fichiers Enedis
-
-Dans **Paramètres → Historique**, ouvrez le XLSX ou CSV de consommation, de 8 Mio maximum. Vérifiez le compteur, la période, les kWh et les lignes écartées dans l’aperçu avant de confirmer l’import. Un total journalier conserve ses kWh sans inventer de répartition horaire ni HP/HC.
+La veille est prioritaire au créneau du compteur, entre 6 h et 8 h 30 en heure de Paris. Si elle reste partielle ou indisponible le matin, l’essai reprend à midi ou à l’heure annoncée par la passerelle. L’historique ancien reprend ensuite avec son curseur et sa cadence.
