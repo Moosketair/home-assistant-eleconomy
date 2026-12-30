@@ -103,7 +103,7 @@ def normalize(intervals):
 
 
 def parse_v2_curve(payload, meter, start, end, *, med=False):
-    """The V2 curve's point labels are ends, including midnight at dateFin."""
+    """MED V2 has already shifted Enedis end labels to interval starts."""
     if (payload.get("idPrm") != meter
             or payload.get("periode") != {"dateDebut": str(start), "dateFin": str(end)}
             or payload.get("etapeMetier", None if not med else "BRUT") not in ("BEST", "BRUT")
@@ -126,7 +126,9 @@ def parse_v2_curve(payload, meter, start, end, *, med=False):
             at = local_stamp(clock)
         except AmbiguousClock:
             continue
-        if not left <= at-duration < at <= right:
+        interval_start = at if med else at - duration
+        interval_end = interval_start + duration
+        if not left <= interval_start < interval_end <= right:
             raise ValueError("Point outside the window")
         nature = p.get("n")
         if nature in ("S", "T", "F", "G", "H"):
@@ -136,5 +138,5 @@ def parse_v2_curve(payload, meter, start, end, *, med=False):
         if p.get("iv") not in (None, "", "0", 0) or p.get("ec") not in (None, "", "0", 0):
             if quality != "estimated":
                 quality = "unqualified"
-        rows.append(Interval.average_power(at-duration, at, p["v"], "W", quality))
+        rows.append(Interval.average_power(interval_start, interval_end, p["v"], "W", quality))
     return normalize(rows)
