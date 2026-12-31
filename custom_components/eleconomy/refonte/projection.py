@@ -283,6 +283,14 @@ def month_projection(today, rates, summaries, *, start_day, now, graph):
     overview = current["overview"]
     overview["day"] = known_card(today, today, today, summaries, now)
     overview["cycle"] = known_card(first, today, last, summaries, now)
+    # The closed bill is independent of today's coverage and the forecast.
+    # A full window uses only the daily summaries already loaded for both cycles.
+    previous = priced_window(before_first, before_last, summaries, graph)
+    overview["cycle"]["previous_amount"] = previous
+    if previous is None:
+        covered = all(day in summaries and summaries[day]["seconds"] == summaries[day]["duration"]
+                      for day in days_between(before_first, before_last))
+        overview["cycle"]["previous_missing"] = "price" if covered else "readings"
     current["spending_cycle"] = overview["cycle"]["amount"]
     row = summaries.get(today)
     if row and row["seconds"]:
@@ -322,7 +330,6 @@ def month_projection(today, rates, summaries, *, start_day, now, graph):
     if not usable_comparison_sample(len(measured), (today-first).days):
         overview["estimate"]["comparison_status"] = "insufficient_current"
         return current
-    previous = priced_window(before_first, before_last, summaries, graph)
     overview["estimate"]["comparison"] = difference(estimate["amount"], previous, before_first, before_last)
     if previous is None:
         overview["estimate"]["comparison_status"] = "insufficient_reference"
