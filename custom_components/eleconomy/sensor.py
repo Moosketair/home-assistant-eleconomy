@@ -5,8 +5,10 @@ from decimal import Decimal
 import logging
 
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
-from homeassistant.const import UnitOfEnergy
+from homeassistant.core import callback
+from homeassistant.helpers import entity_registry
 from homeassistant.helpers.debounce import Debouncer
+from homeassistant.helpers.event import async_track_time_change
 from homeassistant.helpers.update_coordinator import CoordinatorEntity, DataUpdateCoordinator
 
 from .refonte.tariff import UNIT
@@ -28,31 +30,41 @@ async def async_setup_entry(hass, entry, async_add_entities):
     )
     await coordinator.async_refresh()
 
-    def schedule():
+    @callback
+    def schedule(_now=None):
         entry.async_create_background_task(hass, coordinator.async_request_refresh(), "Eleconomy sensors")
 
+    # The integration requires Europe/Paris. Refresh the cached date even when
+    # no import is running and the last day of the billing cycle just ended.
+    entry.async_on_unload(async_track_time_change(hass, schedule, hour=0, minute=0, second=0))
     service.on_projection = schedule
+
+    registry = entity_registry.async_get(hass)
+    old_id = registry.async_get_entity_id("sensor", "eleconomy", f"{entry.entry_id}-energy_today")
+    if old_id and (old := registry.async_get(old_id)) and old.config_entry_id == entry.entry_id:
+        registry.async_remove(old_id)
+
     async_add_entities(Projection(coordinator, entry.entry_id, key) for key in
-                       ("energy_today", "spending_today", "month_estimate", "spending_cycle", "spending_year"))
+                       ("spending_today", "spending_yesterday", "month_estimate", "spending_cycle", "spending_year"))
 
 
 class Projection(CoordinatorEntity, SensorEntity):
     """Amounts are revisable snapshots, never a meter input for Energy."""
 
     _attr_has_entity_name = True
+    _attr_device_class = SensorDeviceClass.MONETARY
+    _attr_native_unit_of_measurement = "EUR"
+    _attr_suggested_display_precision = 2
 
     def __init__(self, coordinator, entry_id, key):
         super().__init__(coordinator)
         self._attr_unique_id = f"{entry_id}-{key}"
         self._attr_translation_key = key
-        if key == "energy_today":
-            self._attr_device_class = SensorDeviceClass.ENERGY
-            self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-            self._attr_suggested_display_precision = 3
-        else:
-            self._attr_device_class = SensorDeviceClass.MONETARY
-            self._attr_native_unit_of_measurement = "EUR"
-            self._attr_suggested_display_precision = 2
+
+    @property
+    def available(self):
+        return super().available and (
+            self._attr_translation_key != "spending_yesterday" or self.native_value is not None)
 
     @property
     def native_value(self):
@@ -60,8 +72,6 @@ class Projection(CoordinatorEntity, SensorEntity):
         if not data:
             return None
         match self._attr_translation_key:
-            case "energy_today":
-                value = data["energy"]
             case "spending_today":
                 value = data["spending"]
             case "month_estimate":

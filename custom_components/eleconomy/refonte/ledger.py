@@ -408,7 +408,8 @@ class Ledger:
                 return result
             site = config["site"]
             snapshot = projection_for_day(get(db, "projection", {}), today, config.get("cycle_day", 1))
-            result.update(estimate=snapshot["estimate"], overview=snapshot["overview"])
+            result.update(estimate=snapshot["estimate"], overview=snapshot["overview"],
+                          spending_yesterday=snapshot.get("spending_yesterday"))
             records = db.execute("SELECT day,summary,devices FROM days WHERE site=? AND day BETWEEN ? AND ? ORDER BY day",
                                  (site, str(first), str(last))).fetchall()
             detail = cached(db, site, first) if first == last else None

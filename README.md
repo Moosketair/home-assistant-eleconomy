@@ -1,20 +1,21 @@
 # Eleconomy pour Home Assistant
 
-La **préversion 0.2.0b7** simplifie les quatre cartes de dépenses de l’accueil. Elle nécessite Home Assistant Core 2026.11.1 ou une version ultérieure.
+La **préversion 0.2.0b8** affiche les dépenses de la veille entière sur l’accueil et dans un capteur en euros. Elle nécessite Home Assistant Core 2026.11.1 ou une version ultérieure.
 
-## Mise à jour depuis 0.2.0b6
+## Avant la mise à jour
 
-1. **Conservez l’entrée Eleconomy et le dossier `.storage`** pour garder les réglages, la connexion et les relevés.
-2. Dans **HACS → Eleconomy**, affichez les préversions et sélectionnez **0.2.0b7**. Si besoin, ouvrez le menu à trois points et choisissez **Télécharger à nouveau** pour accéder au choix de version.
-3. Téléchargez la mise à jour, redémarrez Home Assistant et ouvrez **Eleconomy**. Aucune reconnexion ni réimportation n’est nécessaire.
+**Le capteur Eleconomy consommation du jour est retiré.** Les cartes et les automatisations qui utilisent son identifiant perdront cette référence. Vérifiez-les avant la mise à jour. Pour suivre une consommation en kWh, choisissez une autre source en kWh adaptée à cet usage. Le nouveau capteur exprime les dépenses de la veille en euros. La consommation en kWh reste visible dans l’historique Eleconomy.
 
-## Lire les cartes
+## Mise à jour depuis 0.2.0b7
 
-Les montants restent en euros quand vous changez la période ou l’unité de l’historique. Ouvrez le chevron d’une carte au clic, au toucher ou au clavier avec Entrée ou Espace pour consulter les dates, les dépenses d’énergie, l’abonnement et la période de comparaison.
+1. **Conservez l’entrée Eleconomy et le dossier `.storage`** pour garder les réglages, les contrats, la connexion et les relevés.
+2. Dans **HACS → Eleconomy**, affichez les préversions et sélectionnez **0.2.0b8**. Au besoin, ouvrez le menu à trois points et choisissez **Télécharger à nouveau** pour [sélectionner une version](https://www.hacs.xyz/docs/use/repositories/dashboard/).
+3. Téléchargez la mise à jour et redémarrez Home Assistant. Ouvrez **Eleconomy** et retrouvez **Eleconomy dépenses d’hier** dans les entités de l’intégration. Les quatre autres capteurs conservent leurs identifiants.
 
-- **Aujourd’hui** compare les dépenses à celles d’hier à la même heure.
-- **Cycle en cours** compare les deux cycles au même stade. La ligne « Précédent clôturé » donne le montant du cycle précédent entier, abonnement inclus, même si l’estimation est encore indisponible. Lorsque des relevés ou des tarifs manquent, le détail explique pourquoi le total est absent.
-- **Estimation fin de cycle** indique la date de clôture et compare l’estimation au cycle précédent terminé.
-- **Dépenses de l’année** affiche l’année en cours et les dépenses connues depuis le 1er janvier.
+## Lire les dépenses de la veille
 
-Les flèches apparaissent uniquement si la comparaison est possible et si l’écart arrondi au centime est non nul. Quand la comparaison porte sur des journées communes, leur nombre figure dans le détail.
+Sur la carte **Aujourd’hui**, la ligne « Hier, journée entière » donne le même montant que le capteur **Eleconomy dépenses d’hier**. La journée court de minuit à minuit, heure de Paris. Le montant comprend le coût de l’énergie et la part journalière de l’abonnement.
+
+Les relevés locaux suffisent s’ils couvrent toute la journée. Les relevés Enedis peuvent ensuite corriger le total. S’il manque des relevés ou des tarifs, la ligne est omise et le capteur devient indisponible. Un total de 0,00 € reste affiché. Pour vérifier les sources et la couverture, sélectionnez la journée dans **Historique** puis **Voir les relevés**.
+
+La flèche d’**Aujourd’hui** compare les dépenses à celles d’hier à la même heure. Ouvrez le chevron pour voir la référence et l’heure de comparaison. Le total de la veille reste indépendant de cet écart.

@@ -1,7 +1,7 @@
 {
   "entity": {
     "sensor": {
-      "energy_today": {"name": "Eleconomy consommation du jour"},
+      "spending_yesterday": {"name": "Eleconomy dépenses d’hier"},
       "spending_today": {"name": "Eleconomy dépenses du jour"},
       "month_estimate": {"name": "Eleconomy dépenses estimées à la clôture du cycle"},
       "spending_cycle": {"name": "Eleconomy dépenses du mois en cours"},

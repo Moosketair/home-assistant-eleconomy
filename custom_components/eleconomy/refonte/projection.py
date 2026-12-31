@@ -80,7 +80,8 @@ def empty_projection(today, start_day=1):
     first, last = billing_cycle(today, start_day)
     year = card(today.replace(month=1, day=1), today)
     year["comparison_status"] = "insufficient_current"
-    return dict(day=str(today), energy=None, spending=None, spending_cycle=None, spending_year=None,
+    return dict(day=str(today), energy=None, spending=None, day_complete=False,
+                spending_yesterday=None, spending_cycle=None, spending_year=None,
                 estimate=dict(month=today.strftime("%Y-%m"), amount=None, days=0),
                 overview=dict(day=card(today, today), cycle=card(first, last), estimate=card(first, last), year=year))
 
@@ -89,6 +90,10 @@ def projection_for_day(snapshot, today, start_day):
     if snapshot.get("day") == str(today) and "overview" in snapshot:
         return snapshot
     current = empty_projection(today, start_day)
+    # Between midnight and the first write, yesterday may already have a
+    # whole-day total. Never carry a partial day or an older bill forward.
+    if snapshot.get("day") == str(today - ONE) and snapshot.get("day_complete"):
+        current["spending_yesterday"] = snapshot["spending"]
     # Keep known amounts for the same period pending the first write of the day.
     if snapshot.get("day", str(today)) < str(today) and "overview" in snapshot:
         previous_cycle = snapshot["overview"]["cycle"]
@@ -292,14 +297,16 @@ def month_projection(today, rates, summaries, *, start_day, now, graph):
                       for day in days_between(before_first, before_last))
         overview["cycle"]["previous_missing"] = "price" if covered else "readings"
     current["spending_cycle"] = overview["cycle"]["amount"]
+    yesterday = today - ONE
+    current["spending_yesterday"] = priced_window(yesterday, yesterday, summaries, graph)
     row = summaries.get(today)
+    current["day_complete"] = complete(row)
     if row and row["seconds"]:
         current["energy"] = row["energy"]
         if row["subscription"] is not None and not row["unpriced"]:
             current["spending"] = row["cost"] + row["subscription"]
     cutoff = covered_through(today, row, now)
     if cutoff is not None:
-        yesterday = today - ONE
         overview["day"]["comparison"] = same_stage(
             yesterday, today, yesterday, today, cutoff, summaries, graph)
     if overview["day"]["comparison"] is None:
