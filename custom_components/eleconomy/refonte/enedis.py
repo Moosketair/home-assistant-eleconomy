@@ -1,6 +1,7 @@
 """Read qualified curves through the MyElectricalData V2 public API."""
 
 import asyncio
+from datetime import datetime
 from decimal import Decimal
 import json
 import time
@@ -8,9 +9,9 @@ import time
 from ..engine.curves import parse_v2_curve
 from ..engine.gateways import Credentials, GatewayError, MyElectricalData
 from .enedis_schedule import finish_attempt, plan, start_attempt
-from .ledger import dates
-from .med_auth import retry_at, retry_delay
-from .tariff import ONE, UNIT
+from .ledger import dates, official_window
+from .med_auth import provider_wait, retry_delay
+from .tariff import ONE, PARIS, UNIT
 
 USER_AGENT = "Eleconomy (github.com/Moosketair/home-assistant-eleconomy)"
 ERRORS = {
@@ -72,9 +73,7 @@ def curves(meter, first, end, status, wait, payload, now):
     error = error if isinstance(error, dict) else {}
     code = error.get("code")
     code = code if isinstance(code, str) else None
-    deferred = retry_at(error, now)
-    if deferred is not None:
-        wait = max(wait or 0, deferred)
+    wait = provider_wait(wait, response, now)
     if status == 200 and response.get("success") is True and (not response.get("error") or code == "PARTIAL_DATA"):
         try:
             rows = parse_v2_curve(response["data"], meter, first, end, med=True)
@@ -114,7 +113,8 @@ def normalize(by_day, first, end):
 
 async def sync(ledger, job, site, account, session, today, now):
     """Persist the chosen slot before I/O, and commit its data and state together."""
-    updated, attempt = plan(job, account.meter, today, now)
+    window = await asyncio.to_thread(ledger.enedis_window, site, today)
+    updated, attempt = plan(job, account.meter, today, now, window)
     if attempt is None:
         if updated != job:
             await asyncio.to_thread(ledger.remote_state, updated, account.binding)
@@ -129,14 +129,17 @@ async def read_attempt(ledger, job, attempt, site, account, session, today, now)
     await asyncio.to_thread(ledger.remote_state, started, account.binding)
     batches, code, wait = None, None, None
     try:
-        batches, code, wait = await fetch(session, account, attempt.first, attempt.end, attempt.historical)
+        batches, code, wait = await fetch(session, account, attempt.first, attempt.end, False)
     except GatewayError as error:
         code, wait = error.code, error.retry_after
     finished_at = max(now, int(session.clock()))
-    final = finish_attempt(started, attempt, account.meter, today, finished_at, batches=batches,
-                           code=code, retry_after=wait)
-    if batches:
-        await asyncio.to_thread(ledger.ingest, site, "enedis", batches, None, final, account.binding)
-    else:
-        await asyncio.to_thread(ledger.remote_state, final, account.binding)
+    finished_day = datetime.fromtimestamp(finished_at, PARIS).date()
+
+    def settle(db):
+        return finish_attempt(started, attempt, account.meter, finished_day, finished_at,
+                              official_window(db, site, finished_day), batches=batches,
+                              code=code, retry_after=wait)
+
+    final = await asyncio.to_thread(ledger.ingest, site, "enedis", batches or {},
+                                    remote_after=settle, binding=account.binding)
     return final, bool(batches), code

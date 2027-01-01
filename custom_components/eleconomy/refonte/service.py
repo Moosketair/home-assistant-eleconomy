@@ -23,8 +23,7 @@ def paused_for_client(job):
     # Preserve a b3 provider deferral before replacing its state.
     prior = job.get("next", 0)
     return dict(job, state="client_required", reason="client_required", next=0,
-                history_next=job.get("history_next", prior),
-                not_before=job.get("not_before", prior if job.get("state") == "limited" else 0))
+                not_before=job.get("not_before") or (prior if job.get("state") == "limited" else 0))
 
 
 def manual_result(remote, outcome, next_at=None):
@@ -112,7 +111,8 @@ class Service:
                     raise ValueError("meter_changed")
                 await asyncio.to_thread(self.ledger.check_binding, site, candidate.binding)
                 job = live["remote"] or new_job(day)
-                job = restart_after_consent(job, candidate.meter, day, int(time.time()))
+                window = await asyncio.to_thread(self.ledger.enedis_window, site, day)
+                job = restart_after_consent(job, candidate.meter, day, int(time.time()), window)
                 if candidate != previous:
                     await self.ports.save(candidate)
                 await asyncio.to_thread(self.ledger.remote_state, job, candidate.binding)
@@ -137,7 +137,8 @@ class Service:
                 await asyncio.to_thread(self.ledger.remote_state, job)
                 return manual_result(job, "client_required")
             day, now = today(), int(time.time())
-            current, attempt, reason, next_at = manual_plan(job, account.meter, day, now)
+            window = await asyncio.to_thread(self.ledger.enedis_window, config["site"], day)
+            current, attempt, reason, next_at = manual_plan(job, account.meter, day, now, window)
             if attempt is None:
                 return manual_result(current, reason, next_at)
             final, updated, code = await read_attempt(
@@ -148,9 +149,9 @@ class Service:
                 final.get("coverage", "empty")]
             if final.get("coverage") == "complete" and code == "partial":
                 outcome = "complete"
-            _, _, _, next_at = manual_plan(final, account.meter, today(), int(time.time()))
-            if outcome == "limited":
-                next_at = next_at or final.get("not_before")
+            next_at = final.get("deferred", {}).get(str(day - ONE))
+            if final.get("not_before", 0) > now:
+                next_at = max(next_at or 0, final["not_before"])
             return manual_result(final, outcome, next_at)
 
     async def request(self, data, *, user_id=None):
@@ -181,7 +182,7 @@ class Service:
             anchor = civil(data.get("anchor"))
             comparison = await asyncio.to_thread(self.ledger.period_comparison, data.get("period"), anchor)
             return {"comparison": comparison}
-        auth_lock = self.remote_lock if action == "disconnect" else nullcontext()
+        auth_lock = self.remote_lock if action in ("disconnect", "file_apply") else nullcontext()
         async with auth_lock, self.change:
             if self.closed:
                 raise ValueError("unavailable")
@@ -220,6 +221,9 @@ class Service:
                     await asyncio.to_thread(self.ledger.ingest, preview.site, info["format"], preview.batches,
                                             file_info=info, binding=preview.binding)
                     self.notify()
+                    if context["remote"].get("enabled"):
+                        self.remote_wake.set()
+                        info["remote"] = (await asyncio.to_thread(self.ledger.context))["remote"]
                 self.forget_preview()
                 if action == "file_apply":
                     return info

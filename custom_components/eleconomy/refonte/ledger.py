@@ -8,6 +8,7 @@ import sqlite3
 import time
 import zlib
 
+from .enedis_schedule import HORIZON, coverage_window, recent_summary
 from .merge import checked, gaps, merge
 from .projection import (EMPTY_DEVICE, add_device, billing_cycle, complete, correct_device,
                          covered_through, device_day, difference, month_projection,
@@ -53,6 +54,10 @@ def daily_summaries(db, site, first, last):
     rows = db.execute("SELECT day,summary FROM days WHERE site=? AND day BETWEEN ? AND ?",
                       (site, str(first), str(last)))
     return {civil(key): unpack(data) for key, data in rows}
+
+
+def official_window(db, site, today):
+    return coverage_window(today, daily_summaries(db, site, today - HORIZON * ONE, today - ONE))
 
 
 def day_spending_fields(summary):
@@ -151,6 +156,10 @@ class Ledger:
                 site = config["site"]
                 today = datetime.fromtimestamp(self.clock(), PARIS).date()
                 summaries = daily_summaries(db, site, history_start(today), date(today.year, 12, 31))
+                remote = get(db, "remote", {})
+                if remote.get("enabled"):
+                    remote["recent"] = recent_summary(today, coverage_window(today, summaries))
+                    put(db, "remote", remote)
                 db.execute("DELETE FROM day_spending WHERE site=?", (site,))
                 for day, summary in summaries.items():
                     cost, fee, finished = day_spending_fields(summary)
@@ -242,6 +251,10 @@ class Ledger:
         with self.connection() as db:
             config = get(db, "config")
             return dict(config=config, **status(db, config))
+
+    def enedis_window(self, site, today):
+        with self.connection() as db:
+            return official_window(db, site, today)
 
     def check_binding(self, site, binding):
         with self.connection() as db:
@@ -369,10 +382,20 @@ class Ledger:
                     job["energy"] += sum(value for _, _, value, _ in checked_rows)
                     job["state"] = "done" if job["done"] == job["total"] else "running"
                     put(db, "local", job)
+            # A MED completion must see the merged summaries and commit the
+            # next slot in the same transaction, including partial responses.
+            settle = callable(remote_after)
+            if settle:
+                remote_after = remote_after(db)
             if remote_after is not None:
                 put(db, "remote", remote_after)
             if file_info is not None:
                 put(db, "file:" + site, file_info)
+                remote = get(db, "remote", {})
+                if remote.get("enabled"):
+                    today = datetime.fromtimestamp(self.clock(), PARIS).date()
+                    remote["recent"] = recent_summary(today, official_window(db, site, today))
+                    put(db, "remote", remote)
             if channel == "local":
                 job["last"] = int(self.clock())
                 job["received"] = sorted(str(day) for day, (points, _, _) in batches.items() if points)
@@ -382,7 +405,7 @@ class Ledger:
                 put(db, "local", job)
             projected = self._project(db, config, rates, batches)
             touch(db)
-            return projected
+            return remote_after if settle else projected
 
     def remote_state(self, remote, binding=None):
         with self.connection(True) as db:

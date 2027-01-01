@@ -1,16 +1,17 @@
 """Client credentials for MyElectricalData V2. Access tokens stay in memory."""
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from hashlib import sha256
+from math import ceil
 import re
 import time
 
 from ..engine.gateways import Credentials, GatewayError
 
 API = "https://www.v2.myelectricaldata.fr/api"
-MAX_RETRY = 30 * 86400
+LAST_TIMESTAMP = int(datetime(9999, 12, 30, tzinfo=timezone.utc).timestamp())
 DEFAULT_TOKEN_TTL = 3600  # The documented response may omit expires_in.
 
 
@@ -57,13 +58,13 @@ def retry_delay(raw, now):
     if isinstance(raw, str) and 0 < len(raw) < 80:
         try:
             if raw.isascii() and raw.isdigit():
-                seconds = int(raw)
+                seconds = min(int(raw), LAST_TIMESTAMP - int(now))
             else:
                 value = parsedate_to_datetime(raw)
                 if value.utcoffset() is None:
                     return None
-                seconds = int(value.timestamp() - now) + 1
-            return max(0, min(seconds, MAX_RETRY))
+                seconds = ceil(value.timestamp()) - int(now)
+            return max(0, seconds)
         except (ValueError, TypeError, OverflowError):
             return None
     return None
@@ -75,10 +76,18 @@ def retry_at(error, now):
         try:
             value = datetime.fromisoformat(raw)
             if value.utcoffset() is not None:
-                return max(0, min(int(value.timestamp() - now) + 1, MAX_RETRY))
+                return max(0, ceil(value.timestamp()) - int(now))
         except (ValueError, OverflowError):
             pass
     return None
+
+
+def provider_wait(wait, payload, now):
+    """Do not renew a token or retry a curve before either deadline."""
+    data = payload if isinstance(payload, dict) else {}
+    error = data.get("error")
+    nested = retry_at(error, now) if isinstance(error, dict) else None
+    return max(wait or 0, nested or 0, retry_at(data, now) or 0) or None
 
 
 class Session:
@@ -108,9 +117,10 @@ class Session:
             raise
         except Exception:
             raise GatewayError("temporary") from None
+        wait = provider_wait(wait, payload, self.clock())
         if status in (400, 401, 403, 422):
             raise GatewayError("identity", wait)
-        if status == 429:
+        if status == 429 or (status == 200 and wait):
             raise GatewayError("limited", wait)
         if status != 200:
             raise GatewayError("temporary", wait)
@@ -141,6 +151,7 @@ class Session:
             if status != 401:
                 return status, wait, payload
             self.clear()
+            wait = provider_wait(wait, payload, self.clock())
             if wait or attempt:
                 raise GatewayError("identity" if not wait else "limited", wait)
         raise AssertionError("unreachable")
@@ -148,6 +159,7 @@ class Session:
     async def verify_meter(self, account):
         """Check account ownership without reading consumption or importing anything."""
         status, wait, payload = await self.get(account, API+"/pdl")
+        wait = provider_wait(wait, payload, self.clock())
         if status == 429:
             raise GatewayError("limited", wait)
         if status in (403, 404):
